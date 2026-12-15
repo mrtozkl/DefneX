@@ -7,13 +7,15 @@ use futures::TryStreamExt;
 use mongodb::options::{CursorType, FindOptions};
 use replicator_core::{
     CdcEvent, CdcSourceReader, EngineKind, MongoSourceConfig, NoopAckHandle, ReplicatorError,
-    Result, SchemaMapper, SourcePosition, SourceStream,
+    Result, SchemaMapper, SnapshotMode, SourcePosition, SourceStream, TableMappingConfig,
 };
 use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 
 use super::oplog::{decode_oplog_doc, OplogStream};
 use super::{build_mongo_client, map_mongo_error};
+
+mod snapshot;
 
 /// Native MongoDB Oplog CDC source reader.
 ///
@@ -54,6 +56,21 @@ impl CdcSourceReader for MongoOplogSource {
         EngineKind::MongoDb
     }
 
+    async fn open_snapshot(
+        &mut self,
+        _mode: SnapshotMode,
+        _mappings: &[TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<(SourceStream, Option<SourcePosition>)>> {
+        if self.injected_stream.lock().await.is_some() {
+            return Ok(None);
+        }
+        snapshot::open(&self.config, capacity, cancel)
+            .await
+            .map(Some)
+    }
+
     async fn start(
         &mut self,
         resume_from: Option<SourcePosition>,
@@ -86,7 +103,7 @@ impl CdcSourceReader for MongoOplogSource {
                         client,
                         self.config.batch_size,
                         self.config.poll_interval_ms,
-                        resume_tuple.map(|(s, i, _)| (s, i)),
+                        resume_from.as_ref(),
                     )
                     .await?,
                 )
@@ -176,6 +193,7 @@ struct LiveMongoOplogStream {
     batch_size: Option<u32>,
     poll_interval: Duration,
     last_ts: Option<(u32, u32)>,
+    last_term: Option<i64>,
 }
 
 impl LiveMongoOplogStream {
@@ -183,17 +201,34 @@ impl LiveMongoOplogStream {
         client: mongodb::Client,
         batch_size: Option<u32>,
         poll_interval_ms: u64,
-        resume_ts: Option<(u32, u32)>,
+        resume: Option<&SourcePosition>,
     ) -> Result<Self> {
         let coll = client.database("local").collection::<Document>("oplog.rs");
+        let resume_ts = match resume {
+            Some(SourcePosition::MongoOplog {
+                ts_seconds,
+                ts_increment,
+                ..
+            }) => Some((*ts_seconds, *ts_increment)),
+            _ => None,
+        };
         let poll_interval = Duration::from_millis(poll_interval_ms.max(50));
         let cursor = open_tailable_cursor(&coll, resume_ts, batch_size, poll_interval).await?;
+        // Confirm history after opening the inclusive cursor so an expired oplog
+        // cannot silently fast-forward a restarted job.
+        if let Some(position) = resume {
+            snapshot::ensure_retained(&coll, position).await?;
+        }
         Ok(Self {
             coll,
             cursor: Some(cursor),
             batch_size,
             poll_interval,
             last_ts: resume_ts,
+            last_term: match resume {
+                Some(SourcePosition::MongoOplog { term, .. }) => *term,
+                _ => None,
+            },
         })
     }
 }
@@ -234,6 +269,15 @@ impl OplogStream for LiveMongoOplogStream {
                     self.poll_interval,
                 )
                 .await?;
+                if let Some((time, increment)) = self.last_ts {
+                    let position = SourcePosition::MongoOplog {
+                        ts_seconds: time,
+                        ts_increment: increment,
+                        op_index: 0,
+                        term: self.last_term,
+                    };
+                    snapshot::ensure_retained(&self.coll, &position).await?;
+                }
                 self.cursor = Some(cursor);
             }
 
@@ -242,6 +286,7 @@ impl OplogStream for LiveMongoOplogStream {
                 Ok(Some(doc)) => {
                     if let Some(Bson::Timestamp(ts)) = doc.get("ts") {
                         self.last_ts = Some((ts.time, ts.increment));
+                        self.last_term = doc.get_i64("t").ok();
                     }
                     return Ok(Some(doc));
                 }
@@ -294,13 +339,19 @@ mod tests {
         };
         // Simulated cursor reopen with $gte replaying doc1 and doc2 before doc3
         let stream = ReplayedOplogStream {
-            docs: VecDeque::from([doc1.clone(), doc2.clone(), doc1, doc2, doc! {
-                "ts": Timestamp { time: 100, increment: 3 },
-                "t": 1_i64,
-                "op": "i",
-                "ns": "app.users",
-                "o": { "_id": "u3", "name": "Carol" }
-            }]),
+            docs: VecDeque::from([
+                doc1.clone(),
+                doc2.clone(),
+                doc1,
+                doc2,
+                doc! {
+                    "ts": Timestamp { time: 100, increment: 3 },
+                    "t": 1_i64,
+                    "op": "i",
+                    "ns": "app.users",
+                    "o": { "_id": "u3", "name": "Carol" }
+                },
+            ]),
         };
 
         let cfg = MongoSourceConfig {
