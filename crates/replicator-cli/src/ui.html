@@ -172,6 +172,7 @@
     </div>
     <div class="toolbar">
       <span id="summaryBadge" class="pill">Loading...</span>
+      <span id="authBadge" class="pill">Auth: Open</span>
       <button onclick="validateWorkspace()">Validate Configuration</button>
       <button class="primary" onclick="saveWorkspace()">Save &amp; Sync Secrets</button>
       <button id="logoutBtn" style="display:none;" onclick="logout()">Sign Out</button>
@@ -629,18 +630,37 @@
       document.getElementById('metricsBox').textContent = await res.text();
     }
 
+    function applySessionUi(sess) {
+      const authBadge = document.getElementById('authBadge');
+      const logoutBtn = document.getElementById('logoutBtn');
+      if (!sess.auth_enabled) {
+        authBadge.textContent = 'Auth: Disabled (Dev)';
+        authBadge.className = 'pill';
+        logoutBtn.style.display = 'none';
+        return;
+      }
+      const modes = [];
+      if (sess.local_enabled) modes.push('Local');
+      if (sess.ldap_enabled) modes.push('LDAP');
+      if (sess.authenticated) {
+        authBadge.textContent = `${sess.username} (${(sess.provider || 'local').toUpperCase()})`;
+        authBadge.className = 'pill running';
+        logoutBtn.style.display = 'inline-block';
+        logoutBtn.textContent = 'Sign Out';
+      } else {
+        authBadge.textContent = `Auth: ${modes.join(' + ') || 'Enabled'}`;
+        authBadge.className = 'pill stopped';
+      }
+    }
+
     async function initApp() {
       try {
         const sRes = await fetch('/api/auth/session');
         const sess = await sRes.json();
+        applySessionUi(sess);
         if (sess.auth_enabled && !sess.authenticated) {
           document.getElementById('loginModal').style.display = 'flex';
           return;
-        }
-        if (sess.auth_enabled && sess.authenticated) {
-          const btn = document.getElementById('logoutBtn');
-          btn.style.display = 'inline-block';
-          btn.textContent = `Sign Out (${sess.username})`;
         }
       } catch (_) {}
       await loadWorkspace();
@@ -666,9 +686,12 @@
         return;
       }
       document.getElementById('loginModal').style.display = 'none';
-      const btn = document.getElementById('logoutBtn');
-      btn.style.display = 'inline-block';
-      btn.textContent = `Sign Out (${data.username})`;
+      applySessionUi({
+        auth_enabled: true,
+        authenticated: true,
+        username: data.username,
+        provider: data.provider
+      });
       await loadWorkspace();
       await refreshStatus();
       setInterval(refreshStatus, 4000);

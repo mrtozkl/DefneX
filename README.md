@@ -4,6 +4,11 @@
 
 ![Defnex Control UI](docs/ui-preview.png)
 
+### Enterprise Authentication (Local + LDAP / Active Directory)
+Launch `defnex ui --auth-enabled` with local credentials (`DEFNEX_UI_USER` / `DEFNEX_UI_PASSWORD`) and/or LDAP (`DEFNEX_LDAP_URL`, `DEFNEX_LDAP_BIND_DN_TEMPLATE`). Authenticated sessions display the active user & provider badge and a `Sign Out` button in the header.
+
+![Defnex Login UI](docs/ui-login.png)
+
 ---
 
 ## Supported Engines
