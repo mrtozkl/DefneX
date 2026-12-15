@@ -1,15 +1,15 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use replicator_core::retry::{retry_async, RetryPolicy};
 use replicator_core::{
     AckHandle, BatchApplyOutcome, CanonicalValue, CdcSourceReader, CheckpointRecord,
-    CheckpointStore, EngineConfig, EntityRef, MappedChangeOp, ReplicationBatch, Result,
-    SchemaMapper, SnapshotMode, SourcePosition, TableMappingConfig, TargetWriter,
+    CheckpointStore, EngineConfig, EntityRef, MappedChangeOp, ReplicationBatch, ReplicatorError,
+    Result, SchemaMapper, SnapshotMode, SourcePosition, TableMappingConfig, TargetWriter,
     CHECKPOINT_SCHEMA_VERSION,
 };
+use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::batcher::BatchAccumulator;
@@ -93,32 +93,42 @@ impl PipelineRunner {
         }
         let _up_guard = UpGuard(self.metrics.as_deref());
 
+        let checkpoint = self.checkpoint_store.load().await?;
+        if let Some(saved) = &checkpoint {
+            if saved.pipeline_id != self.pipeline_id || saved.position.engine() != source.engine() {
+                return Err(ReplicatorError::checkpoint(format!(
+                    "checkpoint belongs to pipeline '{}' ({}) but requested '{}' ({})",
+                    saved.pipeline_id,
+                    saved.position.engine(),
+                    self.pipeline_id,
+                    source.engine()
+                )));
+            }
+        }
+        let mut stats = PipelineStats {
+            batches_committed: 0,
+            events_applied: 0,
+            last_position: checkpoint.as_ref().map(|c| c.position.clone()),
+            stop_reason: PipelineStopReason::SourceEof,
+        };
+        let mut batch_seq = checkpoint.as_ref().map_or(0, |c| c.batch_seq);
+        let prior_applied = checkpoint.as_ref().map_or(0, |c| c.events_applied);
+        let mode = self.config.snapshot_mode;
+        if options.max_batches == Some(0) {
+            stats.stop_reason = PipelineStopReason::MaxBatchesReached;
+            return Ok(stats);
+        }
+        if cancel.is_cancelled() {
+            stats.stop_reason = PipelineStopReason::Cancelled;
+            return Ok(stats);
+        }
+        if checkpoint.is_some() && mode == SnapshotMode::InitialOnly {
+            return Ok(stats);
+        }
         if options.ensure_target_schema {
             for mapping in &options.mappings_for_schema {
                 writer.ensure_target_schema(mapping).await?;
             }
-        }
-
-        let existing_checkpoint = self.checkpoint_store.load().await?;
-        let mut resume_from = existing_checkpoint.as_ref().map(|c| c.position.clone());
-        let mut start_batch_seq = existing_checkpoint
-            .as_ref()
-            .map_or(1, |c| c.batch_seq.saturating_add(1));
-        let mut cumulative_events_applied = existing_checkpoint
-            .as_ref()
-            .map_or(0, |c| c.events_applied);
-
-        let mut batches_committed: u64 = 0;
-        let mut events_applied: u64 = 0;
-        let mut last_position = resume_from.clone();
-
-        if options.max_batches == Some(0) {
-            return Ok(PipelineStats {
-                batches_committed,
-                events_applied,
-                last_position,
-                stop_reason: PipelineStopReason::MaxBatchesReached,
-            });
         }
 
         let retry_policy = RetryPolicy::from_engine_config(&self.config);
@@ -129,265 +139,169 @@ impl PipelineRunner {
             .map(|m| m.target_name.to_ascii_lowercase())
             .collect();
 
-        // Phase 1: Optional Initial Snapshot prior to CDC streaming
-        if existing_checkpoint.is_none() && self.config.snapshot_mode != SnapshotMode::CdcOnly {
-            if let Some(mut snap_stream) = source
-                .start_snapshot(
-                    &options.mappings_for_schema,
-                    self.config.channel_capacity,
-                    cancel.clone(),
-                )
-                .await?
-            {
-                let mut snap_acc = BatchAccumulator::new(
-                    self.config.batch_size,
-                    self.config.max_batch_bytes,
-                    resume_from.clone(),
-                )
-                .with_start_batch_seq(start_batch_seq);
-                while let Some(item) = snap_stream.events.recv().await {
-                    let ev = item?;
-                    if let Some(batch) = snap_acc.push(ev) {
-                        let new_total = self
-                            .commit_batch(
-                                &batch,
-                                writer,
-                                snap_stream.ack.as_ref(),
-                                &retry_policy,
-                                Some(&cancel),
-                                cumulative_events_applied,
-                                &evolution_targets,
-                            )
-                            .await?;
-                        cumulative_events_applied = new_total;
-                        batches_committed += 1;
-                        events_applied += batch.events.len() as u64;
-                        last_position = Some(batch.high_watermark);
-                        start_batch_seq = batch.batch_seq.saturating_add(1);
-                    }
-                }
-                if let Some(tail) = snap_acc.flush() {
-                    let new_total = self
-                        .commit_batch(
-                            &tail,
-                            writer,
-                            snap_stream.ack.as_ref(),
-                            &retry_policy,
-                            Some(&cancel),
-                            cumulative_events_applied,
-                            &evolution_targets,
-                        )
-                        .await?;
-                    cumulative_events_applied = new_total;
-                    batches_committed += 1;
-                    events_applied += tail.events.len() as u64;
-                    last_position = Some(tail.high_watermark);
-                    start_batch_seq = tail.batch_seq.saturating_add(1);
-                }
-                resume_from = last_position.clone();
-            }
-
-            if self.config.snapshot_mode == SnapshotMode::InitialOnly {
-                return Ok(PipelineStats {
-                    batches_committed,
-                    events_applied,
-                    last_position,
-                    stop_reason: PipelineStopReason::SourceEof,
-                });
-            }
-        }
-
-        if cancel.is_cancelled() {
-            return Ok(PipelineStats {
-                batches_committed,
-                events_applied,
-                last_position,
-                stop_reason: PipelineStopReason::Cancelled,
-            });
-        }
-
-        let mut stream = source
-            .start(
-                resume_from.clone(),
-                self.config.channel_capacity,
-                cancel.clone(),
-            )
-            .await?;
-
-        let mut acc = BatchAccumulator::new(
-            self.config.batch_size,
-            self.config.max_batch_bytes,
-            resume_from,
-        )
-        .with_start_batch_seq(start_batch_seq);
-
-        let batch_timeout = Duration::from_millis(self.config.batch_timeout_ms);
-        let mut deadline: Option<tokio::time::Instant> = None;
-        let stop_reason: PipelineStopReason;
-
+        let mut snapshot = checkpoint.is_none() && mode != SnapshotMode::CdcOnly;
+        let capacity = self.config.channel_capacity;
+        let timeout = Duration::from_millis(self.config.batch_timeout_ms);
         loop {
-            tokio::select! {
-                biased;
+            let mut stream = if snapshot {
+                source
+                    .start_snapshot(&options.mappings_for_schema, capacity, cancel.clone())
+                    .await?
+                    .ok_or_else(|| {
+                        ReplicatorError::config(format!(
+                            "{} does not implement initial snapshots",
+                            source.engine()
+                        ))
+                    })?
+            } else {
+                source
+                    .start(stats.last_position.clone(), capacity, cancel.clone())
+                    .await?
+            };
+            let mut acc = BatchAccumulator::new(
+                self.config.batch_size,
+                self.config.max_batch_bytes,
+                stats.last_position.clone(),
+            )
+            .with_start_batch_seq(batch_seq.saturating_add(1));
+            let mut deadline = None;
+            let mut last_snapshot_position = None;
 
-                _ = cancel.cancelled() => {
-                    stop_reason = PipelineStopReason::Cancelled;
-                    break;
-                }
-
-                _ = async {
-                    match deadline {
-                        Some(dl) => tokio::time::sleep_until(dl).await,
-                        None => std::future::pending::<()>().await,
+            loop {
+                let mut eof = false;
+                let batch = tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => {
+                        stats.stop_reason = PipelineStopReason::Cancelled;
+                        if snapshot || !self.config.flush_on_shutdown {
+                            return Ok(stats);
+                        }
+                        acc.flush()
                     }
-                } => {
-                    deadline = None;
-                    if let Some(batch) = acc.flush() {
-                        match self
-                            .commit_batch(
-                                &batch,
-                                writer,
-                                stream.ack.as_ref(),
-                                &retry_policy,
-                                Some(&cancel),
-                                cumulative_events_applied,
-                                &evolution_targets,
-                            )
-                            .await
-                        {
-                            Ok(new_total) => {
-                                cumulative_events_applied = new_total;
-                                batches_committed += 1;
-                                events_applied += batch.events.len() as u64;
-                                last_position = Some(batch.high_watermark);
-                            }
-                            Err(err) if err.is_cancelled() => {
-                                stop_reason = PipelineStopReason::Cancelled;
-                                break;
-                            }
-                            Err(err) => return Err(err),
+                    _ = async {
+                        if let Some(dl) = deadline {
+                            tokio::time::sleep_until(dl).await;
                         }
-
-                        if options
-                            .max_batches
-                            .is_some_and(|max| batches_committed >= max)
-                        {
-                            stop_reason = PipelineStopReason::MaxBatchesReached;
-                            break;
-                        }
-                    }
-                }
-
-                maybe_ev = stream.events.recv() => {
-                    match maybe_ev {
-                        Some(Ok(event)) => {
-                            let was_empty = acc.is_empty();
-                            if let Some(batch) = acc.push(event) {
-                                deadline = None;
-                                match self
-                                    .commit_batch(
-                                        &batch,
-                                        writer,
-                                        stream.ack.as_ref(),
-                                        &retry_policy,
-                                        Some(&cancel),
-                                        cumulative_events_applied,
-                                        &evolution_targets,
-                                    )
-                                    .await
-                                {
-                                    Ok(new_total) => {
-                                        cumulative_events_applied = new_total;
-                                        batches_committed += 1;
-                                        events_applied += batch.events.len() as u64;
-                                        last_position = Some(batch.high_watermark);
-                                    }
-                                    Err(err) if err.is_cancelled() => {
-                                        stop_reason = PipelineStopReason::Cancelled;
-                                        break;
-                                    }
-                                    Err(err) => return Err(err),
-                                }
-
-                                if options
-                                    .max_batches
-                                    .is_some_and(|max| batches_committed >= max)
-                                {
-                                    stop_reason = PipelineStopReason::MaxBatchesReached;
-                                    break;
-                                }
-                            } else if was_empty && !acc.is_empty() {
-                                deadline = Some(tokio::time::Instant::now() + batch_timeout);
+                    }, if deadline.is_some() => acc.flush(),
+                    item = stream.events.recv() => match item {
+                        Some(event) => {
+                            let event = event?;
+                            if event.position.engine() != source.engine() {
+                                return Err(ReplicatorError::protocol(
+                                    "event position does not match the source engine",
+                                ));
                             }
-                        }
-                        Some(Err(err)) => {
-                            return Err(err);
+                            if acc.is_empty() {
+                                deadline = Some(tokio::time::Instant::now() + timeout);
+                            }
+                            match acc.push(event) {
+                                Some(batch) => Some(batch),
+                                None => continue,
+                            }
                         }
                         None => {
-                            stop_reason = PipelineStopReason::SourceEof;
-                            break;
+                            eof = true;
+                            acc.flush()
                         }
                     }
+                };
+                deadline = None;
+                if let Some(batch) = batch {
+                    let start = Instant::now();
+                    let cancelling = stats.stop_reason == PipelineStopReason::Cancelled;
+                    let token = (!cancelling).then_some(&cancel);
+                    let outcome = match self
+                        .apply_or_queue(&batch, writer, &retry_policy, token, &evolution_targets)
+                        .await
+                    {
+                        Ok(outcome) => outcome,
+                        Err(err) if err.is_cancelled() => {
+                            stats.stop_reason = PipelineStopReason::Cancelled;
+                            return Ok(stats);
+                        }
+                        Err(err) => return Err(err),
+                    };
+                    batch_seq = batch.batch_seq;
+                    stats.events_applied = stats
+                        .events_applied
+                        .saturating_add(outcome.applied_events as u64);
+                    stats.batches_committed += 1;
+                    if snapshot {
+                        // A snapshot cannot resume mid-scan. Publish its cursor only at clean EOF.
+                        last_snapshot_position = Some(batch.high_watermark);
+                    } else {
+                        self.save_and_ack(
+                            batch_seq,
+                            &batch.high_watermark,
+                            prior_applied.saturating_add(stats.events_applied),
+                            stream.ack.as_ref(),
+                        )
+                        .await?;
+                        stats.last_position = Some(batch.high_watermark);
+                    }
+                    if let Some(m) = &self.metrics {
+                        m.record_batch_success(
+                            outcome.applied_events as u64,
+                            outcome.upserts as u64,
+                            outcome.deletes as u64,
+                            start.elapsed(),
+                        );
+                    }
+                }
+                if stats.stop_reason == PipelineStopReason::Cancelled || cancel.is_cancelled() {
+                    stats.stop_reason = PipelineStopReason::Cancelled;
+                    return Ok(stats);
+                }
+                if eof {
+                    if let Some(position) = last_snapshot_position.take() {
+                        self.save_and_ack(
+                            batch_seq,
+                            &position,
+                            stats.events_applied,
+                            stream.ack.as_ref(),
+                        )
+                        .await?;
+                        stats.last_position = Some(position);
+                    }
+                }
+                if options
+                    .max_batches
+                    .is_some_and(|n| stats.batches_committed >= n)
+                {
+                    stats.stop_reason = PipelineStopReason::MaxBatchesReached;
+                    return Ok(stats);
+                }
+                if eof {
+                    break;
                 }
             }
-        }
-
-        let should_flush_tail = match stop_reason {
-            PipelineStopReason::SourceEof => true,
-            PipelineStopReason::Cancelled => self.config.flush_on_shutdown,
-            PipelineStopReason::MaxBatchesReached => false,
-        };
-
-        if should_flush_tail {
-            if let Some(batch) = acc.flush() {
-                let new_total = self
-                    .commit_batch(
-                        &batch,
-                        writer,
-                        stream.ack.as_ref(),
-                        &retry_policy,
-                        None,
-                        cumulative_events_applied,
-                        &evolution_targets,
-                    )
-                    .await?;
-                let _ = new_total;
-                batches_committed += 1;
-                events_applied += batch.events.len() as u64;
-                last_position = Some(batch.high_watermark);
+            if !snapshot || mode == SnapshotMode::InitialOnly {
+                return Ok(stats);
             }
+            snapshot = false;
         }
-
-        Ok(PipelineStats {
-            batches_committed,
-            events_applied,
-            last_position,
-            stop_reason,
-        })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn commit_batch(
+    async fn apply_or_queue(
         &self,
         batch: &ReplicationBatch,
         writer: &dyn TargetWriter,
-        ack: &dyn AckHandle,
         retry_policy: &RetryPolicy,
         cancel: Option<&CancellationToken>,
-        prior_events_applied: u64,
         evolution_targets: &HashSet<String>,
-    ) -> Result<u64> {
-        let start = Instant::now();
+    ) -> Result<BatchApplyOutcome> {
         let outcome = match self
             .try_apply_batch(batch, writer, retry_policy, cancel, evolution_targets)
             .await
         {
             Ok(outcome) => outcome,
+            Err(err) if err.is_cancelled() => return Err(err),
             Err(err) => {
                 if let Some(m) = &self.metrics {
                     m.record_batch_error();
                 }
                 if self.config.dlq.enabled {
-                    self.write_dlq_batch(batch, &err.to_string())?;
+                    self.write_dlq_batch(batch, &err.to_string()).await?;
                     if let Some(m) = &self.metrics {
                         m.record_dlq(batch.events.len() as u64);
                     }
@@ -402,31 +316,29 @@ impl PipelineRunner {
             }
         };
 
-        let new_total_events = prior_events_applied.saturating_add(batch.events.len() as u64);
+        Ok(outcome)
+    }
+
+    async fn save_and_ack(
+        &self,
+        batch_seq: u64,
+        position: &SourcePosition,
+        events_applied: u64,
+        ack: &dyn AckHandle,
+    ) -> Result<()> {
         let mut record = CheckpointRecord {
             schema_version: CHECKPOINT_SCHEMA_VERSION,
             pipeline_id: self.pipeline_id.clone(),
-            batch_seq: batch.batch_seq,
-            position: batch.high_watermark.clone(),
-            events_applied: new_total_events,
+            batch_seq,
+            position: position.clone(),
+            events_applied,
             updated_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
             crc32: 0,
         };
         record.crc32 = compute_checkpoint_crc32(&record);
 
         self.checkpoint_store.save(&record).await?;
-        ack.acknowledge(&batch.high_watermark).await?;
-
-        if let Some(m) = &self.metrics {
-            m.record_batch_success(
-                batch.events.len() as u64,
-                outcome.upserts as u64,
-                outcome.deletes as u64,
-                start.elapsed(),
-            );
-        }
-
-        Ok(new_total_events)
+        ack.acknowledge(position).await
     }
 
     async fn try_apply_batch(
@@ -439,8 +351,10 @@ impl PipelineRunner {
     ) -> Result<BatchApplyOutcome> {
         let mapped = self.mapper.map_batch(batch)?;
         if !evolution_targets.is_empty() {
-            let mut per_entity: BTreeMap<(Option<String>, String), BTreeMap<String, CanonicalValue>> =
-                BTreeMap::new();
+            let mut per_entity: BTreeMap<
+                (Option<String>, String),
+                BTreeMap<String, CanonicalValue>,
+            > = BTreeMap::new();
             for rec in &mapped.records {
                 if evolution_targets.contains(&rec.target_entity.name.to_ascii_lowercase()) {
                     let cols = per_entity
@@ -468,19 +382,20 @@ impl PipelineRunner {
         retry_async(retry_policy, cancel, || writer.apply_batch(&mapped)).await
     }
 
-    fn write_dlq_batch(&self, batch: &ReplicationBatch, error: &str) -> Result<()> {
+    async fn write_dlq_batch(&self, batch: &ReplicationBatch, error: &str) -> Result<()> {
         let path = self.config.dlq.path.clone().unwrap_or_else(|| {
             std::path::PathBuf::from(format!("defnex_dlq_{}.jsonl", self.pipeline_id))
         });
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
+                tokio::fs::create_dir_all(parent).await?;
             }
         }
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&path)?;
+            .open(&path)
+            .await?;
         let line = serde_json::json!({
             "pipeline_id": self.pipeline_id,
             "batch_seq": batch.batch_seq,
@@ -489,7 +404,11 @@ impl PipelineRunner {
             "event_count": batch.events.len(),
             "events": batch.events,
         });
-        writeln!(file, "{line}")?;
+        let mut bytes = serde_json::to_vec(&line)?;
+        bytes.push(b'\n');
+        file.write_all(&bytes).await?;
+        file.flush().await?;
+        file.sync_all().await?;
         Ok(())
     }
 }

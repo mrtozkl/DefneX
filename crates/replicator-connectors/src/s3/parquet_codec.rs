@@ -179,7 +179,7 @@ pub fn decode_parquet_to_events(
                 fields.insert(field.name().clone(), val);
             }
 
-            let rec_key = derive_record_key(&fields, key, row_idx);
+            let rec_key = derive_record_key(&fields, key, out.len());
             *seq += 1;
             let op = match op_str.as_str() {
                 "UPDATE" => ChangeOp::Update {
@@ -201,6 +201,7 @@ pub fn decode_parquet_to_events(
                     bucket: bucket.to_string(),
                     last_key: key.to_string(),
                     last_seq: *seq,
+                    record_offset: Some(out.len() as u64 + 1),
                 },
                 entity: entity.clone(),
                 key: rec_key,
@@ -211,6 +212,7 @@ pub fn decode_parquet_to_events(
         }
     }
 
+    super::source::mark_object_complete(&mut out);
     Ok(out)
 }
 
@@ -334,11 +336,11 @@ mod tests {
             event_time_micros: Some(0),
         };
 
-        let bytes = encode_records_to_parquet(&[&rec], 9).unwrap();
+        let bytes = encode_records_to_parquet(&[&rec, &rec], 9).unwrap();
         assert_eq!(&bytes[..4], b"PAR1");
         assert_eq!(&bytes[bytes.len() - 4..], b"PAR1");
 
-        let mut seq = 0;
+        let mut seq = 40;
         let events = decode_parquet_to_events(
             "lake",
             "warehouse/analytics/orders/batch_0009.parquet",
@@ -348,7 +350,23 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(events.len(), 1);
+        assert_eq!(events.len(), 2);
+        assert!(matches!(
+            events[0].position,
+            SourcePosition::S3Object {
+                last_seq: 41,
+                record_offset: Some(1),
+                ..
+            }
+        ));
+        assert!(matches!(
+            events[1].position,
+            SourcePosition::S3Object {
+                last_seq: 42,
+                record_offset: None,
+                ..
+            }
+        ));
         let ChangeOp::Insert { after } = &events[0].op else {
             panic!("expected insert");
         };

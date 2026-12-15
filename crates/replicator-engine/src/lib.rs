@@ -282,6 +282,21 @@ mod tests {
         assert!(store.load().await.unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn kafka_checkpoint_round_trips_partition_offsets_on_disk() {
+        let dir = TempDir::new("kafka-offsets");
+        let path = dir.path().join("checkpoint.json");
+        let mut record = make_checkpoint(7, 0, 32);
+        record.position = SourcePosition::KafkaOffset {
+            topic: "orders".into(),
+            offsets: BTreeMap::from([(0, -1), (2, 41), (10, 9_000_000_000)]),
+        };
+        record.crc32 = compute_checkpoint_crc32(&record);
+        FileCheckpointStore::new(&path).save(&record).await.unwrap();
+        let restored = FileCheckpointStore::new(&path).load().await.unwrap();
+        assert_eq!(restored, Some(record));
+    }
+
     struct ScriptedSource {
         events: Vec<Result<CdcEvent>>,
         seen_resume: Arc<Mutex<Vec<Option<SourcePosition>>>>,
@@ -558,7 +573,7 @@ mod tests {
             EngineKind::Postgres,
             vec![],
         ));
-        let runner = PipelineRunner::new(test_engine_config(2), "pipe-fatal", mapper, store);
+        let runner = PipelineRunner::new(test_engine_config(2), &pre.pipeline_id, mapper, store);
 
         let mut source = ScriptedSource::new(
             vec![
@@ -804,6 +819,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pipeline_dlq_never_acknowledges_cancelled_or_unpersisted_batches() {
+        struct CancelOnRetry(CancellationToken);
+        #[async_trait]
+        impl TargetWriter for CancelOnRetry {
+            fn engine(&self) -> EngineKind {
+                EngineKind::Postgres
+            }
+            async fn apply_batch(&self, _: &MappedBatch) -> Result<BatchApplyOutcome> {
+                self.0.cancel();
+                Err(ReplicatorError::transient("retry"))
+            }
+        }
+
+        let dir = TempDir::new("dlq-stop");
+        let path = dir.path().join("queue");
+        let mut cfg = test_engine_config(1);
+        cfg.dlq.enabled = true;
+        cfg.dlq.path = Some(path.clone());
+        let store = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]);
+        let runner = PipelineRunner::new(cfg, "dlq-stop", Arc::new(mapper), store.clone());
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let mut source =
+            ScriptedSource::new(vec![Ok(make_pg_event(1, 100, 0, "a"))], timeline.clone());
+        let cancel = CancellationToken::new();
+        let target = CancelOnRetry(cancel.clone());
+        let stats = runner
+            .run(&mut source, &target, cancel, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(stats.stop_reason, PipelineStopReason::Cancelled);
+        assert_eq!(stats.batches_committed, 0);
+        assert!(!path.exists());
+        assert!(store.load().await.unwrap().is_none());
+        assert!(source.acked.lock().unwrap().is_empty());
+
+        // A directory at the queue path makes the append fail on every platform.
+        fs::create_dir(&path).unwrap();
+        let mut target = ScriptedTarget::new(timeline);
+        target.fail_fatal = true;
+        let result = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(store.load().await.unwrap().is_none());
+        assert!(source.acked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn pipeline_dlq_captures_fatal_batch_and_advances_checkpoint() {
         let dir = TempDir::new("dlq");
         let dlq_path = dir.path().join("dlq.jsonl");
@@ -863,8 +932,13 @@ mod tests {
             },
             ..Default::default()
         };
-        let runner = PipelineRunner::new(cfg, "dlq-pipe", mapper, Arc::clone(&store) as Arc<dyn CheckpointStore>)
-            .with_metrics(metrics);
+        let runner = PipelineRunner::new(
+            cfg,
+            "dlq-pipe",
+            mapper,
+            Arc::clone(&store) as Arc<dyn CheckpointStore>,
+        )
+        .with_metrics(metrics.clone());
 
         let stats = runner
             .run(&mut source, &target, CancellationToken::new(), PipelineRunOptions::default())
@@ -873,14 +947,90 @@ mod tests {
 
         assert_eq!(stats.batches_committed, 2);
         assert_eq!(*target.applied.lock().unwrap(), vec![3, 4]);
+        assert_eq!(stats.events_applied, 2);
+        assert_eq!(metrics.events_applied.load(Ordering::Relaxed), 2);
+        assert_eq!(store.load().await.unwrap().unwrap().events_applied, 2);
+        assert_eq!(source.acked.lock().unwrap().len(), 2);
         let dlq_content = fs::read_to_string(&dlq_path).unwrap();
         assert!(dlq_content.contains("poison record constraint violation"));
         assert!(reg.render_prometheus().contains("defnex_dlq_records_total{pipeline_id=\"dlq-pipe\",source=\"postgres\",target=\"postgres\"} 2"));
     }
 
     #[tokio::test]
+    async fn pipeline_checks_checkpoint_and_snapshot_mode_before_streaming() {
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let mut source = ScriptedSource::new(vec![], timeline.clone());
+        let target = ScriptedTarget::new(timeline);
+        let store = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
+        let mut cfg = test_engine_config(1);
+        cfg.snapshot_mode = replicator_core::SnapshotMode::InitialOnly;
+        let runner = PipelineRunner::new(cfg.clone(), "test-pipe", mapper.clone(), store.clone());
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Config);
+        store.save(&make_checkpoint(1, 100, 1)).await.unwrap();
+        let stats = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats.batches_committed, 0);
+        assert_eq!(
+            stats.last_position,
+            Some(make_checkpoint(1, 100, 1).position)
+        );
+
+        let other = PipelineRunner::new(cfg, "other", mapper, store.clone());
+        let err = other
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Checkpoint);
+        let mut foreign = make_checkpoint(2, 200, 2);
+        foreign.position = SourcePosition::KafkaOffset {
+            topic: "orders".into(),
+            offsets: BTreeMap::new(),
+        };
+        store.save(&foreign).await.unwrap();
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Checkpoint);
+        assert!(source.seen_resume.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn pipeline_initial_snapshot_hands_off_to_cdc_and_calls_schema_evolution() {
-        struct SnapshotAndCdcSource;
+        struct SnapshotAndCdcSource {
+            interrupt: bool,
+        }
         #[async_trait]
         impl CdcSourceReader for SnapshotAndCdcSource {
             fn engine(&self) -> EngineKind {
@@ -894,6 +1044,11 @@ mod tests {
             ) -> Result<Option<SourceStream>> {
                 let (tx, rx) = mpsc::channel(cap);
                 tx.send(Ok(make_pg_event(10, 1000, 0, "snap"))).await.unwrap();
+                if self.interrupt {
+                    tx.send(Err(ReplicatorError::transient("scan interrupted")))
+                        .await
+                        .unwrap();
+                }
                 Ok(Some(SourceStream {
                     events: rx,
                     ack: Arc::new(replicator_core::NoopAckHandle),
@@ -901,10 +1056,14 @@ mod tests {
             }
             async fn start(
                 &mut self,
-                _resume_from: Option<SourcePosition>,
+                resume_from: Option<SourcePosition>,
                 cap: usize,
                 _cancel: CancellationToken,
             ) -> Result<SourceStream> {
+                assert_eq!(
+                    resume_from,
+                    Some(make_pg_event(10, 1000, 0, "snap").position)
+                );
                 let (tx, rx) = mpsc::channel(cap);
                 tx.send(Ok(make_pg_event(20, 2000, 0, "cdc"))).await.unwrap();
                 Ok(SourceStream {
@@ -959,7 +1118,7 @@ mod tests {
             schema_evolution: true,
             ..Default::default()
         };
-        let mut source = SnapshotAndCdcSource;
+        let mut source = SnapshotAndCdcSource { interrupt: true };
         let target = EvolutionTarget {
             evolved_cols: Mutex::new(Vec::new()),
             applied: Mutex::new(Vec::new()),
@@ -971,11 +1130,25 @@ mod tests {
             vec![mapping.clone()],
         ));
         let cfg = EngineConfig {
-            batch_size: 10,
+            batch_size: 1,
             snapshot_mode: replicator_core::SnapshotMode::InitialAndCdc,
             ..Default::default()
         };
-        let runner = PipelineRunner::new(cfg, "snap-pipe", mapper, store);
+        let runner = PipelineRunner::new(cfg, "snap-pipe", mapper, store.clone());
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(err.is_transient());
+        assert!(store.load().await.unwrap().is_none());
+        assert_eq!(*target.applied.lock().unwrap(), vec![10]);
+        target.applied.lock().unwrap().clear();
+        source.interrupt = false;
         let stats = runner
             .run(
                 &mut source,

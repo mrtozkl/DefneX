@@ -43,6 +43,19 @@ impl CdcSourceReader for KafkaSourceReader {
         cancel: CancellationToken,
     ) -> Result<SourceStream> {
         self.config.validate()?;
+        let topic = self.config.topic.clone();
+        let mut offsets = match resume_from {
+            Some(SourcePosition::KafkaOffset {
+                topic: saved,
+                offsets,
+            }) if saved == topic => offsets,
+            Some(_) => {
+                return Err(ReplicatorError::checkpoint(format!(
+                    "checkpoint does not belong to Kafka topic '{topic}'"
+                )));
+            }
+            None => BTreeMap::new(),
+        };
         let mut builder = ClientBuilder::new(self.config.brokers.clone());
         if let (Some(user), Some(pass)) = (&self.config.sasl_username, &self.config.sasl_password)
         {
@@ -64,12 +77,6 @@ impl CdcSourceReader for KafkaSourceReader {
             self.config.partitions.clone()
         };
 
-        let mut offsets: BTreeMap<i32, i64> = match resume_from {
-            Some(SourcePosition::KafkaOffset { offsets, .. }) => offsets,
-            _ => BTreeMap::new(),
-        };
-
-        let topic = self.config.topic.clone();
         let max_wait = self.config.max_wait_ms;
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(25));
         let (tx, rx) = mpsc::channel(channel_capacity.max(1));
@@ -232,6 +239,30 @@ pub fn parse_kafka_record_event(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn rejects_another_topic_before_connecting() {
+        let config = KafkaSourceConfig {
+            brokers: vec!["127.0.0.1:1".into()],
+            topic: "orders".into(),
+            partitions: vec![0],
+            sasl_username: None,
+            sasl_password: None,
+            poll_interval_ms: 50,
+            max_wait_ms: 250,
+            tls: Default::default(),
+        };
+        let mapper = SchemaMapper::new(EngineKind::Kafka, EngineKind::Postgres, vec![]);
+        let mut source = KafkaSourceReader::from_live(config, Arc::new(mapper));
+        let position = SourcePosition::KafkaOffset {
+            topic: "other".into(),
+            offsets: BTreeMap::from([(0, 42)]),
+        };
+        let result = source
+            .start(Some(position), 1, CancellationToken::new())
+            .await;
+        assert!(matches!(result, Err(e) if e.kind() == replicator_core::ErrorKind::Checkpoint));
+    }
 
     #[test]
     fn kafka_record_parser_decodes_insert_update_delete_and_offsets() {

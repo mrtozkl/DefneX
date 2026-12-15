@@ -22,7 +22,8 @@ pub use mapping::{
 pub use model::{
     format_pg_lsn, parse_pg_lsn, quote_ident, quote_mssql_ident, quote_oracle_ident,
     quote_pg_ident, quote_qualified_ident, CanonicalValue, CdcEvent, ChangeOp, DataModel,
-    EngineKind, EntityRef, RecordKey, ReplicationBatch, SourcePosition, SqlDialect, VBucketCursor,
+    EngineKind, EntityRef, IcebergCursor, RecordKey, ReplicationBatch, SourcePosition, SqlDialect,
+    VBucketCursor,
 };
 pub use retry::{retry_async, RetryPolicy};
 pub use secrets::{

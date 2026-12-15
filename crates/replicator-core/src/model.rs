@@ -492,6 +492,12 @@ pub struct VBucketCursor {
     pub snapshot_end: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IcebergCursor {
+    pub snapshot_id: i64,
+    pub record_offset: u64,
+}
+
 /// Engine-specific durable resume cursor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "engine")]
@@ -525,17 +531,49 @@ pub enum SourcePosition {
         bucket: String,
         last_key: String,
         last_seq: u64,
+        /// Number of committed rows in an unfinished object. Omitted at object boundaries.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record_offset: Option<u64>,
     },
     IcebergSnapshot {
         namespace: String,
         table: String,
         snapshot_id: i64,
         record_offset: u64,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        other_tables: BTreeMap<String, IcebergCursor>,
     },
     KafkaOffset {
         topic: String,
+        #[serde(deserialize_with = "deserialize_kafka_offsets")]
         offsets: BTreeMap<i32, i64>,
     },
+}
+
+// Internally tagged enums buffer JSON map keys as strings before decoding the variant.
+fn deserialize_kafka_offsets<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<i32, i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+    #[serde(untagged)]
+    enum Partition {
+        Number(i32),
+        Text(String),
+    }
+
+    let raw = BTreeMap::<Partition, i64>::deserialize(deserializer)?;
+    raw.into_iter()
+        .map(|(key, offset)| {
+            let partition = match key {
+                Partition::Number(n) => n,
+                Partition::Text(s) => s.parse().map_err(serde::de::Error::custom)?,
+            };
+            Ok((partition, offset))
+        })
+        .collect()
 }
 
 fn deserialize_vbuckets_map<'de, D>(
@@ -722,11 +760,13 @@ impl SourcePosition {
                     bucket,
                     last_key,
                     last_seq,
+                    record_offset,
                 },
                 SourcePosition::S3Object {
                     bucket: next_bucket,
                     last_key: next_key,
                     last_seq: next_seq,
+                    record_offset: next_offset,
                 },
             ) => {
                 if next_key.as_str() > last_key.as_str()
@@ -735,6 +775,7 @@ impl SourcePosition {
                     *bucket = next_bucket.clone();
                     *last_key = next_key.clone();
                     *last_seq = *next_seq;
+                    *record_offset = *next_offset;
                 }
                 Ok(())
             }
@@ -744,19 +785,40 @@ impl SourcePosition {
                     table,
                     snapshot_id,
                     record_offset,
+                    other_tables,
                 },
                 SourcePosition::IcebergSnapshot {
                     namespace: next_ns,
                     table: next_tbl,
                     snapshot_id: next_snap,
                     record_offset: next_off,
+                    other_tables: next_tables,
                 },
             ) => {
-                if (*next_snap, *next_off) >= (*snapshot_id, *record_offset) {
-                    *namespace = next_ns.clone();
-                    *table = next_tbl.clone();
+                if namespace != next_ns {
+                    return Err(ReplicatorError::checkpoint("Iceberg namespace changed"));
+                }
+                other_tables.extend(next_tables.clone());
+                if table != next_tbl {
+                    let previous = std::mem::replace(table, next_tbl.clone());
+                    other_tables.insert(
+                        previous,
+                        IcebergCursor {
+                            snapshot_id: *snapshot_id,
+                            record_offset: *record_offset,
+                        },
+                    );
+                    let saved = other_tables.remove(next_tbl);
+                    *snapshot_id = *next_snap;
+                    *record_offset = saved
+                        .filter(|c| c.snapshot_id == *next_snap)
+                        .map_or(*next_off, |c| c.record_offset.max(*next_off));
+                } else if snapshot_id != next_snap {
+                    // Snapshot IDs are opaque. The reader emits them in catalog order.
                     *snapshot_id = *next_snap;
                     *record_offset = *next_off;
+                } else {
+                    *record_offset = (*record_offset).max(*next_off);
                 }
                 Ok(())
             }
