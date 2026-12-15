@@ -133,8 +133,13 @@ impl CdcSourceReader for IcebergPolarisSource {
                                     return;
                                 }
                             };
-                            let mut parsed =
-                                parse_s3_object_events(&bucket, &dk, table, &data_bytes, &mut seq);
+                            let mut parsed = match parse_s3_object_events(&bucket, &dk, table, &data_bytes, &mut seq) {
+                                Ok(events) => events,
+                                Err(err) => {
+                                    let _ = tx.send(Err(err)).await;
+                                    return;
+                                }
+                            };
                             for (idx, ev) in parsed.drain(..).enumerate() {
                                 let iceberg_ev = CdcEvent {
                                     seq_in_stream: ev.seq_in_stream,

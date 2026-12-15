@@ -525,6 +525,9 @@ pub enum SourcePosition {
         bucket: String,
         last_key: String,
         last_seq: u64,
+        /// Number of committed rows in an unfinished object. Omitted at object boundaries.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        record_offset: Option<u64>,
     },
     IcebergSnapshot {
         namespace: String,
@@ -749,11 +752,13 @@ impl SourcePosition {
                     bucket,
                     last_key,
                     last_seq,
+                    record_offset,
                 },
                 SourcePosition::S3Object {
                     bucket: next_bucket,
                     last_key: next_key,
                     last_seq: next_seq,
+                    record_offset: next_offset,
                 },
             ) => {
                 if next_key.as_str() > last_key.as_str()
@@ -762,6 +767,7 @@ impl SourcePosition {
                     *bucket = next_bucket.clone();
                     *last_key = next_key.clone();
                     *last_seq = *next_seq;
+                    *record_offset = *next_offset;
                 }
                 Ok(())
             }

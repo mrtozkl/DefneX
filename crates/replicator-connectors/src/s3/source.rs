@@ -5,7 +5,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use replicator_core::{
     CanonicalValue, CdcEvent, CdcSourceReader, ChangeOp, EngineKind, EntityRef, NoopAckHandle,
-    RecordKey, Result, S3SourceConfig, S3TargetConfig, SchemaMapper, SourcePosition, SourceStream,
+    RecordKey, ReplicatorError, Result, S3SourceConfig, S3TargetConfig, SchemaMapper,
+    SourcePosition, SourceStream,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -59,15 +60,35 @@ impl CdcSourceReader for S3SourceReader {
         let s3 = S3TargetWriter::connect(self.as_s3_client_config()).await?;
         let (tx, rx) = mpsc::channel(channel_capacity.max(1));
 
-        let (mut last_key, mut seq) = match resume_from {
-            Some(SourcePosition::S3Object {
-                last_key, last_seq, ..
-            }) => (Some(last_key), last_seq),
-            _ => (None, 0),
-        };
-
         let bucket = self.config.bucket.clone();
         let prefix = self.config.prefix.clone();
+        let (mut last_key, mut seq, mut partial) = match resume_from {
+            Some(SourcePosition::S3Object {
+                bucket: saved,
+                last_key,
+                last_seq,
+                record_offset,
+            }) if saved == bucket
+                && last_key.starts_with(prefix.as_deref().unwrap_or("").trim()) =>
+            {
+                match record_offset {
+                    Some(offset) => {
+                        let base = last_seq.checked_sub(offset).ok_or_else(|| {
+                            ReplicatorError::checkpoint("S3 row offset exceeds stream sequence")
+                        })?;
+                        (None, base, Some((last_key, offset)))
+                    }
+                    None => (Some(last_key), last_seq, None),
+                }
+            }
+            Some(_) => {
+                return Err(ReplicatorError::checkpoint(
+                    "checkpoint does not match the configured S3 bucket and prefix",
+                ))
+            }
+            None => (None, 0, None),
+        };
+
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(50));
         let default_entity = self
             .config
@@ -81,48 +102,57 @@ impl CdcSourceReader for S3SourceReader {
                     break;
                 }
 
-                match s3
-                    .list_objects(prefix.as_deref(), last_key.as_deref())
-                    .await
-                {
-                    Ok(keys) => {
-                        for key in keys {
-                            if cancel.is_cancelled() {
-                                break;
-                            }
-                            if last_key.as_deref() == Some(key.as_str()) {
-                                continue;
-                            }
-                            match s3.get_object(&key).await {
-                                Ok(bytes) => {
-                                    let events = parse_s3_object_events(
-                                        &bucket,
-                                        &key,
-                                        &default_entity,
-                                        &bytes,
-                                        &mut seq,
-                                    );
-                                    for ev in events {
-                                        if tx.send(Ok(ev)).await.is_err() {
-                                            return;
-                                        }
-                                    }
-                                    last_key = Some(key);
-                                }
-                                Err(err) => {
-                                    let _ = tx.send(Err(err)).await;
-                                    return;
-                                }
-                            }
+                // Reopen a partial object before listing keys strictly after it.
+                let (keys, skip) = if let Some((key, offset)) = partial.take() {
+                    (vec![key], offset)
+                } else {
+                    match s3
+                        .list_objects(prefix.as_deref(), last_key.as_deref())
+                        .await
+                    {
+                        Ok(keys) => (keys, 0),
+                        Err(err) => {
+                            let _ = tx.send(Err(err)).await;
+                            return;
                         }
                     }
-                    Err(err) => {
-                        let _ = tx.send(Err(err)).await;
+                };
+                for key in keys {
+                    if cancel.is_cancelled() || tx.is_closed() {
                         return;
                     }
+                    if last_key.as_ref().is_some_and(|prev| &key <= prev) {
+                        continue;
+                    }
+                    let events = s3.get_object(&key).await.and_then(|bytes| {
+                        parse_s3_object_events(&bucket, &key, &default_entity, &bytes, &mut seq)
+                    });
+                    let events = match events {
+                        Ok(events) if skip == 0 || skip < events.len() as u64 => events,
+                        Ok(_) => {
+                            let _ = tx.send(Err(ReplicatorError::checkpoint(format!(
+                                "unfinished S3 object '{key}' no longer has rows after offset {skip}"
+                            )))).await;
+                            return;
+                        }
+                        Err(err) => {
+                            let _ = tx.send(Err(err)).await;
+                            return;
+                        }
+                    };
+                    for ev in events.into_iter().skip(skip as usize) {
+                        if tx.send(Ok(ev)).await.is_err() {
+                            return;
+                        }
+                    }
+                    last_key = Some(key);
+                }
+                if skip > 0 {
+                    continue;
                 }
 
                 tokio::select! {
+                    _ = tx.closed() => break,
                     _ = cancel.cancelled() => break,
                     _ = tokio::time::sleep(poll_interval) => {}
                 }
@@ -142,15 +172,18 @@ pub fn parse_s3_object_events(
     default_entity: &str,
     bytes: &[u8],
     seq: &mut u64,
-) -> Vec<CdcEvent> {
+) -> Result<Vec<CdcEvent>> {
     if bytes.starts_with(b"PAR1") || key.ends_with(".parquet") {
-        if let Ok(events) =
-            crate::s3::parquet_codec::decode_parquet_to_events(bucket, key, default_entity, bytes, seq)
-        {
-            return events;
-        }
+        return crate::s3::parquet_codec::decode_parquet_to_events(
+            bucket,
+            key,
+            default_entity,
+            bytes,
+            seq,
+        );
     }
-    let text = String::from_utf8_lossy(bytes);
+    let text = std::str::from_utf8(bytes)
+        .map_err(|e| ReplicatorError::protocol(format!("invalid UTF-8 in '{key}': {e}")))?;
     let mut out = Vec::new();
     let entity = infer_entity_from_key(key, default_entity);
 
@@ -159,9 +192,13 @@ pub fn parse_s3_object_events(
         if line.is_empty() {
             continue;
         }
-        let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(line) else {
-            continue;
-        };
+        let mut obj =
+            serde_json::from_str::<serde_json::Map<String, Value>>(line).map_err(|e| {
+                ReplicatorError::protocol(format!(
+                    "invalid JSONL in '{key}' at line {}: {e}",
+                    line_idx + 1
+                ))
+            })?;
 
         let op_str = obj
             .remove("_cdc_op")
@@ -198,6 +235,7 @@ pub fn parse_s3_object_events(
                 bucket: bucket.to_string(),
                 last_key: key.to_string(),
                 last_seq: *seq,
+                record_offset: Some(out.len() as u64 + 1),
             },
             entity: entity.clone(),
             key: rec_key,
@@ -207,7 +245,18 @@ pub fn parse_s3_object_events(
         });
     }
 
-    out
+    mark_object_complete(&mut out);
+    Ok(out)
+}
+
+pub(super) fn mark_object_complete(events: &mut [CdcEvent]) {
+    if let Some(CdcEvent {
+        position: SourcePosition::S3Object { record_offset, .. },
+        ..
+    }) = events.last_mut()
+    {
+        *record_offset = None;
+    }
 }
 
 fn infer_entity_from_key(key: &str, default_entity: &str) -> EntityRef {
@@ -246,6 +295,21 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn rejects_corrupt_objects_and_preserves_legacy_cursor_encoding() {
+        for bytes in [
+            b"PAR1broken".as_slice(),
+            b"{\"id\":1}\nnot-json",
+            b"[]",
+            b"\xff",
+        ] {
+            assert!(parse_s3_object_events("lake", "orders", "orders", bytes, &mut 0).is_err());
+        }
+        let old = r#"{"engine":"S3Object","bucket":"lake","last_key":"first","last_seq":5}"#;
+        let pos: SourcePosition = serde_json::from_str(old).unwrap();
+        assert_eq!(serde_json::to_string(&pos).unwrap(), old);
+    }
+
     #[tokio::test]
     async fn s3_source_lists_downloads_and_resumes_after_checkpoint() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -265,7 +329,9 @@ mod tests {
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let first = req.lines().next().unwrap_or("");
 
-                    let (ctype, body) = if first.contains("list-type=2") && first.contains("start-after=") {
+                    let (ctype, body) = if first.contains("list-type=2")
+                        && first.contains("start-after=")
+                    {
                         (
                             "application/xml",
                             "<ListBucketResult><Contents><Key>cdc/public/orders/batch_0002.jsonl</Key></Contents></ListBucketResult>",
@@ -278,7 +344,7 @@ mod tests {
                     } else if first.contains("batch_0001.jsonl") {
                         (
                             "application/x-ndjson",
-                            "{\"id\":1,\"total\":10.5,\"_cdc_op\":\"INSERT\"}\n",
+                            "{\"id\":1}\n\n{\"id\":3,\"_cdc_op\":\"DELETE\"}\n",
                         )
                     } else {
                         (
@@ -309,8 +375,52 @@ mod tests {
             target_entity: Some("orders".to_string()),
             tls: TlsConfig::default(),
         };
-        let mapper = Arc::new(SchemaMapper::new(EngineKind::S3, EngineKind::Postgres, vec![]));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::S3,
+            EngineKind::Postgres,
+            vec![],
+        ));
         let mut reader = S3SourceReader::from_live(cfg, mapper);
+
+        let key = "cdc/public/orders/batch_0001.jsonl";
+        let first = parse_s3_object_events(
+            "lake",
+            key,
+            "orders",
+            b"{\"id\":1}\n\n{\"id\":3,\"_cdc_op\":\"DELETE\"}\n",
+            &mut 40,
+        )
+        .unwrap();
+        let position: SourcePosition =
+            serde_json::from_slice(&serde_json::to_vec(&first[0].position).unwrap()).unwrap();
+        let token = CancellationToken::new();
+        let mut resumed = reader
+            .start(Some(position.clone()), 1, token.clone())
+            .await
+            .unwrap();
+        let mut watermark = position;
+        for expected in [42, 43] {
+            let event = tokio::time::timeout(Duration::from_secs(3), resumed.events.recv())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(event.seq_in_stream, expected);
+            if expected == 42 {
+                assert!(matches!(event.op, ChangeOp::Delete { .. }));
+            } else {
+                assert!(matches!(event.op, ChangeOp::Update { .. }));
+            }
+            watermark.merge_watermark(&event.position).unwrap();
+            assert!(matches!(
+                watermark,
+                SourcePosition::S3Object {
+                    record_offset: None,
+                    ..
+                }
+            ));
+        }
+        token.cancel();
 
         let cancel = CancellationToken::new();
         let mut stream = reader
@@ -319,6 +429,7 @@ mod tests {
                     bucket: "lake".to_string(),
                     last_key: "cdc/public/orders/batch_0001.jsonl".to_string(),
                     last_seq: 1,
+                    record_offset: None,
                 }),
                 16,
                 cancel.clone(),
