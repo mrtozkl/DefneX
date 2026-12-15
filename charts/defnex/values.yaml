@@ -42,6 +42,11 @@ ingress:
 # Prometheus metrics collection (shared across Control Plane and all independent Job Pods)
 prometheus:
   metricsPort: 9090
+  alerts:
+    enabled: false
+    additionalLabels: {}
+    unavailableFor: 5m
+    window: 10m
   serviceMonitor:
     enabled: false
     interval: 15s

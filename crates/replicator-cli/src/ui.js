@@ -408,6 +408,7 @@ const labels = {
   username: 'Username',
   hosts: 'Hosts (comma separated)',
   kafka_topic: 'Topic',
+  partitions: 'Partitions (comma-separated, default 0)',
   s3_bucket: 'S3 bucket',
   s3_prefix: 'Key prefix',
   s3_region: 'Region',
@@ -534,6 +535,7 @@ function sourceFields(engine, options = {}) {
     oracle: ['schemas', 'tables'],
     mssql: ['capture_instances'],
     mongodb: ['collections'],
+    kafka: ['partitions'],
     couchbase: ['scope', 'collections'],
     iceberg: ['schemas', 'tables'],
   };
@@ -605,7 +607,7 @@ function openJob(i) {
   function modes() {
     const eng = workspace.databases[fields.source.value]?.engine;
     for (const opt of fields.mode.options)
-      opt.disabled = opt.value !== 'cdc_only' && !['postgres', 's3', 'iceberg'].includes(eng);
+      opt.disabled = opt.value !== 'cdc_only' && !['postgres', 'mongodb', 'kafka', 's3', 'iceberg'].includes(eng);
   }
   fields.source.onchange = () => {
     const eng = workspace.databases[fields.source.value].engine;
@@ -674,6 +676,15 @@ function applyEdit(event) {
           : {};
       for (const el of $('sourceFields').querySelectorAll('input')) {
         const key = el.name.slice(4);
+        if (key === 'partitions') {
+          const ids = el.value.trim() ? el.value.split(',').map((v) => v.trim()) : [];
+          if (ids.some((id) => !/^\d+$/.test(id) || Number(id) > 2147483647))
+            throw Error('Enter non-negative partition numbers separated by commas.');
+          source_options.partitions = ids.map(Number);
+          if (new Set(source_options.partitions).size !== ids.length)
+            throw Error('Enter each partition only once.');
+          continue;
+        }
         source_options[key] = ['tables', 'schemas', 'capture_instances', 'collections'].includes(key)
           ? csv(el.value)
           : el.value.trim() || null;

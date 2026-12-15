@@ -88,6 +88,15 @@ jobs:
           version: v3.22.2
       - run: docker compose -f docker-compose.test.yml config --quiet
       - run: helm lint --strict charts/defnex
+      - name: Verify worker configuration and alert behavior
+        shell: bash
+        run: |
+          python3 -B scripts/check-chart.py
+          cp scripts/alerts.test.yml target/alert-check/
+          docker run --rm --network none --entrypoint /bin/promtool \
+            -v "$PWD/target/alert-check:/checks:ro" -w /checks \
+            prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 \
+            test rules alerts.test.yml
       - name: Render optional services and check the UI backend
         shell: bash
         run: |

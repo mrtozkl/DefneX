@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use crate::config::{
     CheckpointConfig, CouchbaseSourceConfig, CouchbaseTargetConfig, EngineConfig,
     IcebergSourceConfig, IcebergTargetConfig, KafkaSourceConfig, KafkaTargetConfig,
-    MongoSourceConfig, MongoTargetConfig, MssqlSourceConfig, MssqlTargetConfig,
-    OracleSourceConfig, OracleTargetConfig, PipelineConfig, PolarisCatalogConfig,
-    PostgresSourceConfig, PostgresTargetConfig, S3SourceConfig, S3TargetConfig, SourceConfig,
-    TableMappingConfig, TargetConfig, TlsConfig,
+    MongoSourceConfig, MongoTargetConfig, MssqlSourceConfig, MssqlTargetConfig, OracleSourceConfig,
+    OracleTargetConfig, PipelineConfig, PolarisCatalogConfig, PostgresSourceConfig,
+    PostgresTargetConfig, S3SourceConfig, S3TargetConfig, SourceConfig, TableMappingConfig,
+    TargetConfig, TlsConfig,
 };
 use crate::error::{ReplicatorError, Result};
 use crate::model::EngineKind;
@@ -102,6 +102,8 @@ pub struct JobSourceOptions {
     pub collections: Vec<String>,
     #[serde(default)]
     pub capture_instances: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partitions: Vec<i32>,
     pub scope: Option<String>,
 }
 
@@ -211,10 +213,7 @@ impl WorkspaceConfig {
         Ok(cfg)
     }
 
-    pub fn resolve_secrets_with(
-        &mut self,
-        lookup: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<()> {
+    pub fn resolve_secrets_with(&mut self, lookup: &dyn Fn(&str) -> Option<String>) -> Result<()> {
         for db in self.databases.values_mut() {
             if let Some(pw) = db.password.as_mut() {
                 *pw = resolve_placeholders(pw, lookup)?;
@@ -247,7 +246,11 @@ impl WorkspaceConfig {
             if db.password.as_ref().is_some_and(|p| !p.is_empty()) {
                 db.password = Some(MASKED_SECRET.to_string());
             }
-            if db.uri.as_ref().is_some_and(|u| !u.is_empty() && u.contains('@')) {
+            if db
+                .uri
+                .as_ref()
+                .is_some_and(|u| !u.is_empty() && u.contains('@'))
+            {
                 db.uri = Some(MASKED_SECRET.to_string());
             }
             if db
@@ -260,7 +263,11 @@ impl WorkspaceConfig {
             if db.secret_access_key.as_ref().is_some_and(|s| !s.is_empty()) {
                 db.secret_access_key = Some(MASKED_SECRET.to_string());
             }
-            if db.polaris_client_secret.as_ref().is_some_and(|s| !s.is_empty()) {
+            if db
+                .polaris_client_secret
+                .as_ref()
+                .is_some_and(|s| !s.is_empty())
+            {
                 db.polaris_client_secret = Some(MASKED_SECRET.to_string());
             }
         }
@@ -445,6 +452,18 @@ fn is_placeholder(s: &str) -> bool {
 
 fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<SourceConfig> {
     let o = &job.source_options;
+    if db.engine == EngineKind::Kafka
+        && (o.partitions.iter().any(|&id| id < 0)
+            || o.partitions
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+                != o.partitions.len())
+    {
+        return Err(ReplicatorError::config(
+            "Kafka partitions must be unique and non-negative",
+        ));
+    }
     Ok(match db.engine {
         EngineKind::Postgres => SourceConfig::Postgres(PostgresSourceConfig {
             connection_string: db.connection_string.clone(),
@@ -453,10 +472,9 @@ fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<S
             database: db.database.clone(),
             username: db.username.clone(),
             password: db.password.clone(),
-            slot_name: o
-                .slot_name
-                .clone()
-                .unwrap_or_else(|| format!("defnex_{}", sanitize_env_key(&job.job_id).to_lowercase())),
+            slot_name: o.slot_name.clone().unwrap_or_else(|| {
+                format!("defnex_{}", sanitize_env_key(&job.job_id).to_lowercase())
+            }),
             publication_name: o
                 .publication_name
                 .clone()
@@ -531,9 +549,16 @@ fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<S
             tls: db.tls.clone(),
         }),
         EngineKind::S3 => SourceConfig::S3(S3SourceConfig {
-            bucket: db.s3_bucket.clone().or_else(|| db.bucket.clone()).unwrap_or_default(),
+            bucket: db
+                .s3_bucket
+                .clone()
+                .or_else(|| db.bucket.clone())
+                .unwrap_or_default(),
             prefix: db.s3_prefix.clone(),
-            region: db.s3_region.clone().unwrap_or_else(|| "us-east-1".to_string()),
+            region: db
+                .s3_region
+                .clone()
+                .unwrap_or_else(|| "us-east-1".to_string()),
             endpoint: db.s3_endpoint.clone(),
             access_key_id: db.access_key_id.clone().unwrap_or_default(),
             secret_access_key: db.secret_access_key.clone().unwrap_or_default(),
@@ -571,9 +596,16 @@ fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<S
             },
             poll_interval_ms: 250,
             s3: S3TargetConfig {
-                bucket: db.s3_bucket.clone().or_else(|| db.bucket.clone()).unwrap_or_default(),
+                bucket: db
+                    .s3_bucket
+                    .clone()
+                    .or_else(|| db.bucket.clone())
+                    .unwrap_or_default(),
                 prefix: db.s3_prefix.clone(),
-                region: db.s3_region.clone().unwrap_or_else(|| "us-east-1".to_string()),
+                region: db
+                    .s3_region
+                    .clone()
+                    .unwrap_or_else(|| "us-east-1".to_string()),
                 endpoint: db.s3_endpoint.clone(),
                 access_key_id: db.access_key_id.clone().unwrap_or_default(),
                 secret_access_key: db.secret_access_key.clone().unwrap_or_default(),
@@ -595,7 +627,7 @@ fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<S
                 .clone()
                 .or_else(|| job.mappings.first().map(|m| m.source_name.clone()))
                 .unwrap_or_else(|| "cdc-events".to_string()),
-            partitions: vec![],
+            partitions: o.partitions.clone(),
             sasl_username: db.username.clone(),
             sasl_password: db.password.clone(),
             poll_interval_ms: 250,
@@ -660,9 +692,16 @@ fn build_target_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<T
             tls: db.tls.clone(),
         }),
         EngineKind::S3 => TargetConfig::S3(S3TargetConfig {
-            bucket: db.s3_bucket.clone().or_else(|| db.bucket.clone()).unwrap_or_default(),
+            bucket: db
+                .s3_bucket
+                .clone()
+                .or_else(|| db.bucket.clone())
+                .unwrap_or_default(),
             prefix: db.s3_prefix.clone(),
-            region: db.s3_region.clone().unwrap_or_else(|| "us-east-1".to_string()),
+            region: db
+                .s3_region
+                .clone()
+                .unwrap_or_else(|| "us-east-1".to_string()),
             endpoint: db.s3_endpoint.clone(),
             access_key_id: db.access_key_id.clone().unwrap_or_default(),
             secret_access_key: db.secret_access_key.clone().unwrap_or_default(),
@@ -685,9 +724,16 @@ fn build_target_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<T
             default_namespace: o.default_schema.clone(),
             auto_create_target: o.auto_create_target,
             s3: S3TargetConfig {
-                bucket: db.s3_bucket.clone().or_else(|| db.bucket.clone()).unwrap_or_default(),
+                bucket: db
+                    .s3_bucket
+                    .clone()
+                    .or_else(|| db.bucket.clone())
+                    .unwrap_or_default(),
                 prefix: db.s3_prefix.clone(),
-                region: db.s3_region.clone().unwrap_or_else(|| "us-east-1".to_string()),
+                region: db
+                    .s3_region
+                    .clone()
+                    .unwrap_or_else(|| "us-east-1".to_string()),
                 endpoint: db.s3_endpoint.clone(),
                 access_key_id: db.access_key_id.clone().unwrap_or_default(),
                 secret_access_key: db.secret_access_key.clone().unwrap_or_default(),
@@ -710,4 +756,36 @@ fn build_target_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<T
             tls: db.tls.clone(),
         }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn kafka_workspace_preserves_partition_selection() {
+        let db = DatabaseDefinition {
+            engine: EngineKind::Kafka,
+            ..Default::default()
+        };
+        let mut job: JobDefinition = toml::from_str(
+            r#"
+            job_id = "copy"
+            source_db_id = "events"
+            target_db_id = "archive"
+            checkpoint_path = "copy.json"
+            [source_options]
+            partitions = [0, 3]
+        "#,
+        )
+        .unwrap();
+        let SourceConfig::Kafka(cfg) = build_source_config(&db, &job).unwrap() else {
+            panic!("wrong engine")
+        };
+        assert_eq!(cfg.partitions, vec![0, 3]);
+        for bad in [vec![1, 1], vec![-1]] {
+            job.source_options.partitions = bad;
+            assert!(build_source_config(&db, &job).is_err());
+        }
+    }
 }
