@@ -23,6 +23,8 @@ pub enum EngineKind {
     S3,
     #[serde(rename = "iceberg", alias = "polaris", alias = "apache_iceberg")]
     Iceberg,
+    #[serde(rename = "kafka", alias = "apache_kafka")]
+    Kafka,
 }
 
 /// High-level data model classification for cross-model schema mapping.
@@ -38,7 +40,9 @@ impl EngineKind {
             EngineKind::Postgres | EngineKind::Mssql | EngineKind::Oracle | EngineKind::Iceberg => {
                 DataModel::Relational
             }
-            EngineKind::MongoDb | EngineKind::Couchbase | EngineKind::S3 => DataModel::Document,
+            EngineKind::MongoDb | EngineKind::Couchbase | EngineKind::S3 | EngineKind::Kafka => {
+                DataModel::Document
+            }
         }
     }
 
@@ -51,6 +55,7 @@ impl EngineKind {
             EngineKind::Couchbase => "couchbase",
             EngineKind::S3 => "s3",
             EngineKind::Iceberg => "iceberg",
+            EngineKind::Kafka => "kafka",
         }
     }
 }
@@ -73,6 +78,7 @@ impl FromStr for EngineKind {
             "couchbase" | "cb" => Ok(EngineKind::Couchbase),
             "s3" | "aws_s3" => Ok(EngineKind::S3),
             "iceberg" | "polaris" | "apache_iceberg" => Ok(EngineKind::Iceberg),
+            "kafka" | "apache_kafka" => Ok(EngineKind::Kafka),
             other => Err(ReplicatorError::config(format!(
                 "unsupported engine '{other}'"
             ))),
@@ -526,6 +532,10 @@ pub enum SourcePosition {
         snapshot_id: i64,
         record_offset: u64,
     },
+    KafkaOffset {
+        topic: String,
+        offsets: BTreeMap<i32, i64>,
+    },
 }
 
 fn deserialize_vbuckets_map<'de, D>(
@@ -594,6 +604,7 @@ impl SourcePosition {
             SourcePosition::CouchbaseDcp { .. } => EngineKind::Couchbase,
             SourcePosition::S3Object { .. } => EngineKind::S3,
             SourcePosition::IcebergSnapshot { .. } => EngineKind::Iceberg,
+            SourcePosition::KafkaOffset { .. } => EngineKind::Kafka,
         }
     }
 
@@ -746,6 +757,24 @@ impl SourcePosition {
                     *table = next_tbl.clone();
                     *snapshot_id = *next_snap;
                     *record_offset = *next_off;
+                }
+                Ok(())
+            }
+            (
+                SourcePosition::KafkaOffset { topic, offsets },
+                SourcePosition::KafkaOffset {
+                    topic: next_topic,
+                    offsets: next_offsets,
+                },
+            ) => {
+                if !next_topic.is_empty() {
+                    *topic = next_topic.clone();
+                }
+                for (part, next_off) in next_offsets {
+                    let cur = offsets.entry(*part).or_insert(*next_off);
+                    if *next_off > *cur {
+                        *cur = *next_off;
+                    }
                 }
                 Ok(())
             }

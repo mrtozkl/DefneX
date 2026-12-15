@@ -114,6 +114,10 @@ impl PipelineConfig {
                 resolve_str(&mut c.s3.secret_access_key, lookup)?;
                 resolve_opt(&mut c.s3.session_token, lookup)?;
             }
+            SourceConfig::Kafka(c) => {
+                resolve_opt(&mut c.sasl_username, lookup)?;
+                resolve_opt(&mut c.sasl_password, lookup)?;
+            }
         }
 
         match &mut self.target {
@@ -149,6 +153,10 @@ impl PipelineConfig {
                 resolve_str(&mut c.s3.access_key_id, lookup)?;
                 resolve_str(&mut c.s3.secret_access_key, lookup)?;
                 resolve_opt(&mut c.s3.session_token, lookup)?;
+            }
+            TargetConfig::Kafka(c) => {
+                resolve_opt(&mut c.sasl_username, lookup)?;
+                resolve_opt(&mut c.sasl_password, lookup)?;
             }
         }
 
@@ -209,6 +217,11 @@ impl PipelineConfig {
                     c.s3.secret_access_key = MASKED_SECRET.to_string();
                 }
             }
+            SourceConfig::Kafka(c) => {
+                if c.sasl_password.as_ref().is_some_and(|p| !p.is_empty()) {
+                    c.sasl_password = Some(MASKED_SECRET.to_string());
+                }
+            }
         }
 
         match &mut copy.target {
@@ -255,6 +268,11 @@ impl PipelineConfig {
                 }
                 if !c.s3.secret_access_key.is_empty() {
                     c.s3.secret_access_key = MASKED_SECRET.to_string();
+                }
+            }
+            TargetConfig::Kafka(c) => {
+                if c.sasl_password.as_ref().is_some_and(|p| !p.is_empty()) {
+                    c.sasl_password = Some(MASKED_SECRET.to_string());
                 }
             }
         }
@@ -315,6 +333,11 @@ impl PipelineConfig {
                     new.s3.secret_access_key = old.s3.secret_access_key.clone();
                 }
             }
+            (SourceConfig::Kafka(new), SourceConfig::Kafka(old))
+                if new.sasl_password.as_deref() == Some(MASKED_SECRET) =>
+            {
+                new.sasl_password = old.sasl_password.clone();
+            }
             _ => {}
         }
 
@@ -369,6 +392,11 @@ impl PipelineConfig {
                 if new.s3.secret_access_key == MASKED_SECRET {
                     new.s3.secret_access_key = old.s3.secret_access_key.clone();
                 }
+            }
+            (TargetConfig::Kafka(new), TargetConfig::Kafka(old))
+                if new.sasl_password.as_deref() == Some(MASKED_SECRET) =>
+            {
+                new.sasl_password = old.sasl_password.clone();
             }
             _ => {}
         }
@@ -451,6 +479,14 @@ impl PipelineConfig {
                     c.s3.secret_access_key = "${DEFNEX_SOURCE_S3_SECRET_KEY}".to_string();
                 }
             }
+            SourceConfig::Kafka(c) => {
+                if let Some(pw) = c.sasl_password.take().filter(|p| !p.is_empty()) {
+                    if !is_placeholder(&pw) {
+                        secrets.insert("DEFNEX_SOURCE_PASSWORD".to_string(), pw);
+                    }
+                    c.sasl_password = Some("${DEFNEX_SOURCE_PASSWORD}".to_string());
+                }
+            }
         }
 
         match &mut sanitized.target {
@@ -522,6 +558,14 @@ impl PipelineConfig {
                 if !c.s3.secret_access_key.is_empty() && !is_placeholder(&c.s3.secret_access_key) {
                     secrets.insert("DEFNEX_TARGET_S3_SECRET_KEY".to_string(), c.s3.secret_access_key.clone());
                     c.s3.secret_access_key = "${DEFNEX_TARGET_S3_SECRET_KEY}".to_string();
+                }
+            }
+            TargetConfig::Kafka(c) => {
+                if let Some(pw) = c.sasl_password.take().filter(|p| !p.is_empty()) {
+                    if !is_placeholder(&pw) {
+                        secrets.insert("DEFNEX_TARGET_PASSWORD".to_string(), pw);
+                    }
+                    c.sasl_password = Some("${DEFNEX_TARGET_PASSWORD}".to_string());
                 }
             }
         }

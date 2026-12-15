@@ -127,6 +127,7 @@ pub fn live_env_var_for(engine: EngineKind) -> &'static str {
         EngineKind::Couchbase => ENV_LIVE_COUCHBASE,
         EngineKind::S3 => "REPLICATOR_LIVE_S3_ENDPOINT",
         EngineKind::Iceberg => "REPLICATOR_LIVE_POLARIS_URI",
+        EngineKind::Kafka => "REPLICATOR_LIVE_KAFKA_BROKERS",
     }
 }
 
@@ -215,6 +216,7 @@ fn extract_host_port(engine: EngineKind, raw: &str) -> Option<String> {
         EngineKind::Couchbase => 11210,
         EngineKind::S3 => 9000,
         EngineKind::Iceberg => 8181,
+        EngineKind::Kafka => 9092,
     };
 
     // Strip URL scheme if present (postgres://, mongodb://, couchbase://, oracle://, etc.)
@@ -1895,8 +1897,8 @@ pub fn build_canonical_harness_source(
                 mapper,
             ))
         }
-        EngineKind::S3 | EngineKind::Iceberg => {
-            unreachable!("S3 and Iceberg are target-only lakehouse connectors")
+        EngineKind::S3 | EngineKind::Iceberg | EngineKind::Kafka => {
+            unreachable!("S3, Iceberg, and Kafka use live/mock endpoint harnesses")
         }
     }
 }

@@ -55,6 +55,7 @@ bson = "2.15"
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "tds80", "native-tls"] }
 oracle-rs = "0.1.7"
 couchbase = { version = "1.1.2", default-features = false, features = ["native-tls", "dns-srv"] }
+rskafka = { version = "0.6", default-features = false, features = ["compression-snappy"] }
 
 [profile.release]
 opt-level = 3

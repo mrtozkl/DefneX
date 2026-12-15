@@ -105,7 +105,7 @@ fn build_live_target_config(probe: &LiveProbeResult) -> Option<TargetConfig> {
                 tls: TlsConfig::default(),
             }))
         }
-        EngineKind::S3 | EngineKind::Iceberg => None,
+        EngineKind::S3 | EngineKind::Iceberg | EngineKind::Kafka => None,
     }
 }
 

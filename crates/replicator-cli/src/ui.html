@@ -295,7 +295,7 @@
   <script>
     let workspace = { databases: {}, jobs: [] };
     let jobStatuses = {};
-    const ENGINES = ['oracle', 'postgres', 'mssql', 'mongodb', 'couchbase', 's3', 'iceberg'];
+    const ENGINES = ['oracle', 'postgres', 'mssql', 'mongodb', 'couchbase', 's3', 'iceberg', 'kafka'];
 
     function toast(msg, isErr = false) {
       const el = document.getElementById('toast');
@@ -363,6 +363,11 @@
             field('S3 Endpoint', 's3_endpoint', 'text', db.s3_endpoint) +
             field('S3 Access Key (Secret)', 'access_key_id', 'password', db.access_key_id) +
             field('S3 Secret Key (Secret)', 'secret_access_key', 'password', db.secret_access_key);
+        } else if (eng === 'kafka') {
+          extra = field('Brokers (comma-sep)', 'hosts', 'text', (db.hosts || []).join(',') || db.host || 'localhost:9092') +
+            field('Topic', 'kafka_topic', 'text', db.kafka_topic) +
+            field('SASL Username', 'username', 'text', db.username) +
+            field('SASL Password (Secret)', 'password', 'password', db.password);
         }
         return `
           <div class="entity-card">
@@ -415,7 +420,8 @@
         mongodb: { engine: 'mongodb', uri: 'mongodb://localhost:27017', database: 'appdb', tls: {} },
         couchbase: { engine: 'couchbase', host: 'localhost', connection_string: 'couchbase://localhost', bucket: 'app', username: 'Administrator', password: '', tls: {} },
         s3: { engine: 's3', s3_bucket: 'defnex-lake', s3_prefix: 'cdc', s3_region: 'us-east-1', s3_endpoint: 'http://minio:9000', access_key_id: '', secret_access_key: '', tls: {} },
-        iceberg: { engine: 'iceberg', polaris_catalog_uri: 'http://polaris:8181/api/catalog', polaris_warehouse: 'defnex_warehouse', polaris_client_id: 'root', polaris_client_secret: '', s3_bucket: 'defnex-lake', s3_prefix: 'warehouse', s3_region: 'us-east-1', s3_endpoint: 'http://minio:9000', access_key_id: '', secret_access_key: '', tls: {} }
+        iceberg: { engine: 'iceberg', polaris_catalog_uri: 'http://polaris:8181/api/catalog', polaris_warehouse: 'defnex_warehouse', polaris_client_id: 'root', polaris_client_secret: '', s3_bucket: 'defnex-lake', s3_prefix: 'warehouse', s3_region: 'us-east-1', s3_endpoint: 'http://minio:9000', access_key_id: '', secret_access_key: '', tls: {} },
+        kafka: { engine: 'kafka', hosts: ['localhost:9092'], kafka_topic: 'defnex-cdc', username: '', password: '', tls: {} }
       };
       workspace.databases[id] = defaults[eng];
       renderDatabases();

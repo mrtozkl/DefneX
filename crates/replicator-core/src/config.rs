@@ -224,6 +224,8 @@ pub enum SourceConfig {
     S3(S3SourceConfig),
     #[serde(rename = "iceberg", alias = "polaris", alias = "apache_iceberg")]
     Iceberg(Box<IcebergSourceConfig>),
+    #[serde(rename = "kafka", alias = "apache_kafka")]
+    Kafka(KafkaSourceConfig),
 }
 
 impl SourceConfig {
@@ -236,6 +238,7 @@ impl SourceConfig {
             SourceConfig::Couchbase(_) => EngineKind::Couchbase,
             SourceConfig::S3(_) => EngineKind::S3,
             SourceConfig::Iceberg(_) => EngineKind::Iceberg,
+            SourceConfig::Kafka(_) => EngineKind::Kafka,
         }
     }
 
@@ -248,6 +251,7 @@ impl SourceConfig {
             SourceConfig::Couchbase(c) => c.validate(),
             SourceConfig::S3(c) => c.validate(),
             SourceConfig::Iceberg(c) => c.validate(),
+            SourceConfig::Kafka(c) => c.validate(),
         }
     }
 }
@@ -270,6 +274,8 @@ pub enum TargetConfig {
     S3(S3TargetConfig),
     #[serde(rename = "iceberg", alias = "polaris", alias = "apache_iceberg")]
     Iceberg(Box<IcebergTargetConfig>),
+    #[serde(rename = "kafka", alias = "apache_kafka")]
+    Kafka(KafkaTargetConfig),
 }
 
 impl TargetConfig {
@@ -282,6 +288,7 @@ impl TargetConfig {
             TargetConfig::Couchbase(_) => EngineKind::Couchbase,
             TargetConfig::S3(_) => EngineKind::S3,
             TargetConfig::Iceberg(_) => EngineKind::Iceberg,
+            TargetConfig::Kafka(_) => EngineKind::Kafka,
         }
     }
 
@@ -294,6 +301,7 @@ impl TargetConfig {
             TargetConfig::Couchbase(c) => c.validate(),
             TargetConfig::S3(c) => c.validate(),
             TargetConfig::Iceberg(c) => c.validate(),
+            TargetConfig::Kafka(c) => c.validate(),
         }
     }
 }
@@ -846,6 +854,69 @@ impl IcebergSourceConfig {
         }
         Ok(())
     }
+}
+
+/// Apache Kafka incremental partition-offset source configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KafkaSourceConfig {
+    pub brokers: Vec<String>,
+    pub topic: String,
+    #[serde(default)]
+    pub partitions: Vec<i32>,
+    pub sasl_username: Option<String>,
+    pub sasl_password: Option<String>,
+    #[serde(default = "default_poll_interval_ms")]
+    pub poll_interval_ms: u64,
+    #[serde(default = "default_kafka_max_wait_ms")]
+    pub max_wait_ms: i32,
+    #[serde(default)]
+    pub tls: TlsConfig,
+}
+
+impl KafkaSourceConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.brokers.is_empty() || self.brokers.iter().all(|b| b.trim().is_empty()) {
+            return Err(ReplicatorError::config(
+                "kafka source brokers must not be empty",
+            ));
+        }
+        if self.topic.trim().is_empty() {
+            return Err(ReplicatorError::config("kafka source topic must not be empty"));
+        }
+        Ok(())
+    }
+}
+
+/// Apache Kafka producer target configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KafkaTargetConfig {
+    pub brokers: Vec<String>,
+    pub topic: Option<String>,
+    #[serde(default = "default_kafka_compression")]
+    pub compression: String,
+    pub sasl_username: Option<String>,
+    pub sasl_password: Option<String>,
+    #[serde(default)]
+    pub tls: TlsConfig,
+}
+
+impl KafkaTargetConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.brokers.is_empty() || self.brokers.iter().all(|b| b.trim().is_empty()) {
+            return Err(ReplicatorError::config(
+                "kafka target brokers must not be empty",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn default_kafka_max_wait_ms() -> i32 {
+    250
+}
+
+fn default_kafka_compression() -> String {
+    "snappy".to_string()
 }
 
 /// Entity and schema mapping rules between source and target.

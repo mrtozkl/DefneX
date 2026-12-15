@@ -324,8 +324,8 @@ fn make_deterministic_event(engine: EngineKind, seq: u64) -> CdcEvent {
             );
             SourcePosition::CouchbaseDcp { vbuckets }
         }
-        EngineKind::S3 | EngineKind::Iceberg => {
-            unreachable!("S3 and Iceberg are target-only lakehouse connectors")
+        EngineKind::S3 | EngineKind::Iceberg | EngineKind::Kafka => {
+            unreachable!("S3, Iceberg, and Kafka are benchmarked via their own harnesses")
         }
     };
 

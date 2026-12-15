@@ -16,13 +16,15 @@
 | **MSSQL** | SQL Server CDC (`tiberius` polling + LSN tracking) | Relational |
 | **MongoDB** | Oplog (`local.oplog.rs` tailable cursor) | Document |
 | **Couchbase** | Custom async Memcached Binary DCP client (with Snappy & XATTR support) | Document |
-| **Amazon S3 / MinIO** | Incremental `ListObjectsV2` + `GetObject` (AWS SigV4) | Document |
-| **Apache Iceberg (Polaris)** | Polaris REST Catalog snapshot polling + S3 data reading | Relational |
+| **Amazon S3 / MinIO** | Incremental `ListObjectsV2` + `GetObject` (Parquet & JSONL, AWS SigV4) | Document |
+| **Apache Iceberg (Polaris)** | Polaris REST Catalog snapshot polling + S3 Parquet/JSONL reading | Relational |
+| **Apache Kafka** | Pure-Rust `rskafka` partition-offset polling (SASL/Snappy) | Document |
 
 ### Targets (Any-to-Any + Lakehouse Sinks)
 - **Databases**: Oracle, PostgreSQL, MSSQL, MongoDB, Couchbase (supporting `R2R`, `D2D`, `R2D`, and `D2R` cross-model mapping)
-- **Object Storage**: **Amazon S3 / MinIO / S3-compatible** (pure-Rust AWS SigV4 `PutObject`, JSONL CDC batches)
-- **Lakehouse**: **Apache Iceberg** backed by **Apache Polaris REST Catalog** (OAuth2 `client_credentials`, auto-create namespaces/tables, S3 data/manifest upload, atomic snapshot commits)
+- **Object Storage**: **Amazon S3 / MinIO / S3-compatible** (pure-Rust AWS SigV4 `PutObject`, Snappy **Apache Parquet** & JSONL CDC batches)
+- **Lakehouse**: **Apache Iceberg** backed by **Apache Polaris REST Catalog** (OAuth2 `client_credentials`, auto-create namespaces/tables, S3 Parquet/manifest upload, Iceberg v2 atomic snapshot commits)
+- **Streaming**: **Apache Kafka** (pure-Rust `rskafka` batch producer with Snappy compression & SASL Plain auth)
 
 ---
 

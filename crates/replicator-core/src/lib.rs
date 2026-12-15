@@ -9,11 +9,11 @@ pub mod workspace;
 
 pub use config::{
     CheckpointConfig, CouchbaseSourceConfig, CouchbaseTargetConfig, DlqConfig, EngineConfig,
-    IcebergSourceConfig, IcebergTargetConfig, MaskingRuleConfig, MaskingStrategy,
-    MongoSourceConfig, MongoTargetConfig, MssqlSourceConfig, MssqlTargetConfig,
-    OracleSourceConfig, OracleTargetConfig, PipelineConfig, PolarisCatalogConfig,
-    PostgresSourceConfig, PostgresTargetConfig, S3SourceConfig, S3TargetConfig, SnapshotMode,
-    SourceConfig, TableMappingConfig, TargetConfig, TlsConfig,
+    IcebergSourceConfig, IcebergTargetConfig, KafkaSourceConfig, KafkaTargetConfig,
+    MaskingRuleConfig, MaskingStrategy, MongoSourceConfig, MongoTargetConfig, MssqlSourceConfig,
+    MssqlTargetConfig, OracleSourceConfig, OracleTargetConfig, PipelineConfig,
+    PolarisCatalogConfig, PostgresSourceConfig, PostgresTargetConfig, S3SourceConfig,
+    S3TargetConfig, SnapshotMode, SourceConfig, TableMappingConfig, TargetConfig, TlsConfig,
 };
 pub use error::{ErrorKind, ReplicatorError, Result};
 pub use mapping::{

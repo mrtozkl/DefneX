@@ -283,7 +283,7 @@ fn target_auto_create(target: &TargetConfig) -> bool {
         TargetConfig::Mssql(c) => c.auto_create_target,
         TargetConfig::Oracle(c) => c.auto_create_target,
         TargetConfig::Iceberg(c) => c.auto_create_target,
-        TargetConfig::Couchbase(_) | TargetConfig::S3(_) => false,
+        TargetConfig::Couchbase(_) | TargetConfig::S3(_) | TargetConfig::Kafka(_) => false,
     }
 }
 

@@ -5,10 +5,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     CheckpointConfig, CouchbaseSourceConfig, CouchbaseTargetConfig, EngineConfig,
-    IcebergSourceConfig, IcebergTargetConfig, MongoSourceConfig, MongoTargetConfig,
-    MssqlSourceConfig, MssqlTargetConfig, OracleSourceConfig, OracleTargetConfig, PipelineConfig,
-    PolarisCatalogConfig, PostgresSourceConfig, PostgresTargetConfig, S3SourceConfig,
-    S3TargetConfig, SourceConfig, TableMappingConfig, TargetConfig, TlsConfig,
+    IcebergSourceConfig, IcebergTargetConfig, KafkaSourceConfig, KafkaTargetConfig,
+    MongoSourceConfig, MongoTargetConfig, MssqlSourceConfig, MssqlTargetConfig,
+    OracleSourceConfig, OracleTargetConfig, PipelineConfig, PolarisCatalogConfig,
+    PostgresSourceConfig, PostgresTargetConfig, S3SourceConfig, S3TargetConfig, SourceConfig,
+    TableMappingConfig, TargetConfig, TlsConfig,
 };
 use crate::error::{ReplicatorError, Result};
 use crate::model::EngineKind;
@@ -51,6 +52,8 @@ pub struct DatabaseDefinition {
     pub polaris_warehouse: Option<String>,
     pub polaris_client_id: Option<String>,
     pub polaris_client_secret: Option<String>,
+    // Kafka fields
+    pub kafka_topic: Option<String>,
     #[serde(default)]
     pub tls: TlsConfig,
 }
@@ -80,6 +83,7 @@ impl Default for DatabaseDefinition {
             polaris_warehouse: None,
             polaris_client_id: None,
             polaris_client_secret: None,
+            kafka_topic: None,
             tls: TlsConfig::default(),
         }
     }
@@ -580,6 +584,24 @@ fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<S
             },
             tls: db.tls.clone(),
         })),
+        EngineKind::Kafka => SourceConfig::Kafka(KafkaSourceConfig {
+            brokers: if db.hosts.is_empty() {
+                db.host.clone().into_iter().collect()
+            } else {
+                db.hosts.clone()
+            },
+            topic: db
+                .kafka_topic
+                .clone()
+                .or_else(|| job.mappings.first().map(|m| m.source_name.clone()))
+                .unwrap_or_else(|| "cdc-events".to_string()),
+            partitions: vec![],
+            sasl_username: db.username.clone(),
+            sasl_password: db.password.clone(),
+            poll_interval_ms: 250,
+            max_wait_ms: 250,
+            tls: db.tls.clone(),
+        }),
     })
 }
 
@@ -675,5 +697,17 @@ fn build_target_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<T
                 tls: db.tls.clone(),
             },
         })),
+        EngineKind::Kafka => TargetConfig::Kafka(KafkaTargetConfig {
+            brokers: if db.hosts.is_empty() {
+                db.host.clone().into_iter().collect()
+            } else {
+                db.hosts.clone()
+            },
+            topic: db.kafka_topic.clone(),
+            compression: "snappy".to_string(),
+            sasl_username: db.username.clone(),
+            sasl_password: db.password.clone(),
+            tls: db.tls.clone(),
+        }),
     })
 }

@@ -1,5 +1,6 @@
 pub mod couchbase;
 pub mod iceberg;
+pub mod kafka;
 pub mod mongodb;
 pub mod mssql;
 pub mod oracle;
@@ -14,6 +15,7 @@ use replicator_core::{
 
 pub use couchbase::{CouchbaseDcpSource, CouchbaseTargetWriter, DcpPacketStream};
 pub use iceberg::{IcebergPolarisSource, IcebergTargetWriter, PolarisCatalogClient};
+pub use kafka::{KafkaSourceReader, KafkaTargetWriter};
 pub use mongodb::{MongoOplogSource, MongoTargetWriter, OplogStream};
 pub use mssql::{MssqlCdcRowStream, MssqlCdcSource, MssqlTargetWriter};
 pub use oracle::{OracleLogMinerRowStream, OracleLogMinerSource, OracleTargetWriter};
@@ -47,6 +49,7 @@ impl ConnectorRegistry {
             SourceConfig::Iceberg(cfg) => {
                 Box::new(IcebergPolarisSource::from_live((**cfg).clone(), mapper))
             }
+            SourceConfig::Kafka(cfg) => Box::new(KafkaSourceReader::from_live(cfg.clone(), mapper)),
         };
         Ok(reader)
     }
@@ -70,6 +73,9 @@ impl ConnectorRegistry {
             TargetConfig::S3(cfg) => Box::new(S3TargetWriter::connect(cfg.clone()).await?),
             TargetConfig::Iceberg(cfg) => {
                 Box::new(IcebergTargetWriter::connect((**cfg).clone()).await?)
+            }
+            TargetConfig::Kafka(cfg) => {
+                Box::new(KafkaTargetWriter::connect(cfg.clone()).await?)
             }
         };
         Ok(writer)
