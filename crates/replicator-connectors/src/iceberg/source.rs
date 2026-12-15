@@ -4,14 +4,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use replicator_core::{
-    CdcEvent, CdcSourceReader, ChangeOp, EngineKind, EntityRef, IcebergSourceConfig, NoopAckHandle,
-    RecordKey, Result, SchemaMapper, SourcePosition, SourceStream,
+    CdcSourceReader, EngineKind, EntityRef, IcebergCursor, IcebergSourceConfig, NoopAckHandle,
+    ReplicatorError, Result, SchemaMapper, SourcePosition, SourceStream,
 };
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::iceberg::polaris::PolarisCatalogClient;
+use crate::iceberg::polaris::{IcebergSnapshotMeta, PolarisCatalogClient};
 use crate::s3::source::parse_s3_object_events;
 use crate::s3::target::S3TargetWriter;
 
@@ -51,125 +51,112 @@ impl CdcSourceReader for IcebergPolarisSource {
         let s3 = S3TargetWriter::connect(self.config.s3.clone()).await?;
         let (tx, rx) = mpsc::channel(channel_capacity.max(1));
 
-        let mut last_snapshots: HashMap<String, i64> = HashMap::new();
-        if let Some(SourcePosition::IcebergSnapshot {
-            table, snapshot_id, ..
-        }) = resume_from
-        {
-            last_snapshots.insert(table, snapshot_id);
-        }
-
         let namespace = self.config.namespace.clone();
         let tables = self.config.tables.clone();
-        let s3_prefix = self.config.s3.prefix.clone();
+        let mut resume = match resume_from {
+            Some(SourcePosition::IcebergSnapshot {
+                namespace: saved,
+                table,
+                snapshot_id,
+                record_offset,
+                mut other_tables,
+            }) if saved == namespace
+                && tables.contains(&table)
+                && other_tables.keys().all(|name| tables.contains(name)) =>
+            {
+                other_tables.insert(
+                    table,
+                    IcebergCursor {
+                        snapshot_id,
+                        record_offset,
+                    },
+                );
+                other_tables
+            }
+            Some(_) => {
+                return Err(ReplicatorError::checkpoint(
+                    "checkpoint does not match the configured Iceberg namespace and tables",
+                ))
+            }
+            None => BTreeMap::new(),
+        };
         let bucket = self.config.s3.bucket.clone();
+        let prefix = self.config.s3.prefix.clone().unwrap_or_default();
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(50));
 
         tokio::spawn(async move {
             let mut seq = 0u64;
-            loop {
-                if cancel.is_cancelled() {
-                    break;
-                }
-
-                for table in &tables {
-                    if cancel.is_cancelled() {
-                        break;
-                    }
-                    let snapshots = match catalog.load_table_snapshots(&namespace, table).await {
-                        Ok(s) => s,
-                        Err(err) => {
-                            let _ = tx.send(Err(err)).await;
-                            return;
+            let mut completed = HashMap::new();
+            let result: Result<()> = async {
+                loop {
+                    for table in &tables {
+                        if cancel.is_cancelled() || tx.is_closed() {
+                            return Ok(());
                         }
-                    };
-
-                    let prev_snap = last_snapshots.get(table).copied();
-                    let mut start_emitting = prev_snap.is_none();
-
-                    for snap in snapshots {
-                        if !start_emitting {
-                            if Some(snap.snapshot_id) == prev_snap {
-                                start_emitting = true;
+                        let snapshots = catalog.load_table_snapshots(&namespace, table).await?;
+                        let saved = resume.remove(table);
+                        let previous = saved
+                            .as_ref()
+                            .map(|c| c.snapshot_id)
+                            .or_else(|| completed.get(table).copied());
+                        let start = snapshot_start(&snapshots, previous, saved.is_some())?;
+                        let mut skip = saved.map_or(0, |c| c.record_offset);
+                        for snap in &snapshots[start..] {
+                            if cancel.is_cancelled() || tx.is_closed() {
+                                return Ok(());
                             }
-                            continue;
-                        }
-
-                        let manifest_key = snap
-                            .manifest_list
-                            .as_deref()
-                            .map(|uri| strip_s3_uri(uri, &bucket))
-                            .unwrap_or_else(|| match s3_prefix
-                                .as_deref()
-                                .map(|p| p.trim_matches('/'))
-                                .filter(|p| !p.is_empty())
+                            let manifest_key = match &snap.manifest_list {
+                                Some(uri) => object_key(uri, &bucket)?,
+                                None => format!(
+                                    "{}/{namespace}/{table}/metadata/snap_{}.json",
+                                    prefix.trim_matches('/'),
+                                    snap.snapshot_id
+                                )
+                                .trim_start_matches('/')
+                                .to_string(),
+                            };
+                            let manifest = s3.get_object(&manifest_key).await?;
+                            let data_key = manifest_data_key(&manifest, &bucket, &manifest_key)?;
+                            let bytes = s3.get_object(&data_key).await?;
+                            let events = parse_s3_object_events(
+                                &bucket, &data_key, table, &bytes, &mut seq,
+                            )?;
+                            if skip > events.len() as u64 {
+                                return Err(ReplicatorError::checkpoint(format!(
+                                    "Iceberg offset {skip} exceeds row count in '{data_key}'"
+                                )));
+                            }
+                            for (idx, mut event) in
+                                events.into_iter().enumerate().skip(skip as usize)
                             {
-                                Some(p) => {
-                                    format!("{p}/{namespace}/{table}/metadata/snap_{}.json", snap.snapshot_id)
-                                }
-                                None => {
-                                    format!("{namespace}/{table}/metadata/snap_{}.json", snap.snapshot_id)
-                                }
-                            });
-
-                        let manifest_bytes = match s3.get_object(&manifest_key).await {
-                            Ok(b) => b,
-                            Err(err) => {
-                                let _ = tx.send(Err(err)).await;
-                                return;
-                            }
-                        };
-
-                        let data_key = serde_json::from_slice::<Value>(&manifest_bytes)
-                            .ok()
-                            .and_then(|v| v.get("data_file").and_then(|d| d.as_str()).map(String::from))
-                            .map(|uri| strip_s3_uri(&uri, &bucket));
-
-                        if let Some(dk) = data_key {
-                            let data_bytes = match s3.get_object(&dk).await {
-                                Ok(b) => b,
-                                Err(err) => {
-                                    let _ = tx.send(Err(err)).await;
-                                    return;
-                                }
-                            };
-                            let mut parsed = match parse_s3_object_events(&bucket, &dk, table, &data_bytes, &mut seq) {
-                                Ok(events) => events,
-                                Err(err) => {
-                                    let _ = tx.send(Err(err)).await;
-                                    return;
-                                }
-                            };
-                            for (idx, ev) in parsed.drain(..).enumerate() {
-                                let iceberg_ev = CdcEvent {
-                                    seq_in_stream: ev.seq_in_stream,
-                                    engine: EngineKind::Iceberg,
-                                    position: SourcePosition::IcebergSnapshot {
-                                        namespace: namespace.clone(),
-                                        table: table.clone(),
-                                        snapshot_id: snap.snapshot_id,
-                                        record_offset: (idx + 1) as u64,
-                                    },
-                                    entity: EntityRef::new(Some(namespace.clone()), table.clone()),
-                                    key: ev.key,
-                                    op: normalize_iceberg_op(ev.op),
-                                    event_time_micros: ev.event_time_micros,
-                                    approx_bytes: ev.approx_bytes,
+                                event.engine = EngineKind::Iceberg;
+                                event.entity =
+                                    EntityRef::new(Some(namespace.clone()), table.clone());
+                                event.position = SourcePosition::IcebergSnapshot {
+                                    namespace: namespace.clone(),
+                                    table: table.clone(),
+                                    snapshot_id: snap.snapshot_id,
+                                    record_offset: idx as u64 + 1,
+                                    other_tables: BTreeMap::new(),
                                 };
-                                if tx.send(Ok(iceberg_ev)).await.is_err() {
-                                    return;
+                                if tx.send(Ok(event)).await.is_err() {
+                                    return Ok(());
                                 }
                             }
+                            skip = 0;
+                            completed.insert(table.clone(), snap.snapshot_id);
                         }
-
-                        last_snapshots.insert(table.clone(), snap.snapshot_id);
+                    }
+                    tokio::select! {
+                        _ = tx.closed() => return Ok(()),
+                        _ = cancel.cancelled() => return Ok(()),
+                        _ = tokio::time::sleep(poll_interval) => {}
                     }
                 }
-
-                tokio::select! {
-                    _ = cancel.cancelled() => break,
-                    _ = tokio::time::sleep(poll_interval) => {}
-                }
+            }
+            .await;
+            if let Err(err) = result {
+                let _ = tx.send(Err(err)).await;
             }
         });
 
@@ -180,23 +167,51 @@ impl CdcSourceReader for IcebergPolarisSource {
     }
 }
 
-fn normalize_iceberg_op(op: ChangeOp) -> ChangeOp {
-    op
+// A persisted cursor may be mid-snapshot. During polling, completed snapshots are skipped.
+fn snapshot_start(
+    snapshots: &[IcebergSnapshotMeta],
+    previous: Option<i64>,
+    resume: bool,
+) -> Result<usize> {
+    let Some(id) = previous else { return Ok(0) };
+    snapshots
+        .iter()
+        .position(|s| s.snapshot_id == id)
+        .map(|index| index + usize::from(!resume))
+        .ok_or_else(|| {
+            ReplicatorError::checkpoint(format!(
+                "Iceberg snapshot {id} is missing from the catalog"
+            ))
+        })
 }
 
-fn strip_s3_uri(uri: &str, expected_bucket: &str) -> String {
-    if let Some(rest) = uri.strip_prefix("s3://") {
-        if let Some((b, key)) = rest.split_once('/') {
-            if b == expected_bucket || !key.is_empty() {
-                return key.to_string();
-            }
-        }
+fn manifest_data_key(bytes: &[u8], bucket: &str, key: &str) -> Result<String> {
+    let doc: Value = serde_json::from_slice(bytes).map_err(|err| {
+        ReplicatorError::protocol(format!("invalid Iceberg manifest '{key}': {err}"))
+    })?;
+    let uri = doc
+        .get("data_file")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ReplicatorError::protocol(format!("missing data_file in Iceberg manifest '{key}'"))
+        })?;
+    object_key(uri, bucket)
+}
+
+fn object_key(uri: &str, expected_bucket: &str) -> Result<String> {
+    let key = if let Some(rest) = uri.strip_prefix("s3://") {
+        rest.split_once('/')
+            .filter(|(bucket, _)| *bucket == expected_bucket)
+            .map(|(_, key)| key)
+            .ok_or_else(|| ReplicatorError::protocol("unexpected bucket in Iceberg object URI"))?
+    } else {
+        uri.trim_start_matches('/')
+    };
+    if key.trim().is_empty() {
+        return Err(ReplicatorError::protocol("empty Iceberg object key"));
     }
-    uri.trim_start_matches('/').to_string()
+    Ok(key.to_string())
 }
-
-#[allow(dead_code)]
-fn _unused_key_helper(_k: RecordKey, _m: BTreeMap<String, String>) {}
 
 #[cfg(test)]
 mod tests {
@@ -205,6 +220,56 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    #[test]
+    fn iceberg_cursor_tracks_each_table_in_catalog_order() {
+        let cursor = |table: &str, snapshot_id, record_offset| SourcePosition::IcebergSnapshot {
+            namespace: "analytics".into(),
+            table: table.into(),
+            snapshot_id,
+            record_offset,
+            other_tables: BTreeMap::new(),
+        };
+        let mut pos = cursor("orders", 900, 5);
+        let old = r#"{"engine":"IcebergSnapshot","namespace":"analytics","table":"orders","snapshot_id":900,"record_offset":5}"#;
+        assert_eq!(serde_json::to_string(&pos).unwrap(), old);
+        assert_eq!(serde_json::from_str::<SourcePosition>(old).unwrap(), pos);
+        pos.merge_watermark(&cursor("orders", 12, 1)).unwrap();
+        assert_eq!(pos, cursor("orders", 12, 1));
+        pos.merge_watermark(&cursor("items", 5, 4)).unwrap();
+        let bytes = serde_json::to_vec(&pos).unwrap();
+        let mut restored: SourcePosition = serde_json::from_slice(&bytes).unwrap();
+        restored.merge_watermark(&cursor("orders", 12, 2)).unwrap();
+        let SourcePosition::IcebergSnapshot {
+            table,
+            snapshot_id,
+            record_offset,
+            other_tables,
+            ..
+        } = restored
+        else {
+            panic!("expected Iceberg cursor");
+        };
+        assert_eq!(
+            (table.as_str(), snapshot_id, record_offset),
+            ("orders", 12, 2)
+        );
+        assert_eq!(
+            other_tables["items"],
+            IcebergCursor {
+                snapshot_id: 5,
+                record_offset: 4
+            }
+        );
+    }
+
+    #[test]
+    fn iceberg_rejects_missing_history_and_unreadable_manifests() {
+        assert!(snapshot_start(&[], Some(1), true).is_err());
+        assert!(manifest_data_key(b"{}", "lake", "manifest").is_err());
+        assert!(manifest_data_key(b"invalid", "lake", "manifest").is_err());
+        assert!(object_key("s3://elsewhere/orders", "lake").is_err());
+    }
 
     #[tokio::test]
     async fn iceberg_polaris_source_reads_new_snapshot_after_resume() {
@@ -229,6 +294,11 @@ mod tests {
                         r#"{"access_token":"tok-src"}"#.to_string()
                     } else if first.starts_with("GET /v1/wh/namespaces/analytics/tables/orders") {
                         r#"{"metadata":{"current-snapshot-id":200,"snapshots":[{"snapshot-id":100,"manifest-list":"s3://lake/wh/analytics/orders/metadata/snap_100.json"},{"snapshot-id":200,"manifest-list":"s3://lake/wh/analytics/orders/metadata/snap_200.json"}]}}"#.to_string()
+                    } else if first.contains("snap_100.json") {
+                        r#"{"data_file":"s3://lake/wh/analytics/orders/data/batch_1.jsonl"}"#
+                            .to_string()
+                    } else if first.contains("batch_1.jsonl") {
+                        "{\"id\":1}\n{\"id\":2}\n".to_string()
                     } else if first.contains("snap_200.json") {
                         r#"{"snapshot_id":200,"data_file":"s3://lake/wh/analytics/orders/data/batch_2.jsonl"}"#.to_string()
                     } else if first.contains("batch_2.jsonl") {
@@ -291,6 +361,7 @@ mod tests {
                     table: "orders".to_string(),
                     snapshot_id: 100,
                     record_offset: 1,
+                    other_tables: BTreeMap::new(),
                 }),
                 16,
                 cancel.clone(),
@@ -298,17 +369,50 @@ mod tests {
             .await
             .unwrap();
 
+        let tail = tokio::time::timeout(Duration::from_secs(3), stream.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            tail.position,
+            SourcePosition::IcebergSnapshot {
+                snapshot_id: 100,
+                record_offset: 2,
+                ..
+            }
+        ));
         let ev = tokio::time::timeout(Duration::from_secs(3), stream.events.recv())
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        cancel.cancel();
-
         assert_eq!(ev.entity.name, "orders");
         match ev.position {
-            SourcePosition::IcebergSnapshot { snapshot_id, .. } => assert_eq!(snapshot_id, 200),
+            SourcePosition::IcebergSnapshot {
+                snapshot_id,
+                record_offset,
+                ..
+            } => assert_eq!((snapshot_id, record_offset), (200, 1)),
             _ => panic!("expected IcebergSnapshot position"),
         }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(160), stream.events.recv())
+                .await
+                .is_err()
+        );
+        cancel.cancel();
+        let token = CancellationToken::new();
+        let mut next = reader
+            .start(Some(tail.position), 1, token.clone())
+            .await
+            .unwrap();
+        let first = tokio::time::timeout(Duration::from_secs(3), next.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.position, ev.position);
+        token.cancel();
     }
 }

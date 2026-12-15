@@ -492,6 +492,12 @@ pub struct VBucketCursor {
     pub snapshot_end: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IcebergCursor {
+    pub snapshot_id: i64,
+    pub record_offset: u64,
+}
+
 /// Engine-specific durable resume cursor.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "engine")]
@@ -534,6 +540,8 @@ pub enum SourcePosition {
         table: String,
         snapshot_id: i64,
         record_offset: u64,
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        other_tables: BTreeMap<String, IcebergCursor>,
     },
     KafkaOffset {
         topic: String,
@@ -777,19 +785,40 @@ impl SourcePosition {
                     table,
                     snapshot_id,
                     record_offset,
+                    other_tables,
                 },
                 SourcePosition::IcebergSnapshot {
                     namespace: next_ns,
                     table: next_tbl,
                     snapshot_id: next_snap,
                     record_offset: next_off,
+                    other_tables: next_tables,
                 },
             ) => {
-                if (*next_snap, *next_off) >= (*snapshot_id, *record_offset) {
-                    *namespace = next_ns.clone();
-                    *table = next_tbl.clone();
+                if namespace != next_ns {
+                    return Err(ReplicatorError::checkpoint("Iceberg namespace changed"));
+                }
+                other_tables.extend(next_tables.clone());
+                if table != next_tbl {
+                    let previous = std::mem::replace(table, next_tbl.clone());
+                    other_tables.insert(
+                        previous,
+                        IcebergCursor {
+                            snapshot_id: *snapshot_id,
+                            record_offset: *record_offset,
+                        },
+                    );
+                    let saved = other_tables.remove(next_tbl);
+                    *snapshot_id = *next_snap;
+                    *record_offset = saved
+                        .filter(|c| c.snapshot_id == *next_snap)
+                        .map_or(*next_off, |c| c.record_offset.max(*next_off));
+                } else if snapshot_id != next_snap {
+                    // Snapshot IDs are opaque. The reader emits them in catalog order.
                     *snapshot_id = *next_snap;
                     *record_offset = *next_off;
+                } else {
+                    *record_offset = (*record_offset).max(*next_off);
                 }
                 Ok(())
             }
