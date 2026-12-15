@@ -405,6 +405,7 @@ async fn run_single_benchmark(
         max_retries: 1,
         retry_initial_ms: 1,
         retry_max_ms: 5,
+        ..Default::default()
     };
 
     let runner = PipelineRunner::new(

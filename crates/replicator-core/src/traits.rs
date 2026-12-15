@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use crate::config::TableMappingConfig;
 use crate::error::Result;
 use crate::mapping::MappedBatch;
-use crate::model::{CdcEvent, EngineKind, SourcePosition};
+use crate::model::{CanonicalValue, CdcEvent, EngineKind, EntityRef, SourcePosition};
 
 pub const CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 
@@ -46,6 +46,16 @@ pub trait CdcSourceReader: Send + Sync {
         channel_capacity: usize,
         cancel: CancellationToken,
     ) -> Result<SourceStream>;
+
+    /// Optional consistent initial snapshot stream prior to CDC streaming.
+    async fn start_snapshot(
+        &mut self,
+        _mappings: &[TableMappingConfig],
+        _channel_capacity: usize,
+        _cancel: CancellationToken,
+    ) -> Result<Option<SourceStream>> {
+        Ok(None)
+    }
 }
 
 /// Outcome summary returned by `TargetWriter::apply_batch`.
@@ -62,6 +72,15 @@ pub trait TargetWriter: Send + Sync {
     fn engine(&self) -> EngineKind;
 
     async fn ensure_target_schema(&self, _mapping: &TableMappingConfig) -> Result<()> {
+        Ok(())
+    }
+
+    /// Optional schema drift evolution hook to add newly discovered columns on target.
+    async fn ensure_columns(
+        &self,
+        _entity: &EntityRef,
+        _columns: &[(String, CanonicalValue)],
+    ) -> Result<()> {
         Ok(())
     }
 

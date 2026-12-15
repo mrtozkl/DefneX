@@ -88,7 +88,25 @@ impl PipelineConfig {
     }
 }
 
-/// Mini-batching, backpressure, shutdown, and retry configuration.
+/// Initial snapshot mode before streaming CDC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SnapshotMode {
+    #[default]
+    CdcOnly,
+    InitialAndCdc,
+    InitialOnly,
+}
+
+/// Dead Letter Queue configuration for unrecoverable record/batch failures.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DlqConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    pub path: Option<PathBuf>,
+}
+
+/// Mini-batching, backpressure, shutdown, snapshot, DLQ, and retry configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
     #[serde(default = "default_batch_size")]
@@ -107,6 +125,10 @@ pub struct EngineConfig {
     pub retry_initial_ms: u64,
     #[serde(default = "default_retry_max_ms")]
     pub retry_max_ms: u64,
+    #[serde(default)]
+    pub snapshot_mode: SnapshotMode,
+    #[serde(default)]
+    pub dlq: DlqConfig,
 }
 
 impl Default for EngineConfig {
@@ -120,6 +142,8 @@ impl Default for EngineConfig {
             max_retries: default_max_retries(),
             retry_initial_ms: default_retry_initial_ms(),
             retry_max_ms: default_retry_max_ms(),
+            snapshot_mode: SnapshotMode::CdcOnly,
+            dlq: DlqConfig::default(),
         }
     }
 }
@@ -849,6 +873,8 @@ pub struct TableMappingConfig {
     pub embed_cdc_meta: bool,
     #[serde(default)]
     pub drop_unmapped_columns: bool,
+    #[serde(default)]
+    pub schema_evolution: bool,
     #[serde(default)]
     pub masking_rules: Vec<MaskingRuleConfig>,
 }

@@ -267,6 +267,7 @@ async fn probe_live_databases_and_run_end_to_end_with_clean_harness_fallback() {
                 max_retries: 2,
                 retry_initial_ms: 5,
                 retry_max_ms: 20,
+                ..Default::default()
             },
             test_name,
             mapper,

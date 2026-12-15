@@ -8,12 +8,12 @@ pub mod traits;
 pub mod workspace;
 
 pub use config::{
-    CheckpointConfig, CouchbaseSourceConfig, CouchbaseTargetConfig, EngineConfig,
+    CheckpointConfig, CouchbaseSourceConfig, CouchbaseTargetConfig, DlqConfig, EngineConfig,
     IcebergSourceConfig, IcebergTargetConfig, MaskingRuleConfig, MaskingStrategy,
     MongoSourceConfig, MongoTargetConfig, MssqlSourceConfig, MssqlTargetConfig,
     OracleSourceConfig, OracleTargetConfig, PipelineConfig, PolarisCatalogConfig,
-    PostgresSourceConfig, PostgresTargetConfig, S3SourceConfig, S3TargetConfig, SourceConfig,
-    TableMappingConfig, TargetConfig, TlsConfig,
+    PostgresSourceConfig, PostgresTargetConfig, S3SourceConfig, S3TargetConfig, SnapshotMode,
+    SourceConfig, TableMappingConfig, TargetConfig, TlsConfig,
 };
 pub use error::{ErrorKind, ReplicatorError, Result};
 pub use mapping::{

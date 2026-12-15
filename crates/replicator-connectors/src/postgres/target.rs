@@ -148,6 +148,43 @@ impl TargetWriter for PostgresTargetWriter {
         Ok(())
     }
 
+    async fn ensure_columns(
+        &self,
+        entity: &EntityRef,
+        columns: &[(String, CanonicalValue)],
+    ) -> Result<()> {
+        if columns.is_empty() {
+            return Ok(());
+        }
+        let resolved = self.resolve_entity(entity);
+        let table_ident = quote_qualified_ident(
+            SqlDialect::Postgres,
+            resolved.namespace.as_deref(),
+            &resolved.name,
+        );
+        let client = self.client.lock().await;
+        for (col, val) in columns {
+            let pg_type = match val {
+                CanonicalValue::Bool(_) => "BOOLEAN",
+                CanonicalValue::Int64(_) | CanonicalValue::UInt64(_) => "BIGINT",
+                CanonicalValue::Float64(_) => "DOUBLE PRECISION",
+                CanonicalValue::Bytes(_) => "BYTEA",
+                CanonicalValue::Array(_) | CanonicalValue::Document(_) => "JSONB",
+                _ => "TEXT",
+            };
+            let sql = format!(
+                "ALTER TABLE {table_ident} ADD COLUMN IF NOT EXISTS {} {pg_type}",
+                quote_pg_ident(col)
+            );
+            client.batch_execute(&sql).await.map_err(|e| {
+                ReplicatorError::fatal(format!(
+                    "postgres schema evolution failed on {table_ident}.{col}: {e}"
+                ))
+            })?;
+        }
+        Ok(())
+    }
+
     async fn apply_batch(&self, batch: &MappedBatch) -> Result<BatchApplyOutcome> {
         if batch.records.is_empty() {
             return Ok(BatchApplyOutcome::default());

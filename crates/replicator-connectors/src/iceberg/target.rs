@@ -187,10 +187,15 @@ impl TargetWriter for IcebergTargetWriter {
                 None => format!("{ns}/{tbl}/metadata/snap_{snapshot_id}.json"),
             };
             let manifest_doc = serde_json::to_vec(&json!({
-                "snapshot_id": snapshot_id,
+                "format-version": 2,
+                "snapshot-id": snapshot_id,
+                "parent-snapshot-id": table_info.current_snapshot_id,
+                "timestamp-ms": now_ms,
                 "data_file": data_uri,
+                "file-format": if is_parquet { "PARQUET" } else { "JSONL" },
                 "record_count": lines.len(),
                 "batch_seq": batch.batch_seq,
+                "schemas": [{ "schema-id": 0, "type": "struct", "fields": fields }],
             }))?;
             let manifest_uri = self
                 .s3

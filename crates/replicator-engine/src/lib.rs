@@ -466,6 +466,7 @@ mod tests {
             max_retries: 3,
             retry_initial_ms: 1,
             retry_max_ms: 5,
+            ..Default::default()
         }
     }
 
@@ -800,5 +801,196 @@ mod tests {
         assert_eq!(stats.events_applied, 2);
         assert_eq!(*target.applied_seqs.lock().unwrap(), vec![1, 2]);
         assert!(store.load().await.unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn pipeline_dlq_captures_fatal_batch_and_advances_checkpoint() {
+        let dir = TempDir::new("dlq");
+        let dlq_path = dir.path().join("dlq.jsonl");
+
+        struct FailOnceFatalTarget {
+            calls: AtomicUsize,
+            applied: Mutex<Vec<u64>>,
+        }
+        #[async_trait]
+        impl TargetWriter for FailOnceFatalTarget {
+            fn engine(&self) -> EngineKind {
+                EngineKind::Postgres
+            }
+            async fn apply_batch(&self, batch: &MappedBatch) -> Result<BatchApplyOutcome> {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return Err(ReplicatorError::fatal("poison record constraint violation"));
+                }
+                for r in &batch.records {
+                    if let replicator_core::MappedChangeOp::Insert { after } = &r.op {
+                        if let Some(CanonicalValue::Int64(id)) = after.get("id") {
+                            self.applied.lock().unwrap().push(*id as u64);
+                        }
+                    }
+                }
+                Ok(BatchApplyOutcome {
+                    applied_events: batch.records.len(),
+                    upserts: batch.records.len(),
+                    deletes: 0,
+                })
+            }
+        }
+
+        let mut source = ScriptedSource::new(
+            vec![
+                Ok(make_pg_event(1, 100, 0, "a")),
+                Ok(make_pg_event(2, 200, 0, "b")),
+                Ok(make_pg_event(3, 300, 0, "c")),
+                Ok(make_pg_event(4, 400, 0, "d")),
+            ],
+            Arc::new(Mutex::new(Vec::new())),
+        );
+        let target = FailOnceFatalTarget {
+            calls: AtomicUsize::new(0),
+            applied: Mutex::new(Vec::new()),
+        };
+        let store = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = Arc::new(SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]));
+        let reg = MetricsRegistry::new();
+        let metrics = reg.register("dlq-pipe", "postgres", "postgres");
+
+        let cfg = EngineConfig {
+            batch_size: 2,
+            dlq: replicator_core::DlqConfig {
+                enabled: true,
+                path: Some(dlq_path.clone()),
+            },
+            ..Default::default()
+        };
+        let runner = PipelineRunner::new(cfg, "dlq-pipe", mapper, Arc::clone(&store) as Arc<dyn CheckpointStore>)
+            .with_metrics(metrics);
+
+        let stats = runner
+            .run(&mut source, &target, CancellationToken::new(), PipelineRunOptions::default())
+            .await
+            .unwrap();
+
+        assert_eq!(stats.batches_committed, 2);
+        assert_eq!(*target.applied.lock().unwrap(), vec![3, 4]);
+        let dlq_content = fs::read_to_string(&dlq_path).unwrap();
+        assert!(dlq_content.contains("poison record constraint violation"));
+        assert!(reg.render_prometheus().contains("defnex_dlq_records_total{pipeline_id=\"dlq-pipe\",source=\"postgres\",target=\"postgres\"} 2"));
+    }
+
+    #[tokio::test]
+    async fn pipeline_initial_snapshot_hands_off_to_cdc_and_calls_schema_evolution() {
+        struct SnapshotAndCdcSource;
+        #[async_trait]
+        impl CdcSourceReader for SnapshotAndCdcSource {
+            fn engine(&self) -> EngineKind {
+                EngineKind::Postgres
+            }
+            async fn start_snapshot(
+                &mut self,
+                _mappings: &[replicator_core::TableMappingConfig],
+                cap: usize,
+                _cancel: CancellationToken,
+            ) -> Result<Option<SourceStream>> {
+                let (tx, rx) = mpsc::channel(cap);
+                tx.send(Ok(make_pg_event(10, 1000, 0, "snap"))).await.unwrap();
+                Ok(Some(SourceStream {
+                    events: rx,
+                    ack: Arc::new(replicator_core::NoopAckHandle),
+                }))
+            }
+            async fn start(
+                &mut self,
+                _resume_from: Option<SourcePosition>,
+                cap: usize,
+                _cancel: CancellationToken,
+            ) -> Result<SourceStream> {
+                let (tx, rx) = mpsc::channel(cap);
+                tx.send(Ok(make_pg_event(20, 2000, 0, "cdc"))).await.unwrap();
+                Ok(SourceStream {
+                    events: rx,
+                    ack: Arc::new(replicator_core::NoopAckHandle),
+                })
+            }
+        }
+
+        struct EvolutionTarget {
+            evolved_cols: Mutex<Vec<String>>,
+            applied: Mutex<Vec<u64>>,
+        }
+        #[async_trait]
+        impl TargetWriter for EvolutionTarget {
+            fn engine(&self) -> EngineKind {
+                EngineKind::Postgres
+            }
+            async fn ensure_columns(
+                &self,
+                _entity: &EntityRef,
+                columns: &[(String, CanonicalValue)],
+            ) -> Result<()> {
+                let mut g = self.evolved_cols.lock().unwrap();
+                for (c, _) in columns {
+                    g.push(c.clone());
+                }
+                Ok(())
+            }
+            async fn apply_batch(&self, batch: &MappedBatch) -> Result<BatchApplyOutcome> {
+                for r in &batch.records {
+                    if let replicator_core::MappedChangeOp::Insert { after } = &r.op {
+                        if let Some(CanonicalValue::Int64(id)) = after.get("id") {
+                            self.applied.lock().unwrap().push(*id as u64);
+                        }
+                    }
+                }
+                Ok(BatchApplyOutcome {
+                    applied_events: batch.records.len(),
+                    upserts: batch.records.len(),
+                    deletes: 0,
+                })
+            }
+        }
+
+        let mapping = replicator_core::TableMappingConfig {
+            source_namespace: Some("public".to_string()),
+            source_name: "items".to_string(),
+            target_namespace: Some("public".to_string()),
+            target_name: "items".to_string(),
+            key_columns: vec!["id".to_string()],
+            schema_evolution: true,
+            ..Default::default()
+        };
+        let mut source = SnapshotAndCdcSource;
+        let target = EvolutionTarget {
+            evolved_cols: Mutex::new(Vec::new()),
+            applied: Mutex::new(Vec::new()),
+        };
+        let store = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![mapping.clone()],
+        ));
+        let cfg = EngineConfig {
+            batch_size: 10,
+            snapshot_mode: replicator_core::SnapshotMode::InitialAndCdc,
+            ..Default::default()
+        };
+        let runner = PipelineRunner::new(cfg, "snap-pipe", mapper, store);
+        let stats = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions {
+                    mappings_for_schema: vec![mapping],
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(stats.events_applied, 2);
+        assert_eq!(*target.applied.lock().unwrap(), vec![10, 20]);
+        assert!(!target.evolved_cols.lock().unwrap().is_empty());
     }
 }

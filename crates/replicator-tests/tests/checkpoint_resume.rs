@@ -60,6 +60,7 @@ fn engine_cfg(batch_size: usize) -> EngineConfig {
         max_retries: 3,
         retry_initial_ms: 1,
         retry_max_ms: 5,
+        ..Default::default()
     }
 }
 

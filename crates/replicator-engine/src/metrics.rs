@@ -19,6 +19,7 @@ pub struct PipelineMetrics {
     pub upserts: AtomicU64,
     pub deletes: AtomicU64,
     pub batch_errors: AtomicU64,
+    pub dlq_records: AtomicU64,
     pub last_batch_duration_ns: AtomicU64,
     pub batch_duration_sum_ns: AtomicU64,
     pub batch_duration_count: AtomicU64,
@@ -48,6 +49,10 @@ impl PipelineMetrics {
 
     pub fn record_batch_error(&self) {
         self.batch_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn record_dlq(&self, count: u64) {
+        self.dlq_records.fetch_add(count, Ordering::Relaxed);
     }
 }
 
@@ -155,6 +160,18 @@ impl MetricsRegistry {
                 escape_label(&k.source),
                 escape_label(&k.target),
                 m.batch_errors.load(Ordering::Relaxed)
+            ));
+        }
+
+        out.push_str("# HELP defnex_dlq_records_total Total number of records routed to the Dead Letter Queue.\n");
+        out.push_str("# TYPE defnex_dlq_records_total counter\n");
+        for (k, m) in guard.iter() {
+            out.push_str(&format!(
+                "defnex_dlq_records_total{{pipeline_id=\"{}\",source=\"{}\",target=\"{}\"}} {}\n",
+                escape_label(&k.pipeline_id),
+                escape_label(&k.source),
+                escape_label(&k.target),
+                m.dlq_records.load(Ordering::Relaxed)
             ));
         }
 
