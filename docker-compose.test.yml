@@ -22,12 +22,12 @@ services:
       retries: 15
 
   s3:
-    image: chrislusf/seaweedfs:latest
-    command: "server -s3 -s3.port=9000 -master.volumeSizeLimitMB=100"
+    image: chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168 # 4.58
+    command: "server -s3 -master.volumeSizeLimitMB=100"
     ports:
-      - "19000:9000"
+      - "127.0.0.1:19000:8333"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9000/ || true"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8333/"]
       interval: 2s
       timeout: 3s
       retries: 15

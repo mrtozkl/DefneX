@@ -78,7 +78,7 @@ struct UiArgs {
     /// Local UI username (when --auth-enabled or DEFNEX_AUTH_ENABLED=true is set).
     #[arg(long)]
     auth_user: Option<String>,
-    /// Local UI password or sha256:<hex> hash (or env DEFNEX_UI_PASSWORD).
+    /// Local UI password or `sha256:<hex>` hash (or env DEFNEX_UI_PASSWORD).
     #[arg(long)]
     auth_password: Option<String>,
     /// LDAP server URL (e.g. ldap://ldap.corp.local:389 or env DEFNEX_LDAP_URL).
@@ -264,8 +264,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
 }
 
 fn init_tracing() {
-    let env_filter =
-        EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let env_filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     let _ = tracing_subscriber::fmt()
         .with_env_filter(env_filter)
         .with_writer(std::io::stderr)
