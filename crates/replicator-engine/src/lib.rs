@@ -819,6 +819,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pipeline_dlq_never_acknowledges_cancelled_or_unpersisted_batches() {
+        struct CancelOnRetry(CancellationToken);
+        #[async_trait]
+        impl TargetWriter for CancelOnRetry {
+            fn engine(&self) -> EngineKind {
+                EngineKind::Postgres
+            }
+            async fn apply_batch(&self, _: &MappedBatch) -> Result<BatchApplyOutcome> {
+                self.0.cancel();
+                Err(ReplicatorError::transient("retry"))
+            }
+        }
+
+        let dir = TempDir::new("dlq-stop");
+        let path = dir.path().join("queue");
+        let mut cfg = test_engine_config(1);
+        cfg.dlq.enabled = true;
+        cfg.dlq.path = Some(path.clone());
+        let store = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]);
+        let runner = PipelineRunner::new(cfg, "dlq-stop", Arc::new(mapper), store.clone());
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let mut source = ScriptedSource::new(
+            vec![Ok(make_pg_event(1, 100, 0, "a"))],
+            timeline.clone(),
+        );
+        let cancel = CancellationToken::new();
+        let target = CancelOnRetry(cancel.clone());
+        let stats = runner.run(&mut source, &target, cancel, Default::default()).await.unwrap();
+        assert_eq!(stats.stop_reason, PipelineStopReason::Cancelled);
+        assert_eq!(stats.batches_committed, 0);
+        assert!(!path.exists());
+        assert!(store.load().await.unwrap().is_none());
+        assert!(source.acked.lock().unwrap().is_empty());
+
+        // A directory at the queue path makes the append fail on every platform.
+        fs::create_dir(&path).unwrap();
+        let mut target = ScriptedTarget::new(timeline);
+        target.fail_fatal = true;
+        let result = runner.run(&mut source, &target, CancellationToken::new(), Default::default()).await;
+        assert!(result.is_err());
+        assert!(store.load().await.unwrap().is_none());
+        assert!(source.acked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn pipeline_dlq_captures_fatal_batch_and_advances_checkpoint() {
         let dir = TempDir::new("dlq");
         let dlq_path = dir.path().join("dlq.jsonl");
@@ -879,7 +925,7 @@ mod tests {
             ..Default::default()
         };
         let runner = PipelineRunner::new(cfg, "dlq-pipe", mapper, Arc::clone(&store) as Arc<dyn CheckpointStore>)
-            .with_metrics(metrics);
+            .with_metrics(metrics.clone());
 
         let stats = runner
             .run(&mut source, &target, CancellationToken::new(), PipelineRunOptions::default())
@@ -888,6 +934,10 @@ mod tests {
 
         assert_eq!(stats.batches_committed, 2);
         assert_eq!(*target.applied.lock().unwrap(), vec![3, 4]);
+        assert_eq!(stats.events_applied, 2);
+        assert_eq!(metrics.events_applied.load(Ordering::Relaxed), 2);
+        assert_eq!(store.load().await.unwrap().unwrap().events_applied, 2);
+        assert_eq!(source.acked.lock().unwrap().len(), 2);
         let dlq_content = fs::read_to_string(&dlq_path).unwrap();
         assert!(dlq_content.contains("poison record constraint violation"));
         assert!(reg.render_prometheus().contains("defnex_dlq_records_total{pipeline_id=\"dlq-pipe\",source=\"postgres\",target=\"postgres\"} 2"));

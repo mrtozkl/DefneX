@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -10,6 +9,7 @@ use replicator_core::{
     SchemaMapper, SnapshotMode, SourcePosition, TableMappingConfig, TargetWriter,
     CHECKPOINT_SCHEMA_VERSION,
 };
+use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use crate::batcher::BatchAccumulator;
@@ -159,9 +159,9 @@ impl PipelineRunner {
                                 &evolution_targets,
                             )
                             .await?;
+                        events_applied += new_total - cumulative_events_applied;
                         cumulative_events_applied = new_total;
                         batches_committed += 1;
-                        events_applied += batch.events.len() as u64;
                         last_position = Some(batch.high_watermark);
                         start_batch_seq = batch.batch_seq.saturating_add(1);
                     }
@@ -178,9 +178,9 @@ impl PipelineRunner {
                             &evolution_targets,
                         )
                         .await?;
+                    events_applied += new_total - cumulative_events_applied;
                     cumulative_events_applied = new_total;
                     batches_committed += 1;
-                    events_applied += tail.events.len() as u64;
                     last_position = Some(tail.high_watermark);
                     start_batch_seq = tail.batch_seq.saturating_add(1);
                 }
@@ -255,9 +255,9 @@ impl PipelineRunner {
                             .await
                         {
                             Ok(new_total) => {
+                                events_applied += new_total - cumulative_events_applied;
                                 cumulative_events_applied = new_total;
                                 batches_committed += 1;
-                                events_applied += batch.events.len() as u64;
                                 last_position = Some(batch.high_watermark);
                             }
                             Err(err) if err.is_cancelled() => {
@@ -296,9 +296,9 @@ impl PipelineRunner {
                                     .await
                                 {
                                     Ok(new_total) => {
+                                        events_applied += new_total - cumulative_events_applied;
                                         cumulative_events_applied = new_total;
                                         batches_committed += 1;
-                                        events_applied += batch.events.len() as u64;
                                         last_position = Some(batch.high_watermark);
                                     }
                                     Err(err) if err.is_cancelled() => {
@@ -350,9 +350,8 @@ impl PipelineRunner {
                         &evolution_targets,
                     )
                     .await?;
-                let _ = new_total;
+                events_applied += new_total - cumulative_events_applied;
                 batches_committed += 1;
-                events_applied += batch.events.len() as u64;
                 last_position = Some(batch.high_watermark);
             }
         }
@@ -382,12 +381,13 @@ impl PipelineRunner {
             .await
         {
             Ok(outcome) => outcome,
+            Err(err) if err.is_cancelled() => return Err(err),
             Err(err) => {
                 if let Some(m) = &self.metrics {
                     m.record_batch_error();
                 }
                 if self.config.dlq.enabled {
-                    self.write_dlq_batch(batch, &err.to_string())?;
+                    self.write_dlq_batch(batch, &err.to_string()).await?;
                     if let Some(m) = &self.metrics {
                         m.record_dlq(batch.events.len() as u64);
                     }
@@ -402,7 +402,7 @@ impl PipelineRunner {
             }
         };
 
-        let new_total_events = prior_events_applied.saturating_add(batch.events.len() as u64);
+        let new_total_events = prior_events_applied.saturating_add(outcome.applied_events as u64);
         let mut record = CheckpointRecord {
             schema_version: CHECKPOINT_SCHEMA_VERSION,
             pipeline_id: self.pipeline_id.clone(),
@@ -419,7 +419,7 @@ impl PipelineRunner {
 
         if let Some(m) = &self.metrics {
             m.record_batch_success(
-                batch.events.len() as u64,
+                outcome.applied_events as u64,
                 outcome.upserts as u64,
                 outcome.deletes as u64,
                 start.elapsed(),
@@ -468,19 +468,20 @@ impl PipelineRunner {
         retry_async(retry_policy, cancel, || writer.apply_batch(&mapped)).await
     }
 
-    fn write_dlq_batch(&self, batch: &ReplicationBatch, error: &str) -> Result<()> {
+    async fn write_dlq_batch(&self, batch: &ReplicationBatch, error: &str) -> Result<()> {
         let path = self.config.dlq.path.clone().unwrap_or_else(|| {
             std::path::PathBuf::from(format!("defnex_dlq_{}.jsonl", self.pipeline_id))
         });
         if let Some(parent) = path.parent() {
             if !parent.as_os_str().is_empty() {
-                let _ = std::fs::create_dir_all(parent);
+                tokio::fs::create_dir_all(parent).await?;
             }
         }
-        let mut file = std::fs::OpenOptions::new()
+        let mut file = tokio::fs::OpenOptions::new()
             .create(true)
             .append(true)
-            .open(&path)?;
+            .open(&path)
+            .await?;
         let line = serde_json::json!({
             "pipeline_id": self.pipeline_id,
             "batch_seq": batch.batch_seq,
@@ -489,7 +490,11 @@ impl PipelineRunner {
             "event_count": batch.events.len(),
             "events": batch.events,
         });
-        writeln!(file, "{line}")?;
+        let mut bytes = serde_json::to_vec(&line)?;
+        bytes.push(b'\n');
+        file.write_all(&bytes).await?;
+        file.flush().await?;
+        file.sync_all().await?;
         Ok(())
     }
 }
