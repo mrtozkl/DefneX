@@ -27,6 +27,7 @@
 ## Key Features
 
 - **Checkpointed Mini-Batch Engine**: Configurable `batch_size`, `batch_timeout_ms`, and `max_batch_bytes` with strict `apply_batch -> checkpoint save (atomic .bak + CRC32) -> source ack` ordering for zero-loss resume.
+- **On-The-Fly Data Masking**: Per-column / nested dot-path masking during replication (`null`, `redact`, `hash_sha256` with optional salt, `partial`, and `email` strategies) across all relational, document, S3, and Iceberg targets.
 - **Multi-Database & Multi-Job Control Plane (`defnex ui`)**:
   - Define **N databases**, **N table/collection mappings**, and **N independent replication jobs** from a single Web UI.
   - Start/stop jobs independently, inspect/reset checkpoints, and view live Prometheus metrics.

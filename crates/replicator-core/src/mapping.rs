@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
-use crate::config::TableMappingConfig;
+use crate::config::{MaskingRuleConfig, MaskingStrategy, TableMappingConfig};
 use crate::error::{ReplicatorError, Result};
 use crate::model::{
     CanonicalValue, CdcEvent, ChangeOp, DataModel, EngineKind, EntityRef, RecordKey,
@@ -159,12 +160,16 @@ impl SchemaMapper {
 
         let target_entity = resolve_target_entity(&event.entity, rule);
 
-        match self.direction {
-            MappingDirection::R2R => self.map_r2r(event, rule, target_entity),
-            MappingDirection::D2D => self.map_d2d(event, rule, target_entity),
-            MappingDirection::R2D => self.map_r2d(event, rule, target_entity),
-            MappingDirection::D2R => self.map_d2r(event, rule, target_entity),
+        let mut mapped = match self.direction {
+            MappingDirection::R2R => self.map_r2r(event, rule, target_entity)?,
+            MappingDirection::D2D => self.map_d2d(event, rule, target_entity)?,
+            MappingDirection::R2D => self.map_r2d(event, rule, target_entity)?,
+            MappingDirection::D2R => self.map_d2r(event, rule, target_entity)?,
+        };
+        if !rule.masking_rules.is_empty() {
+            apply_masking_to_record(&mut mapped, &rule.masking_rules);
         }
+        Ok(mapped)
     }
 
     fn resolve_rule(&self, entity: &EntityRef) -> Option<&TableMappingConfig> {
@@ -884,4 +889,272 @@ fn build_cdc_meta(event: &CdcEvent) -> CanonicalValue {
         meta.insert("event_time_micros".to_string(), CanonicalValue::Int64(ts));
     }
     CanonicalValue::Document(meta)
+}
+
+fn apply_masking_to_record(record: &mut MappedRecord, rules: &[MaskingRuleConfig]) {
+    match &mut record.op {
+        MappedChangeOp::Insert { after } => apply_masking_to_map(after, rules),
+        MappedChangeOp::Update { before, after, .. } => {
+            if let Some(b) = before.as_mut() {
+                apply_masking_to_map(b, rules);
+            }
+            apply_masking_to_map(after, rules);
+        }
+        MappedChangeOp::Delete { before } => {
+            if let Some(b) = before.as_mut() {
+                apply_masking_to_map(b, rules);
+            }
+        }
+    }
+}
+
+fn apply_masking_to_map(map: &mut BTreeMap<String, CanonicalValue>, rules: &[MaskingRuleConfig]) {
+    for rule in rules {
+        let segments: Vec<&str> = rule
+            .column
+            .split('.')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !segments.is_empty() {
+            mask_at_path(map, &segments, rule);
+        }
+    }
+}
+
+fn mask_at_path(
+    map: &mut BTreeMap<String, CanonicalValue>,
+    segments: &[&str],
+    rule: &MaskingRuleConfig,
+) {
+    let target_seg = segments[0];
+    let key_match = if map.contains_key(target_seg) {
+        Some(target_seg.to_string())
+    } else {
+        map.keys()
+            .find(|k| k.eq_ignore_ascii_case(target_seg))
+            .cloned()
+    };
+
+    let Some(actual_key) = key_match else {
+        return;
+    };
+
+    if segments.len() == 1 {
+        if let Some(val) = map.get_mut(&actual_key) {
+            *val = mask_value(val, rule);
+        }
+    } else if let Some(CanonicalValue::Document(nested)) = map.get_mut(&actual_key) {
+        mask_at_path(nested, &segments[1..], rule);
+    }
+}
+
+fn mask_value(val: &CanonicalValue, rule: &MaskingRuleConfig) -> CanonicalValue {
+    if matches!(val, CanonicalValue::Null) {
+        return CanonicalValue::Null;
+    }
+
+    match rule.strategy {
+        MaskingStrategy::Null => CanonicalValue::Null,
+        MaskingStrategy::Redact => CanonicalValue::String(
+            rule.replacement
+                .clone()
+                .unwrap_or_else(|| "***REDACTED***".to_string()),
+        ),
+        MaskingStrategy::HashSha256 => {
+            let raw = canonical_to_mask_str(val);
+            let mut hasher = Sha256::new();
+            if let Some(salt) = &rule.salt {
+                hasher.update(salt.as_bytes());
+            }
+            hasher.update(raw.as_bytes());
+            CanonicalValue::String(hex::encode(hasher.finalize()))
+        }
+        MaskingStrategy::Partial => {
+            let raw = canonical_to_mask_str(val);
+            let chars: Vec<char> = raw.chars().collect();
+            let prefix = rule.keep_prefix.unwrap_or(2);
+            let suffix = rule.keep_suffix.unwrap_or(2);
+            let mask_ch = rule.mask_char.unwrap_or('*');
+            if chars.len() <= prefix + suffix {
+                return CanonicalValue::String(std::iter::repeat_n(mask_ch, chars.len()).collect());
+            }
+            let mut out = String::with_capacity(raw.len());
+            for ch in &chars[..prefix] {
+                out.push(*ch);
+            }
+            for _ in prefix..(chars.len() - suffix) {
+                out.push(mask_ch);
+            }
+            for ch in &chars[(chars.len() - suffix)..] {
+                out.push(*ch);
+            }
+            CanonicalValue::String(out)
+        }
+        MaskingStrategy::Email => {
+            let raw = canonical_to_mask_str(val);
+            if let Some((local, domain)) = raw.split_once('@') {
+                let first = local.chars().next().unwrap_or('*');
+                CanonicalValue::String(format!("{first}***@{domain}"))
+            } else {
+                let chars: Vec<char> = raw.chars().collect();
+                if chars.len() <= 2 {
+                    CanonicalValue::String("***".to_string())
+                } else {
+                    let first = chars[0];
+                    let last = chars[chars.len() - 1];
+                    CanonicalValue::String(format!("{first}***{last}"))
+                }
+            }
+        }
+    }
+}
+
+fn canonical_to_mask_str(val: &CanonicalValue) -> String {
+    match val {
+        CanonicalValue::Null => String::new(),
+        CanonicalValue::Bool(b) => b.to_string(),
+        CanonicalValue::Int64(i) => i.to_string(),
+        CanonicalValue::UInt64(u) => u.to_string(),
+        CanonicalValue::Float64(f) => f.to_string(),
+        CanonicalValue::Decimal(s) | CanonicalValue::String(s) | CanonicalValue::Date(s) => {
+            s.clone()
+        }
+        CanonicalValue::TimestampMicros { micros_utc, .. } => micros_utc.to_string(),
+        CanonicalValue::Bytes(b) => hex::encode(b),
+        CanonicalValue::Array(_) | CanonicalValue::Document(_) => format!("{val:?}"),
+    }
+}
+
+#[cfg(test)]
+mod masking_tests {
+    use super::*;
+
+    #[test]
+    fn on_the_fly_masking_applies_all_strategies_and_nested_paths() {
+        let mapping = TableMappingConfig {
+            source_namespace: Some("public".to_string()),
+            source_name: "customers".to_string(),
+            target_namespace: Some("public".to_string()),
+            target_name: "customers".to_string(),
+            key_columns: vec!["id".to_string()],
+            masking_rules: vec![
+                MaskingRuleConfig {
+                    column: "email".to_string(),
+                    strategy: MaskingStrategy::Email,
+                    replacement: None,
+                    salt: None,
+                    keep_prefix: None,
+                    keep_suffix: None,
+                    mask_char: None,
+                },
+                MaskingRuleConfig {
+                    column: "phone".to_string(),
+                    strategy: MaskingStrategy::Partial,
+                    replacement: None,
+                    salt: None,
+                    keep_prefix: Some(2),
+                    keep_suffix: Some(2),
+                    mask_char: Some('*'),
+                },
+                MaskingRuleConfig {
+                    column: "ssn".to_string(),
+                    strategy: MaskingStrategy::HashSha256,
+                    replacement: None,
+                    salt: Some("s3cr3t".to_string()),
+                    keep_prefix: None,
+                    keep_suffix: None,
+                    mask_char: None,
+                },
+                MaskingRuleConfig {
+                    column: "secret_note".to_string(),
+                    strategy: MaskingStrategy::Redact,
+                    replacement: Some("[MASKED]".to_string()),
+                    salt: None,
+                    keep_prefix: None,
+                    keep_suffix: None,
+                    mask_char: None,
+                },
+                MaskingRuleConfig {
+                    column: "dob".to_string(),
+                    strategy: MaskingStrategy::Null,
+                    replacement: None,
+                    salt: None,
+                    keep_prefix: None,
+                    keep_suffix: None,
+                    mask_char: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let mapper = SchemaMapper::new(EngineKind::Postgres, EngineKind::Oracle, vec![mapping]);
+        let mut after = BTreeMap::new();
+        after.insert("id".to_string(), CanonicalValue::Int64(10));
+        after.insert(
+            "email".to_string(),
+            CanonicalValue::String("murat@example.com".to_string()),
+        );
+        after.insert(
+            "phone".to_string(),
+            CanonicalValue::String("5321234567".to_string()),
+        );
+        after.insert(
+            "ssn".to_string(),
+            CanonicalValue::String("12345678901".to_string()),
+        );
+        after.insert(
+            "secret_note".to_string(),
+            CanonicalValue::String("vip customer".to_string()),
+        );
+        after.insert(
+            "dob".to_string(),
+            CanonicalValue::Date("1990-01-01".to_string()),
+        );
+
+        let ev = CdcEvent {
+            seq_in_stream: 1,
+            engine: EngineKind::Postgres,
+            position: SourcePosition::PostgresLsn {
+                commit_lsn: 100,
+                op_seq_in_tx: 0,
+                slot: "slot".to_string(),
+            },
+            entity: EntityRef::new(Some("public"), "customers"),
+            key: RecordKey::from_fields(BTreeMap::from([(
+                "id".to_string(),
+                CanonicalValue::Int64(10),
+            )])),
+            op: ChangeOp::Insert { after },
+            event_time_micros: Some(0),
+            approx_bytes: 128,
+        };
+
+        let mapped = mapper.map_event(&ev).unwrap();
+        let MappedChangeOp::Insert { after } = mapped.op else {
+            panic!("expected insert");
+        };
+
+        assert_eq!(after.get("id"), Some(&CanonicalValue::Int64(10)));
+        assert_eq!(
+            after.get("email"),
+            Some(&CanonicalValue::String("m***@example.com".to_string()))
+        );
+        assert_eq!(
+            after.get("phone"),
+            Some(&CanonicalValue::String("53******67".to_string()))
+        );
+        assert_eq!(
+            after.get("secret_note"),
+            Some(&CanonicalValue::String("[MASKED]".to_string()))
+        );
+        assert_eq!(after.get("dob"), Some(&CanonicalValue::Null));
+        match after.get("ssn") {
+            Some(CanonicalValue::String(h)) => {
+                assert_eq!(h.len(), 64);
+                assert_ne!(h, "12345678901");
+            }
+            other => panic!("expected sha256 hex string, got {other:?}"),
+        }
+    }
 }

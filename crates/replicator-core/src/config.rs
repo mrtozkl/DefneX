@@ -849,6 +849,48 @@ pub struct TableMappingConfig {
     pub embed_cdc_meta: bool,
     #[serde(default)]
     pub drop_unmapped_columns: bool,
+    #[serde(default)]
+    pub masking_rules: Vec<MaskingRuleConfig>,
+}
+
+/// Strategy for on-the-fly data masking during mini-batch replication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MaskingStrategy {
+    /// Replace value with SQL/JSON NULL.
+    Null,
+    /// Replace value with a fixed redaction string (default `"***REDACTED***"`).
+    Redact,
+    /// Deterministic SHA-256 hex digest (optionally salted).
+    #[serde(alias = "hash")]
+    HashSha256,
+    /// Keep leading/trailing characters and mask the middle (e.g. `53******67`).
+    Partial,
+    /// Mask local part of an email address while preserving domain (`m***@example.com`).
+    Email,
+}
+
+/// Per-column / per-field on-the-fly masking rule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaskingRuleConfig {
+    /// Target column or dot-path field name to mask.
+    pub column: String,
+    pub strategy: MaskingStrategy,
+    /// Custom replacement string for `Redact` (defaults to `"***REDACTED***"`).
+    #[serde(default)]
+    pub replacement: Option<String>,
+    /// Optional salt for `HashSha256`.
+    #[serde(default)]
+    pub salt: Option<String>,
+    /// Number of leading characters to keep for `Partial` (defaults to 2).
+    #[serde(default)]
+    pub keep_prefix: Option<usize>,
+    /// Number of trailing characters to keep for `Partial` (defaults to 2).
+    #[serde(default)]
+    pub keep_suffix: Option<usize>,
+    /// Mask character for `Partial` (defaults to `'*'`).
+    #[serde(default)]
+    pub mask_char: Option<char>,
 }
 
 impl TableMappingConfig {
@@ -864,6 +906,13 @@ impl TableMappingConfig {
                 return Err(ReplicatorError::config(
                     "max_flatten_depth must be > 0 when specified",
                 ));
+            }
+        }
+        for (idx, rule) in self.masking_rules.iter().enumerate() {
+            if rule.column.trim().is_empty() {
+                return Err(ReplicatorError::config(format!(
+                    "masking_rules[{idx}].column must not be empty"
+                )));
             }
         }
         Ok(())

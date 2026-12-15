@@ -284,16 +284,20 @@
       const dbIds = Object.keys(workspace.databases || {});
       container.innerHTML = (workspace.jobs || []).map((job, jIdx) => {
         const st = jobStatuses[job.job_id] || { state: 'idle', batches_committed: 0, events_applied: 0 };
-        const rows = (job.mappings || []).map((m, mIdx) => `
+        const rows = (job.mappings || []).map((m, mIdx) => {
+          const maskStr = (m.masking_rules || []).map(r => `${r.column}:${r.strategy}`).join(',');
+          return `
           <tr>
             <td><input value="${escapeAttr(m.source_namespace || '')}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].source_namespace = this.value || null" /></td>
             <td><input value="${escapeAttr(m.source_name || '')}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].source_name = this.value" /></td>
             <td><input value="${escapeAttr(m.target_namespace || '')}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].target_namespace = this.value || null" /></td>
             <td><input value="${escapeAttr(m.target_name || '')}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].target_name = this.value" /></td>
             <td><input value="${escapeAttr((m.key_columns || []).join(','))}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].key_columns = this.value.split(',').map(s=>s.trim()).filter(Boolean)" /></td>
+            <td><input placeholder="email:email,ssn:hash_sha256" value="${escapeAttr(maskStr)}" onchange="updateMaskingRules(${jIdx}, ${mIdx}, this.value)" /></td>
             <td><button class="danger" onclick="workspace.jobs[${jIdx}].mappings.splice(${mIdx},1); renderJobs()">Sil</button></td>
           </tr>
-        `).join('');
+        `;
+        }).join('');
 
         return `
           <div class="card" style="background:var(--panel-2);">
@@ -330,7 +334,7 @@
             </div>
             <div style="overflow-x:auto;">
               <table>
-                <thead><tr><th>Kaynak Şema</th><th>Kaynak Tablo</th><th>Hedef Şema</th><th>Hedef Tablo</th><th>Key Kolonlar</th><th></th></tr></thead>
+                <thead><tr><th>Kaynak Şema</th><th>Kaynak Tablo</th><th>Hedef Şema</th><th>Hedef Tablo</th><th>Key Kolonlar</th><th>On-The-Fly Maskeleme</th><th></th></tr></thead>
                 <tbody>${rows}</tbody>
               </table>
             </div>
@@ -361,6 +365,18 @@
     function removeJob(idx) {
       workspace.jobs.splice(idx, 1);
       renderJobs();
+    }
+
+    function updateMaskingRules(jIdx, mIdx, val) {
+      workspace.jobs[jIdx].mappings[mIdx].masking_rules = val
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(pair => {
+          const [col, strat] = pair.split(':').map(x => x.trim());
+          return { column: col, strategy: strat || 'redact' };
+        })
+        .filter(r => r.column);
     }
 
     function addTableMapping(jIdx) {
