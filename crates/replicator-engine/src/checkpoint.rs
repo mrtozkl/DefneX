@@ -94,8 +94,7 @@ fn write_and_sync(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn is_transient_windows_sharing_err(err: &io::Error) -> bool {
-    matches!(err.raw_os_error(), Some(5 | 32 | 33))
-        || err.kind() == io::ErrorKind::PermissionDenied
+    matches!(err.raw_os_error(), Some(5 | 32 | 33)) || err.kind() == io::ErrorKind::PermissionDenied
 }
 
 fn rename_with_retry(from: &Path, to: &Path) -> Result<()> {
@@ -212,13 +211,45 @@ fn load_from_disk(path: &Path) -> Result<Option<CheckpointRecord>> {
 }
 
 fn remove_if_exists(path: &Path) -> Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(ReplicatorError::checkpoint(format!(
-            "failed to remove checkpoint file '{}': {err}",
-            path.display()
-        ))),
+    // Windows can keep a deleted name visible until the last shared handle closes.
+    // Once removal succeeds, only wait for disappearance. Never delete a replacement.
+    const MAX_RETRIES: u32 = 8;
+    let mut removed = false;
+    let mut attempt = 0;
+    loop {
+        let result = if removed {
+            fs::symlink_metadata(path).map(|_| ())
+        } else {
+            fs::remove_file(path)
+        };
+        match result {
+            Ok(()) if !cfg!(windows) => return Ok(()),
+            Ok(()) if !removed => {
+                removed = true;
+                continue;
+            }
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(err)
+                if !cfg!(windows)
+                    || !is_transient_windows_sharing_err(&err)
+                    || attempt == MAX_RETRIES =>
+            {
+                return Err(ReplicatorError::checkpoint(format!(
+                    "failed to remove checkpoint file '{}': {err}",
+                    path.display()
+                )));
+            }
+            Ok(()) if attempt == MAX_RETRIES => {
+                return Err(ReplicatorError::checkpoint(format!(
+                    "checkpoint file '{}' still visible after removal",
+                    path.display()
+                )));
+            }
+            _ => {
+                std::thread::sleep(Duration::from_millis(5 << attempt.min(4)));
+                attempt += 1;
+            }
+        }
     }
 }
 
@@ -251,7 +282,9 @@ impl CheckpointStore for FileCheckpointStore {
         let path = self.path.clone();
         let loaded = tokio::task::spawn_blocking(move || load_from_disk(&path))
             .await
-            .map_err(|e| ReplicatorError::checkpoint(format!("checkpoint load task failed: {e}")))??;
+            .map_err(|e| {
+                ReplicatorError::checkpoint(format!("checkpoint load task failed: {e}"))
+            })??;
         *guard = Some(loaded.as_ref().map(|r| r.batch_seq));
         Ok(loaded)
     }
@@ -357,8 +390,7 @@ impl CheckpointStore for FileCheckpointStore {
         let path = self.path.clone();
 
         tokio::task::spawn_blocking(move || -> Result<()> {
-            remove_if_exists(&path)?;
-            remove_if_exists(&sibling_path(&path, ".bak"))?;
+            // Clean scratch files before touching either recoverable checkpoint.
             remove_if_exists(&sibling_path(&path, ".bak.tmp"))?;
 
             if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
@@ -393,6 +425,9 @@ impl CheckpointStore for FileCheckpointStore {
                 }
             }
 
+            remove_if_exists(&sibling_path(&path, ".bak"))?;
+            remove_if_exists(&path)?;
+            sync_parent_dir(&path);
             Ok(())
         })
         .await

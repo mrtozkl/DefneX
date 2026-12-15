@@ -266,6 +266,43 @@ mod tests {
         assert!(store.load().await.unwrap().is_none());
     }
 
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn checkpoint_reset_handles_windows_sharing_violations() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = TempDir::new("cp_sharing");
+        let path = dir.path().join("orders.json");
+        let store = FileCheckpointStore::new(&path);
+        let first = make_checkpoint(1, 100, 1);
+        let second = make_checkpoint(2, 200, 2);
+        store.save(&first).await.unwrap();
+        store.save(&second).await.unwrap();
+
+        let tmp = dir.path().join("orders.json.bak.tmp");
+        fs::write(&tmp, b"stale").unwrap();
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&tmp)
+            .unwrap();
+        let err = store.reset().await.unwrap_err();
+        assert!(err.message.contains("orders.json.bak.tmp"));
+        assert_eq!(store.load().await.unwrap(), Some(second));
+        assert!(dir.path().join("orders.json.bak").exists());
+
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(30));
+            drop(handle);
+        });
+        store.reset().await.unwrap();
+        release.join().unwrap();
+        assert!(!tmp.exists());
+        assert_eq!(store.load().await.unwrap(), None);
+        store.save(&first).await.unwrap();
+        assert_eq!(store.load().await.unwrap(), Some(first));
+    }
+
     #[tokio::test]
     async fn in_memory_checkpoint_store_fencing_and_reset() {
         let store = InMemoryCheckpointStore::new();
