@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
-use tokio_postgres::fallible_iterator::FallibleIterator;
 use postgres_protocol::authentication::md5_hash;
 use postgres_protocol::authentication::sasl::{ChannelBinding, ScramSha256, SCRAM_SHA_256};
 use postgres_protocol::message::{backend, frontend};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Mutex};
+use tokio_postgres::fallible_iterator::FallibleIterator;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace, warn};
 
@@ -29,6 +29,8 @@ use super::protocol::{
     PgOutputMessage, PgRelationColumn, PgTuple, PgTupleCol, TestDecodingMessage,
     PG_EPOCH_OFFSET_MICROS,
 };
+
+mod snapshot;
 
 /// Stream of PostgreSQL `CopyBoth` replication frames (`'w'` XLogData / `'k'` keepalive).
 #[async_trait]
@@ -77,6 +79,38 @@ impl PostgresWalSource {
 impl CdcSourceReader for PostgresWalSource {
     fn engine(&self) -> EngineKind {
         EngineKind::Postgres
+    }
+
+    async fn start_snapshot(
+        &mut self,
+        mappings: &[replicator_core::TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<SourceStream>> {
+        Ok(self
+            .open_snapshot(
+                replicator_core::SnapshotMode::InitialOnly,
+                mappings,
+                capacity,
+                cancel,
+            )
+            .await?
+            .map(|(stream, _)| stream))
+    }
+
+    async fn open_snapshot(
+        &mut self,
+        mode: replicator_core::SnapshotMode,
+        mappings: &[replicator_core::TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<(SourceStream, Option<SourcePosition>)>> {
+        if self.injected_stream.is_some() {
+            return Ok(None);
+        }
+        snapshot::open(&self.config, mode, mappings, capacity, cancel)
+            .await
+            .map(Some)
     }
 
     async fn start(
@@ -137,6 +171,7 @@ impl CdcSourceReader for PostgresWalSource {
             loop {
                 tokio::select! {
                     biased;
+                    _ = tx.closed() => break,
                     _ = cancel.cancelled() => {
                         debug!("PostgresWalSource cancelled");
                         break;
@@ -335,11 +370,11 @@ impl PgDecodeState {
             .filter(|id| self.open_txs.contains_key(id))
             .or_else(|| {
                 if commit_lsn != 0 {
-                    self.tx_stack
-                        .iter()
-                        .rev()
-                        .copied()
-                        .find(|id| self.open_txs.get(id).is_some_and(|tx| tx.final_lsn == commit_lsn))
+                    self.tx_stack.iter().rev().copied().find(|id| {
+                        self.open_txs
+                            .get(id)
+                            .is_some_and(|tx| tx.final_lsn == commit_lsn)
+                    })
                 } else {
                     None
                 }
@@ -785,10 +820,7 @@ struct LivePgReplicationStream {
 }
 
 impl LivePgReplicationStream {
-    async fn connect(
-        config: &PostgresSourceConfig,
-        start_lsn: Option<&str>,
-    ) -> Result<(Self, Arc<Mutex<PgStreamWriter>>)> {
+    async fn session(config: &PostgresSourceConfig) -> Result<(PgTransport, BytesMut)> {
         let conn_str = config.effective_connection_string()?;
         let pg_cfg: tokio_postgres::Config = conn_str.parse().map_err(|e| {
             ReplicatorError::config(format!("invalid PostgreSQL source connection string: {e}"))
@@ -847,10 +879,9 @@ impl LivePgReplicationStream {
                 .map_err(ReplicatorError::from)?;
             if resp[0] == b'S' {
                 let connector = build_native_tls_connector(&config.tls)?;
-                let tls_stream = connector
-                    .connect(&host, tcp)
-                    .await
-                    .map_err(|e| ReplicatorError::transient(format!("PG TLS handshake failed: {e}")))?;
+                let tls_stream = connector.connect(&host, tcp).await.map_err(|e| {
+                    ReplicatorError::transient(format!("PG TLS handshake failed: {e}"))
+                })?;
                 PgTransport::Tls(Box::new(tls_stream))
             } else if config.tls.enabled {
                 return Err(ReplicatorError::fatal(
@@ -864,8 +895,23 @@ impl LivePgReplicationStream {
         };
 
         let mut read_buf = BytesMut::with_capacity(8192);
-        pg_startup_and_auth(&mut transport, &mut read_buf, &user, &dbname, &password_bytes).await?;
+        pg_startup_and_auth(
+            &mut transport,
+            &mut read_buf,
+            &user,
+            &dbname,
+            &password_bytes,
+        )
+        .await?;
 
+        Ok((transport, read_buf))
+    }
+
+    async fn connect(
+        config: &PostgresSourceConfig,
+        start_lsn: Option<&str>,
+    ) -> Result<(Self, Arc<Mutex<PgStreamWriter>>)> {
+        let (mut transport, mut read_buf) = Self::session(config).await?;
         // IDENTIFY_SYSTEM
         let system_lsn = pg_identify_system(&mut transport, &mut read_buf).await?;
 
@@ -876,13 +922,8 @@ impl LivePgReplicationStream {
             "pgoutput"
         };
         if config.create_slot_if_missing {
-            pg_create_slot_if_missing(
-                &mut transport,
-                &mut read_buf,
-                &config.slot_name,
-                plugin,
-            )
-            .await?;
+            pg_create_slot_if_missing(&mut transport, &mut read_buf, &config.slot_name, plugin)
+                .await?;
         }
 
         // START_REPLICATION
@@ -1040,7 +1081,9 @@ fn parse_pg_msg_with_copy_both(buf: &mut BytesMut) -> Result<Option<RawOrParsedP
     match backend::Message::parse(buf) {
         Ok(Some(m)) => Ok(Some(RawOrParsedPgMsg::Parsed(m))),
         Ok(None) => Ok(None),
-        Err(e) => Err(ReplicatorError::protocol(format!("PG wire decode error: {e}"))),
+        Err(e) => Err(ReplicatorError::protocol(format!(
+            "PG wire decode error: {e}"
+        ))),
     }
 }
 
@@ -1120,7 +1163,10 @@ async fn pg_startup_and_auth(
         &mut out,
     )
     .map_err(|e| ReplicatorError::protocol(format!("PG startup encode error: {e}")))?;
-    transport.write_all(&out).await.map_err(ReplicatorError::from)?;
+    transport
+        .write_all(&out)
+        .await
+        .map_err(ReplicatorError::from)?;
     transport.flush().await.map_err(ReplicatorError::from)?;
 
     let mut scram: Option<ScramSha256> = None;
@@ -1132,7 +1178,10 @@ async fn pg_startup_and_auth(
                 out.clear();
                 frontend::password_message(password, &mut out)
                     .map_err(|e| ReplicatorError::protocol(e.to_string()))?;
-                transport.write_all(&out).await.map_err(ReplicatorError::from)?;
+                transport
+                    .write_all(&out)
+                    .await
+                    .map_err(ReplicatorError::from)?;
                 transport.flush().await.map_err(ReplicatorError::from)?;
             }
             backend::Message::AuthenticationMd5Password(body) => {
@@ -1140,7 +1189,10 @@ async fn pg_startup_and_auth(
                 out.clear();
                 frontend::password_message(hashed.as_bytes(), &mut out)
                     .map_err(|e| ReplicatorError::protocol(e.to_string()))?;
-                transport.write_all(&out).await.map_err(ReplicatorError::from)?;
+                transport
+                    .write_all(&out)
+                    .await
+                    .map_err(ReplicatorError::from)?;
                 transport.flush().await.map_err(ReplicatorError::from)?;
             }
             backend::Message::AuthenticationSasl(body) => {
@@ -1165,7 +1217,10 @@ async fn pg_startup_and_auth(
                 frontend::sasl_initial_response(SCRAM_SHA_256, s.message(), &mut out)
                     .map_err(|e| ReplicatorError::protocol(e.to_string()))?;
                 scram = Some(s);
-                transport.write_all(&out).await.map_err(ReplicatorError::from)?;
+                transport
+                    .write_all(&out)
+                    .await
+                    .map_err(ReplicatorError::from)?;
                 transport.flush().await.map_err(ReplicatorError::from)?;
             }
             backend::Message::AuthenticationSaslContinue(body) => {
@@ -1177,7 +1232,10 @@ async fn pg_startup_and_auth(
                 out.clear();
                 frontend::sasl_response(s.message(), &mut out)
                     .map_err(|e| ReplicatorError::protocol(e.to_string()))?;
-                transport.write_all(&out).await.map_err(ReplicatorError::from)?;
+                transport
+                    .write_all(&out)
+                    .await
+                    .map_err(ReplicatorError::from)?;
                 transport.flush().await.map_err(ReplicatorError::from)?;
             }
             backend::Message::AuthenticationSaslFinal(body) => {
@@ -1205,7 +1263,10 @@ async fn pg_identify_system(
     let mut out = BytesMut::new();
     frontend::query("IDENTIFY_SYSTEM", &mut out)
         .map_err(|e| ReplicatorError::protocol(e.to_string()))?;
-    transport.write_all(&out).await.map_err(ReplicatorError::from)?;
+    transport
+        .write_all(&out)
+        .await
+        .map_err(ReplicatorError::from)?;
     transport.flush().await.map_err(ReplicatorError::from)?;
 
     let mut xlogpos_idx: Option<usize> = None;
@@ -1264,7 +1325,10 @@ async fn pg_create_slot_if_missing(
     );
     let mut out = BytesMut::new();
     frontend::query(&sql, &mut out).map_err(|e| ReplicatorError::protocol(e.to_string()))?;
-    transport.write_all(&out).await.map_err(ReplicatorError::from)?;
+    transport
+        .write_all(&out)
+        .await
+        .map_err(ReplicatorError::from)?;
     transport.flush().await.map_err(ReplicatorError::from)?;
 
     let mut pending_err: Option<ReplicatorError> = None;

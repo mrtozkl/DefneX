@@ -42,6 +42,28 @@ impl CdcSourceReader for IcebergPolarisSource {
         channel_capacity: usize,
         cancel: CancellationToken,
     ) -> Result<SourceStream> {
+        self.read(resume_from, channel_capacity, cancel, false)
+            .await
+    }
+
+    async fn start_snapshot(
+        &mut self,
+        _mappings: &[replicator_core::TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<SourceStream>> {
+        self.read(None, capacity, cancel, true).await.map(Some)
+    }
+}
+
+impl IcebergPolarisSource {
+    async fn read(
+        &self,
+        resume_from: Option<SourcePosition>,
+        channel_capacity: usize,
+        cancel: CancellationToken,
+        initial: bool,
+    ) -> Result<SourceStream> {
         self.config.validate()?;
         let catalog = PolarisCatalogClient::new(
             self.config.catalog.clone(),
@@ -146,6 +168,9 @@ impl CdcSourceReader for IcebergPolarisSource {
                             skip = 0;
                             completed.insert(table.clone(), snap.snapshot_id);
                         }
+                    }
+                    if initial {
+                        return Ok(());
                     }
                     tokio::select! {
                         _ = tx.closed() => return Ok(()),
@@ -414,5 +439,22 @@ mod tests {
             .unwrap();
         assert_eq!(first.position, ev.position);
         token.cancel();
+        let mut scan = reader
+            .start_snapshot(&[], 1, CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        for seq in 1..=3 {
+            assert_eq!(
+                scan.events.recv().await.unwrap().unwrap().seq_in_stream,
+                seq
+            );
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), scan.events.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

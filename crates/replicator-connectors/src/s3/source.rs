@@ -56,6 +56,28 @@ impl CdcSourceReader for S3SourceReader {
         channel_capacity: usize,
         cancel: CancellationToken,
     ) -> Result<SourceStream> {
+        self.read(resume_from, channel_capacity, cancel, false)
+            .await
+    }
+
+    async fn start_snapshot(
+        &mut self,
+        _mappings: &[replicator_core::TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<SourceStream>> {
+        self.read(None, capacity, cancel, true).await.map(Some)
+    }
+}
+
+impl S3SourceReader {
+    async fn read(
+        &self,
+        resume_from: Option<SourcePosition>,
+        channel_capacity: usize,
+        cancel: CancellationToken,
+        initial: bool,
+    ) -> Result<SourceStream> {
         self.config.validate()?;
         let s3 = S3TargetWriter::connect(self.as_s3_client_config()).await?;
         let (tx, rx) = mpsc::channel(channel_capacity.max(1));
@@ -103,20 +125,18 @@ impl CdcSourceReader for S3SourceReader {
                 }
 
                 // Reopen a partial object before listing keys strictly after it.
-                let (keys, skip) = if let Some((key, offset)) = partial.take() {
-                    (vec![key], offset)
+                let (keys, skip, more) = if let Some((key, offset)) = partial.take() {
+                    (vec![key], offset, true)
                 } else {
-                    match s3
-                        .list_objects(prefix.as_deref(), last_key.as_deref())
-                        .await
-                    {
-                        Ok(keys) => (keys, 0),
+                    match s3.list_page(prefix.as_deref(), last_key.as_deref()).await {
+                        Ok((keys, more)) => (keys, 0, more),
                         Err(err) => {
                             let _ = tx.send(Err(err)).await;
                             return;
                         }
                     }
                 };
+                let mut advanced = false;
                 for key in keys {
                     if cancel.is_cancelled() || tx.is_closed() {
                         return;
@@ -146,9 +166,19 @@ impl CdcSourceReader for S3SourceReader {
                         }
                     }
                     last_key = Some(key);
+                    advanced = true;
                 }
-                if skip > 0 {
+                if more {
+                    if !advanced {
+                        let _ = tx
+                            .send(Err(ReplicatorError::protocol("S3 listing did not advance")))
+                            .await;
+                        return;
+                    }
                     continue;
+                }
+                if initial {
+                    return;
                 }
 
                 tokio::select! {
@@ -452,5 +482,38 @@ mod tests {
             }
             _ => panic!("expected S3Object position"),
         }
+        let mut scan = reader
+            .start_snapshot(&[], 1, CancellationToken::new())
+            .await
+            .unwrap()
+            .unwrap();
+        for seq in 1..=3 {
+            assert_eq!(
+                scan.events.recv().await.unwrap().unwrap().seq_in_stream,
+                seq
+            );
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_secs(2), scan.events.recv())
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut replay = reader
+            .start(
+                Some(SourcePosition::S3Object {
+                    bucket: "lake".into(),
+                    last_key: key.into(),
+                    last_seq: 5,
+                    record_offset: Some(0),
+                }),
+                1,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let first = replay.events.recv().await.unwrap().unwrap();
+        assert_eq!(first.seq_in_stream, 6);
+        assert!(matches!(first.op, ChangeOp::Insert { .. }));
     }
 }
