@@ -2,6 +2,8 @@
 
 **Defnex** is a high-performance, standalone Rust Change Data Capture (CDC) and mini-batch replication engine with durable checkpointing, cross-model schema mapping, a built-in Web Control UI, Prometheus observability, and Kubernetes/Helm multi-pod deployment support.
 
+![Defnex Control UI](docs/ui-preview.png)
+
 ---
 
 ## Supported Engines
