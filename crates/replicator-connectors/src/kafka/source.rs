@@ -45,7 +45,10 @@ impl CdcSourceReader for KafkaSourceReader {
         self.config.validate()?;
         let topic = self.config.topic.clone();
         let mut offsets = match resume_from {
-            Some(SourcePosition::KafkaOffset { topic: saved, offsets }) if saved == topic => offsets,
+            Some(SourcePosition::KafkaOffset {
+                topic: saved,
+                offsets,
+            }) if saved == topic => offsets,
             Some(_) => {
                 return Err(ReplicatorError::checkpoint(format!(
                     "checkpoint does not belong to Kafka topic '{topic}'"
@@ -255,7 +258,9 @@ mod tests {
             topic: "other".into(),
             offsets: BTreeMap::from([(0, 42)]),
         };
-        let result = source.start(Some(position), 1, CancellationToken::new()).await;
+        let result = source
+            .start(Some(position), 1, CancellationToken::new())
+            .await;
         assert!(matches!(result, Err(e) if e.kind() == replicator_core::ErrorKind::Checkpoint));
     }
 

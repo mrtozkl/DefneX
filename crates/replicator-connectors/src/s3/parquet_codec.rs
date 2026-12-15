@@ -351,12 +351,22 @@ mod tests {
         .unwrap();
 
         assert_eq!(events.len(), 2);
-        assert!(matches!(events[0].position, SourcePosition::S3Object {
-            last_seq: 41, record_offset: Some(1), ..
-        }));
-        assert!(matches!(events[1].position, SourcePosition::S3Object {
-            last_seq: 42, record_offset: None, ..
-        }));
+        assert!(matches!(
+            events[0].position,
+            SourcePosition::S3Object {
+                last_seq: 41,
+                record_offset: Some(1),
+                ..
+            }
+        ));
+        assert!(matches!(
+            events[1].position,
+            SourcePosition::S3Object {
+                last_seq: 42,
+                record_offset: None,
+                ..
+            }
+        ));
         let ChangeOp::Insert { after } = &events[0].op else {
             panic!("expected insert");
         };

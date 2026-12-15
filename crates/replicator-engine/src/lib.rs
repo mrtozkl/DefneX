@@ -841,13 +841,14 @@ mod tests {
         let mapper = SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]);
         let runner = PipelineRunner::new(cfg, "dlq-stop", Arc::new(mapper), store.clone());
         let timeline = Arc::new(Mutex::new(Vec::new()));
-        let mut source = ScriptedSource::new(
-            vec![Ok(make_pg_event(1, 100, 0, "a"))],
-            timeline.clone(),
-        );
+        let mut source =
+            ScriptedSource::new(vec![Ok(make_pg_event(1, 100, 0, "a"))], timeline.clone());
         let cancel = CancellationToken::new();
         let target = CancelOnRetry(cancel.clone());
-        let stats = runner.run(&mut source, &target, cancel, Default::default()).await.unwrap();
+        let stats = runner
+            .run(&mut source, &target, cancel, Default::default())
+            .await
+            .unwrap();
         assert_eq!(stats.stop_reason, PipelineStopReason::Cancelled);
         assert_eq!(stats.batches_committed, 0);
         assert!(!path.exists());
@@ -858,7 +859,14 @@ mod tests {
         fs::create_dir(&path).unwrap();
         let mut target = ScriptedTarget::new(timeline);
         target.fail_fatal = true;
-        let result = runner.run(&mut source, &target, CancellationToken::new(), Default::default()).await;
+        let result = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await;
         assert!(result.is_err());
         assert!(store.load().await.unwrap().is_none());
         assert!(source.acked.lock().unwrap().is_empty());
@@ -924,8 +932,13 @@ mod tests {
             },
             ..Default::default()
         };
-        let runner = PipelineRunner::new(cfg, "dlq-pipe", mapper, Arc::clone(&store) as Arc<dyn CheckpointStore>)
-            .with_metrics(metrics.clone());
+        let runner = PipelineRunner::new(
+            cfg,
+            "dlq-pipe",
+            mapper,
+            Arc::clone(&store) as Arc<dyn CheckpointStore>,
+        )
+        .with_metrics(metrics.clone());
 
         let stats = runner
             .run(&mut source, &target, CancellationToken::new(), PipelineRunOptions::default())
@@ -949,22 +962,50 @@ mod tests {
         let mut source = ScriptedSource::new(vec![], timeline.clone());
         let target = ScriptedTarget::new(timeline);
         let store = Arc::new(InMemoryCheckpointStore::new());
-        let mapper = Arc::new(SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
         let mut cfg = test_engine_config(1);
         cfg.snapshot_mode = replicator_core::SnapshotMode::InitialOnly;
         let runner = PipelineRunner::new(cfg.clone(), "test-pipe", mapper.clone(), store.clone());
-        let err = runner.run(&mut source, &target, CancellationToken::new(), Default::default())
-            .await.unwrap_err();
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Config);
         store.save(&make_checkpoint(1, 100, 1)).await.unwrap();
-        let stats = runner.run(&mut source, &target, CancellationToken::new(), Default::default())
-            .await.unwrap();
+        let stats = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
         assert_eq!(stats.batches_committed, 0);
-        assert_eq!(stats.last_position, Some(make_checkpoint(1, 100, 1).position));
+        assert_eq!(
+            stats.last_position,
+            Some(make_checkpoint(1, 100, 1).position)
+        );
 
         let other = PipelineRunner::new(cfg, "other", mapper, store.clone());
-        let err = other.run(&mut source, &target, CancellationToken::new(), Default::default())
-            .await.unwrap_err();
+        let err = other
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Checkpoint);
         let mut foreign = make_checkpoint(2, 200, 2);
         foreign.position = SourcePosition::KafkaOffset {
@@ -972,8 +1013,15 @@ mod tests {
             offsets: BTreeMap::new(),
         };
         store.save(&foreign).await.unwrap();
-        let err = runner.run(&mut source, &target, CancellationToken::new(), Default::default())
-            .await.unwrap_err();
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Checkpoint);
         assert!(source.seen_resume.lock().unwrap().is_empty());
     }
@@ -997,7 +1045,9 @@ mod tests {
                 let (tx, rx) = mpsc::channel(cap);
                 tx.send(Ok(make_pg_event(10, 1000, 0, "snap"))).await.unwrap();
                 if self.interrupt {
-                    tx.send(Err(ReplicatorError::transient("scan interrupted"))).await.unwrap();
+                    tx.send(Err(ReplicatorError::transient("scan interrupted")))
+                        .await
+                        .unwrap();
                 }
                 Ok(Some(SourceStream {
                     events: rx,
@@ -1010,7 +1060,10 @@ mod tests {
                 cap: usize,
                 _cancel: CancellationToken,
             ) -> Result<SourceStream> {
-                assert_eq!(resume_from, Some(make_pg_event(10, 1000, 0, "snap").position));
+                assert_eq!(
+                    resume_from,
+                    Some(make_pg_event(10, 1000, 0, "snap").position)
+                );
                 let (tx, rx) = mpsc::channel(cap);
                 tx.send(Ok(make_pg_event(20, 2000, 0, "cdc"))).await.unwrap();
                 Ok(SourceStream {
@@ -1082,8 +1135,15 @@ mod tests {
             ..Default::default()
         };
         let runner = PipelineRunner::new(cfg, "snap-pipe", mapper, store.clone());
-        let err = runner.run(&mut source, &target, CancellationToken::new(), Default::default())
-            .await.unwrap_err();
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
         assert!(err.is_transient());
         assert!(store.load().await.unwrap().is_none());
         assert_eq!(*target.applied.lock().unwrap(), vec![10]);

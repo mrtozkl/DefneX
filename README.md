@@ -48,7 +48,7 @@ Launch `defnex ui --auth-enabled` with local credentials (`DEFNEX_UI_USER` / `DE
 
 ## Key Features
 
-- **Checkpointed Mini-Batch Engine**: Configurable `batch_size`, `batch_timeout_ms`, and `max_batch_bytes` with strict `apply_batch -> checkpoint save (atomic .bak + CRC32) -> source ack` ordering for zero-loss resume.
+- **Checkpointed Mini-Batch Engine**: Configurable `batch_size`, `batch_timeout_ms`, and `max_batch_bytes` with `apply_batch -> checkpoint save (atomic .bak + CRC32) -> source ack` ordering.
 - **On-The-Fly Data Masking**: Per-column / nested dot-path masking during replication (`null`, `redact`, `hash_sha256` with optional salt, `partial`, and `email` strategies) across all relational, document, S3, and Iceberg targets.
 - **Multi-Database & Multi-Job Control Plane (`defnex ui`)**:
   - Define **N databases**, **N table/collection mappings**, and **N independent replication jobs** from a single Web UI.
@@ -110,6 +110,16 @@ helm install defnex ./charts/defnex --namespace defnex --create-namespace
 
 ---
 
+## Restart and recovery
+
+Use a separate checkpoint path for each pipeline. A restart checks the pipeline ID and source engine. If the destination commits before a crash but the checkpoint has not been saved, a batch can replay. Use idempotent writes or deduplicate at the destination.
+
+- **Kafka** restores partition offsets for the configured topic. Changing the topic requires a separate checkpoint.
+- **S3** expects immutable objects with increasing keys. A partial object has a one-based `record_offset`. The reader reopens it, skips the committed rows, then lists later keys. Older checkpoints lack this offset and resume after the saved key. If an older run stopped mid-object, reconcile that object with the destination before upgrading.
+- **Iceberg** tracks the snapshot and row offset for each table in catalog order. Keep the checkpointed snapshot and its files available. The reader supports Defnex JSON manifests containing a single `data_file`. Missing history and unsupported manifests stop the job.
+- **Initial snapshots** require a source that implements `start_snapshot`. The bundled readers currently support `cdc_only` for a fresh job. Requesting an unsupported initial scan returns a configuration error. A custom reader publishes its snapshot checkpoint only after the scan finishes. Interrupted scans can replay from the beginning. A completed `initial_only` job exits on restart.
+- **Dead letter queue** files contain original events. When enabled, the engine syncs a failed batch to disk before advancing the checkpoint. Track these events with `defnex_dlq_records_total`. Applied-event counters reflect the target writer's result.
+
 ## Testing & Benchmarks
 
 ```bash
@@ -118,6 +128,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 # Run all unit & integration tests
 cargo test --workspace
+
+# Optional live S3 restart test. Use a disposable bucket on a local S3 test server.
+REPLICATOR_LIVE_S3_ENDPOINT=http://127.0.0.1:19000 REPLICATOR_LIVE_S3_BUCKET=defnex-lake \
+  cargo test -p replicator-tests --test live_containers live_s3_parquet_roundtrip_when_configured -- --nocapture
 
 # Run mini-batch pipeline benchmarks
 cargo bench -p replicator-tests --bench pipeline_bench
