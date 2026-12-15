@@ -282,6 +282,21 @@ mod tests {
         assert!(store.load().await.unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn kafka_checkpoint_round_trips_partition_offsets_on_disk() {
+        let dir = TempDir::new("kafka-offsets");
+        let path = dir.path().join("checkpoint.json");
+        let mut record = make_checkpoint(7, 0, 32);
+        record.position = SourcePosition::KafkaOffset {
+            topic: "orders".into(),
+            offsets: BTreeMap::from([(0, -1), (2, 41), (10, 9_000_000_000)]),
+        };
+        record.crc32 = compute_checkpoint_crc32(&record);
+        FileCheckpointStore::new(&path).save(&record).await.unwrap();
+        let restored = FileCheckpointStore::new(&path).load().await.unwrap();
+        assert_eq!(restored, Some(record));
+    }
+
     struct ScriptedSource {
         events: Vec<Result<CdcEvent>>,
         seen_resume: Arc<Mutex<Vec<Option<SourcePosition>>>>,

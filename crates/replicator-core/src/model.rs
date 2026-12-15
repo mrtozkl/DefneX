@@ -534,8 +534,35 @@ pub enum SourcePosition {
     },
     KafkaOffset {
         topic: String,
+        #[serde(deserialize_with = "deserialize_kafka_offsets")]
         offsets: BTreeMap<i32, i64>,
     },
+}
+
+// Internally tagged enums buffer JSON map keys as strings before decoding the variant.
+fn deserialize_kafka_offsets<'de, D>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<i32, i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+    #[serde(untagged)]
+    enum Partition {
+        Number(i32),
+        Text(String),
+    }
+
+    let raw = BTreeMap::<Partition, i64>::deserialize(deserializer)?;
+    raw.into_iter()
+        .map(|(key, offset)| {
+            let partition = match key {
+                Partition::Number(n) => n,
+                Partition::Text(s) => s.parse().map_err(serde::de::Error::custom)?,
+            };
+            Ok((partition, offset))
+        })
+        .collect()
 }
 
 fn deserialize_vbuckets_map<'de, D>(
