@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::config::TableMappingConfig;
+use crate::config::{SnapshotMode, TableMappingConfig};
 use crate::error::Result;
 use crate::mapping::MappedBatch;
 use crate::model::{CanonicalValue, CdcEvent, EngineKind, EntityRef, SourcePosition};
@@ -35,7 +35,7 @@ pub struct SourceStream {
     pub ack: Arc<dyn AckHandle>,
 }
 
-/// Native CDC source reader abstraction implemented by all 5 source connectors.
+/// Native CDC source reader abstraction.
 #[async_trait]
 pub trait CdcSourceReader: Send + Sync {
     fn engine(&self) -> EngineKind;
@@ -55,6 +55,20 @@ pub trait CdcSourceReader: Send + Sync {
         _cancel: CancellationToken,
     ) -> Result<Option<SourceStream>> {
         Ok(None)
+    }
+
+    /// A reader can supply a consistent boundary even if its scan returns no rows.
+    async fn open_snapshot(
+        &mut self,
+        _mode: SnapshotMode,
+        mappings: &[TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<(SourceStream, Option<SourcePosition>)>> {
+        Ok(self
+            .start_snapshot(mappings, capacity, cancel)
+            .await?
+            .map(|stream| (stream, None)))
     }
 }
 

@@ -48,7 +48,8 @@ impl S3TargetWriter {
                 .unwrap_or(base)
                 .to_string();
             if self.config.path_style {
-                let canonical_uri = format!("/{}/{}", self.config.bucket, encode_s3_path(clean_key));
+                let canonical_uri =
+                    format!("/{}/{}", self.config.bucket, encode_s3_path(clean_key));
                 let url = format!("{base}{canonical_uri}");
                 (url, host, canonical_uri)
             } else {
@@ -64,7 +65,10 @@ impl S3TargetWriter {
             let url = format!("https://{host}{canonical_uri}");
             (url, host, canonical_uri)
         } else {
-            let host = format!("{}.s3.{}.amazonaws.com", self.config.bucket, self.config.region);
+            let host = format!(
+                "{}.s3.{}.amazonaws.com",
+                self.config.bucket, self.config.region
+            );
             let canonical_uri = format!("/{}", encode_s3_path(clean_key));
             let url = format!("https://{host}{canonical_uri}");
             (url, host, canonical_uri)
@@ -72,12 +76,7 @@ impl S3TargetWriter {
     }
 
     /// Upload raw bytes to `s3://<bucket>/<key>` using AWS SigV4 `PutObject`.
-    pub async fn put_object(
-        &self,
-        key: &str,
-        body: Vec<u8>,
-        content_type: &str,
-    ) -> Result<String> {
+    pub async fn put_object(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<String> {
         let (url, host, canonical_uri) = self.build_object_url(key);
         let now = Utc::now();
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
@@ -111,11 +110,10 @@ impl S3TargetWriter {
             req = req.header("x-amz-security-token", tok);
         }
 
-        let resp = req
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| ReplicatorError::transient(format!("S3 PutObject request failed: {e}")))?;
+        let resp =
+            req.body(body).send().await.map_err(|e| {
+                ReplicatorError::transient(format!("S3 PutObject request failed: {e}"))
+            })?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -195,6 +193,14 @@ impl S3TargetWriter {
         prefix: Option<&str>,
         start_after: Option<&str>,
     ) -> Result<Vec<String>> {
+        self.list_page(prefix, start_after).await.map(|page| page.0)
+    }
+
+    pub(super) async fn list_page(
+        &self,
+        prefix: Option<&str>,
+        start_after: Option<&str>,
+    ) -> Result<(Vec<String>, bool)> {
         let (base_url, host, canonical_uri) = self.build_object_url("");
         let mut params: Vec<(&str, String)> = vec![("list-type", "2".to_string())];
         if let Some(p) = prefix.map(str::trim).filter(|s| !s.is_empty()) {
@@ -247,7 +253,10 @@ impl S3TargetWriter {
             .await
             .map_err(|e| ReplicatorError::transient(format!("S3 ListObjectsV2 failed: {e}")))?;
         let status = resp.status();
-        let body = resp.text().await.unwrap_or_default();
+        let body = resp
+            .text()
+            .await
+            .map_err(|e| ReplicatorError::transient(format!("S3 listing body: {e}")))?;
         if !status.is_success() {
             return Err(if status.is_server_error() || status.as_u16() == 429 {
                 ReplicatorError::transient(format!("S3 ListObjectsV2 HTTP {status}: {body}"))
@@ -256,7 +265,13 @@ impl S3TargetWriter {
             });
         }
 
-        Ok(parse_list_objects_xml(&body))
+        if !body.contains("</ListBucketResult>") && !body.contains("<ListBucketResult/>") {
+            return Err(ReplicatorError::protocol("incomplete S3 listing"));
+        }
+        Ok((
+            parse_list_objects_xml(&body),
+            body.contains("<IsTruncated>true</IsTruncated>"),
+        ))
     }
 }
 
@@ -471,9 +486,8 @@ pub fn sign_sigv4(
     session_token: Option<&str>,
     payload_hash: &str,
 ) -> String {
-    let mut canonical_headers = format!(
-        "host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
-    );
+    let mut canonical_headers =
+        format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n");
     let mut signed_headers = "host;x-amz-content-sha256;x-amz-date".to_string();
     if let Some(tok) = session_token {
         canonical_headers.push_str(&format!("x-amz-security-token:{tok}\n"));
@@ -488,7 +502,10 @@ pub fn sign_sigv4(
     let string_to_sign =
         format!("AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{canonical_req_hash}");
 
-    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date_stamp.as_bytes());
+    let k_date = hmac_sha256(
+        format!("AWS4{secret_key}").as_bytes(),
+        date_stamp.as_bytes(),
+    );
     let k_region = hmac_sha256(&k_date, region.as_bytes());
     let k_service = hmac_sha256(&k_region, b"s3");
     let k_signing = hmac_sha256(&k_service, b"aws4_request");
@@ -550,7 +567,9 @@ mod tests {
             None,
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
         );
-        assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261215/eu-central-1/s3/aws4_request"));
+        assert!(auth.starts_with(
+            "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261215/eu-central-1/s3/aws4_request"
+        ));
         assert!(auth.contains("Signature="));
     }
 }

@@ -130,8 +130,21 @@ Use a separate checkpoint path for each pipeline. A restart checks the pipeline 
 - **Kafka** restores partition offsets for the configured topic. Changing the topic requires a separate checkpoint.
 - **S3** expects immutable objects with increasing keys. A partial object has a one-based `record_offset`. The reader reopens it, skips the committed rows, then lists later keys. Older checkpoints lack this offset and resume after the saved key. If an older run stopped mid-object, reconcile that object with the destination before upgrading.
 - **Iceberg** tracks the snapshot and row offset for each table in catalog order. Keep the checkpointed snapshot and its files available. The reader supports Defnex JSON manifests containing a single `data_file`. Missing history and unsupported manifests stop the job.
-- **Initial snapshots** require a source that implements `start_snapshot`. The bundled readers currently support `cdc_only` for a fresh job. Requesting an unsupported initial scan returns a configuration error. A custom reader publishes its snapshot checkpoint only after the scan finishes. Interrupted scans can replay from the beginning. A completed `initial_only` job exits on restart.
+- **Initial scans** are available for PostgreSQL, S3 and Iceberg. Set `snapshot_mode = "initial_and_cdc"` or `"initial_only"` under `[engine]` (or `[jobs.engine]` in a workspace). Other sources use the default `"cdc_only"`. A scan publishes a checkpoint only at clean completion. Interrupted or batch-limited scans can replay from the beginning. A completed `initial_only` job with a checkpoint exits on restart.
 - **Dead letter queue** files contain original events. When enabled, the engine syncs a failed batch to disk before advancing the checkpoint. Track these events with `defnex_dlq_records_total`. Applied-event counters reflect the target writer's result.
+
+### Initial copy and recovery
+
+PostgreSQL requires logical replication, permission to read the mapped tables, explicit source table names and non-null source key columns in `key_columns`. Specify the schema or use `public`. Use a dedicated slot and a publication covering the same tables and rows. The scan reads all mapped rows, including any rows excluded by publication filters. It uses a temporary logical slot in a read-only repeatable-read transaction. For ongoing CDC the configured persistent slot retains WAL during the scan. Provision space for both slots and monitor retained WAL after an interrupted job. The [PostgreSQL replication protocol](https://www.postgresql.org/docs/16/protocol-replication.html) describes the snapshot boundary. A standalone initial copy creates no persistent slot. Use a fresh initial-and-CDC job if continuous replication is needed later.
+
+S3 lists pages until the first non-truncated page. Iceberg reads the available snapshot history once per table. These scans depend on immutable objects and do not lock the entire bucket or catalog. Empty object scans with no position are retried at the next start.
+
+If an older S3 worker stopped mid-file, stop the worker and inspect its checkpoint. When replaying an entire object is safe for the destination, use the exact saved key. This advances the checkpoint sequence, preserves the previous file as `.bak` and schedules a read from row one. Already delivered rows can be duplicated. The command rejects checkpoints with a known partial offset.
+
+```sh
+defnex checkpoint inspect --path orders.json
+defnex checkpoint replay-s3-object --path orders.json --key cdc/orders/batch_001.parquet --yes
+```
 
 ## Testing & Benchmarks
 
