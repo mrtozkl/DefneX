@@ -1,0 +1,24 @@
+area/core:
+  - changed-files:
+      - any-glob-to-any-file: 'crates/replicator-core/**'
+area/engine:
+  - changed-files:
+      - any-glob-to-any-file: 'crates/replicator-engine/**'
+area/connectors:
+  - changed-files:
+      - any-glob-to-any-file: 'crates/replicator-connectors/**'
+area/cli-ui:
+  - changed-files:
+      - any-glob-to-any-file: 'crates/replicator-cli/**'
+area/tests:
+  - changed-files:
+      - any-glob-to-any-file: ['crates/replicator-tests/**', 'docker-compose.test.yml']
+area/deployment:
+  - changed-files:
+      - any-glob-to-any-file: ['charts/**', 'Dockerfile', '.dockerignore']
+area/docs:
+  - changed-files:
+      - any-glob-to-any-file: ['*.md', 'docs/**']
+area/automation:
+  - changed-files:
+      - any-glob-to-any-file: '.github/**'

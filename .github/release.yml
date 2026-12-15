@@ -1,0 +1,20 @@
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: Breaking changes and migrations
+      labels: [breaking-change]
+    - title: Fixes
+      labels: [bug]
+    - title: Dependencies
+      labels: [dependencies]
+    - title: Replication and connectors
+      labels: [area/core, area/engine, area/connectors]
+    - title: CLI and control UI
+      labels: [area/cli-ui]
+    - title: Deployment
+      labels: [area/deployment]
+    - title: Documentation
+      labels: [area/docs]
+    - title: Other changes
+      labels: ["*"]

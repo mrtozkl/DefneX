@@ -1,0 +1,37 @@
+name: Bug report
+description: Report a reproducible problem with Defnex
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove credentials, production records and private hostnames from all examples.
+  - type: input
+    id: version
+    attributes:
+      label: Defnex version or commit, OS and deployment method
+    validations:
+      required: true
+  - type: input
+    id: path
+    attributes:
+      label: Source and target, including versions
+      placeholder: PostgreSQL 16 to Kafka 3.8, cdc_only
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Minimal steps to reproduce
+      description: Use synthetic rows and a redacted configuration. Include checkpoint and restart steps if relevant.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed behavior
+      description: Include any missing, duplicated or reordered events and the last successful batch.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or error output
+      render: text
