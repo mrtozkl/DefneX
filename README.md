@@ -1,5 +1,7 @@
 # Defnex CDC
 
+[![CI](https://github.com/mrtozkl/DefneX/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/mrtozkl/DefneX/actions/workflows/ci.yml)
+
 **Defnex** is a high-performance, standalone Rust Change Data Capture (CDC) and mini-batch replication engine with durable checkpointing, cross-model schema mapping, a built-in Web Control UI, Prometheus observability, and Kubernetes/Helm multi-pod deployment support.
 
 ![Defnex Control UI](docs/ui-preview.png)
@@ -129,15 +131,24 @@ cargo clippy --workspace --all-targets -- -D warnings
 # Run all unit & integration tests
 cargo test --workspace
 
-# Optional live S3 restart test. Use a disposable bucket on a local S3 test server.
+# Optional live S3 restart test. Use a fresh, disposable Compose project.
+docker compose -p defnex-test -f docker-compose.test.yml up -d --wait s3
+curl -fsS -X PUT http://127.0.0.1:19000/defnex-lake
 REPLICATOR_LIVE_S3_ENDPOINT=http://127.0.0.1:19000 REPLICATOR_LIVE_S3_BUCKET=defnex-lake \
-  cargo test -p replicator-tests --test live_containers live_s3_parquet_roundtrip_when_configured -- --nocapture
+  cargo test --locked -p replicator-tests --test live_containers live_s3_parquet_roundtrip_when_configured -- --exact --nocapture
+docker compose -p defnex-test -f docker-compose.test.yml down -v
 
 # Run mini-batch pipeline benchmarks
 cargo bench -p replicator-tests --bench pipeline_bench
 ```
 
 ---
+
+## Contributing
+
+Start with the [contribution guide](CONTRIBUTING.md) for local checks, review expectations and release notes.
+[Report a bug or propose a change](https://github.com/mrtozkl/DefneX/issues/new/choose).
+See the [maintainer guide](docs/maintainers.md) for triage, merge rules and releases.
 
 ## License
 Dual-licensed under `MIT OR Apache-2.0`.

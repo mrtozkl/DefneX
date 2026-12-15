@@ -1,0 +1,28 @@
+name: Feature or design proposal
+description: Discuss a connector, behavior change or improvement before implementation
+labels: [enhancement]
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: What workflow is blocked today?
+      description: Include source and target versions for connector requests.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed behavior and alternatives
+      description: Show an example and describe the smallest useful change.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility and rollout
+      description: Consider existing checkpoints, configuration, upgrades and rollback.
+  - type: textarea
+    id: tests
+    attributes:
+      label: How could we verify the change?
+      description: Include test data, expected output and any disposable services needed.

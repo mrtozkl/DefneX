@@ -1,0 +1,110 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  merge_group:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  quality:
+    name: Rust quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - run: rustup component add rustfmt clippy
+      - name: Check whitespace and format changed Rust files
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
+        run: |
+          git diff --check "$BASE" HEAD
+          git diff --name-only --diff-filter=ACMR -z "$BASE" HEAD -- '*.rs' |
+            xargs -0 -r rustfmt --edition 2021 --config skip_children=true --check --
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo doc --workspace --no-deps --locked
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  tests:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo test --workspace --locked
+      - name: Verify Parquet restart against disposable S3 storage
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          REPLICATOR_LIVE_S3_ENDPOINT: http://127.0.0.1:19000
+          REPLICATOR_LIVE_S3_BUCKET: defnex-lake
+        run: |
+          trap 'docker compose -f docker-compose.test.yml down -v' EXIT
+          docker compose -f docker-compose.test.yml up -d --wait s3
+          curl --fail --show-error --silent --retry 20 --retry-delay 2 --retry-all-errors \
+            --max-time 5 -X PUT "$REPLICATOR_LIVE_S3_ENDPOINT/$REPLICATOR_LIVE_S3_BUCKET"
+          cargo test --locked -p replicator-tests --test live_containers \
+            live_s3_parquet_roundtrip_when_configured -- --exact --nocapture | tee "$RUNNER_TEMP/s3.log"
+          grep -F 'source=s3 target=s3 mode=LIVE' "$RUNNER_TEMP/s3.log"
+
+  packaging:
+    name: Deployment manifests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+        with:
+          version: v3.22.2
+      - run: docker compose -f docker-compose.test.yml config --quiet
+      - run: helm lint --strict charts/defnex
+      - name: Render optional services and check the UI backend
+        shell: bash
+        run: |
+          helm template defnex charts/defnex --set ingress.enabled=true \
+            --set controlPlane.service.port=8088 --set existingSecret=example \
+            --set prometheus.serviceMonitor.enabled=true --show-only templates/ingress.yaml > ingress.yaml
+          grep -F 'name: defnex-ui' ingress.yaml
+          grep -F 'number: 8088' ingress.yaml
+
+  gate:
+    name: CI gate
+    if: always()
+    needs: [quality, tests, packaging]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require all jobs to pass
+        env:
+          RESULTS: ${{ join(needs.*.result, ',') }}
+        run: test "$RESULTS" = "success,success,success"
