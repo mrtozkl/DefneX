@@ -573,7 +573,7 @@ mod tests {
             EngineKind::Postgres,
             vec![],
         ));
-        let runner = PipelineRunner::new(test_engine_config(2), "pipe-fatal", mapper, store);
+        let runner = PipelineRunner::new(test_engine_config(2), &pre.pipeline_id, mapper, store);
 
         let mut source = ScriptedSource::new(
             vec![
@@ -944,8 +944,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn pipeline_checks_checkpoint_and_snapshot_mode_before_streaming() {
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let mut source = ScriptedSource::new(vec![], timeline.clone());
+        let target = ScriptedTarget::new(timeline);
+        let store = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = Arc::new(SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]));
+        let mut cfg = test_engine_config(1);
+        cfg.snapshot_mode = replicator_core::SnapshotMode::InitialOnly;
+        let runner = PipelineRunner::new(cfg.clone(), "test-pipe", mapper.clone(), store.clone());
+        let err = runner.run(&mut source, &target, CancellationToken::new(), Default::default())
+            .await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Config);
+        store.save(&make_checkpoint(1, 100, 1)).await.unwrap();
+        let stats = runner.run(&mut source, &target, CancellationToken::new(), Default::default())
+            .await.unwrap();
+        assert_eq!(stats.batches_committed, 0);
+        assert_eq!(stats.last_position, Some(make_checkpoint(1, 100, 1).position));
+
+        let other = PipelineRunner::new(cfg, "other", mapper, store.clone());
+        let err = other.run(&mut source, &target, CancellationToken::new(), Default::default())
+            .await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Checkpoint);
+        let mut foreign = make_checkpoint(2, 200, 2);
+        foreign.position = SourcePosition::KafkaOffset {
+            topic: "orders".into(),
+            offsets: BTreeMap::new(),
+        };
+        store.save(&foreign).await.unwrap();
+        let err = runner.run(&mut source, &target, CancellationToken::new(), Default::default())
+            .await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Checkpoint);
+        assert!(source.seen_resume.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
     async fn pipeline_initial_snapshot_hands_off_to_cdc_and_calls_schema_evolution() {
-        struct SnapshotAndCdcSource;
+        struct SnapshotAndCdcSource {
+            interrupt: bool,
+        }
         #[async_trait]
         impl CdcSourceReader for SnapshotAndCdcSource {
             fn engine(&self) -> EngineKind {
@@ -959,6 +996,9 @@ mod tests {
             ) -> Result<Option<SourceStream>> {
                 let (tx, rx) = mpsc::channel(cap);
                 tx.send(Ok(make_pg_event(10, 1000, 0, "snap"))).await.unwrap();
+                if self.interrupt {
+                    tx.send(Err(ReplicatorError::transient("scan interrupted"))).await.unwrap();
+                }
                 Ok(Some(SourceStream {
                     events: rx,
                     ack: Arc::new(replicator_core::NoopAckHandle),
@@ -966,10 +1006,11 @@ mod tests {
             }
             async fn start(
                 &mut self,
-                _resume_from: Option<SourcePosition>,
+                resume_from: Option<SourcePosition>,
                 cap: usize,
                 _cancel: CancellationToken,
             ) -> Result<SourceStream> {
+                assert_eq!(resume_from, Some(make_pg_event(10, 1000, 0, "snap").position));
                 let (tx, rx) = mpsc::channel(cap);
                 tx.send(Ok(make_pg_event(20, 2000, 0, "cdc"))).await.unwrap();
                 Ok(SourceStream {
@@ -1024,7 +1065,7 @@ mod tests {
             schema_evolution: true,
             ..Default::default()
         };
-        let mut source = SnapshotAndCdcSource;
+        let mut source = SnapshotAndCdcSource { interrupt: true };
         let target = EvolutionTarget {
             evolved_cols: Mutex::new(Vec::new()),
             applied: Mutex::new(Vec::new()),
@@ -1036,11 +1077,18 @@ mod tests {
             vec![mapping.clone()],
         ));
         let cfg = EngineConfig {
-            batch_size: 10,
+            batch_size: 1,
             snapshot_mode: replicator_core::SnapshotMode::InitialAndCdc,
             ..Default::default()
         };
-        let runner = PipelineRunner::new(cfg, "snap-pipe", mapper, store);
+        let runner = PipelineRunner::new(cfg, "snap-pipe", mapper, store.clone());
+        let err = runner.run(&mut source, &target, CancellationToken::new(), Default::default())
+            .await.unwrap_err();
+        assert!(err.is_transient());
+        assert!(store.load().await.unwrap().is_none());
+        assert_eq!(*target.applied.lock().unwrap(), vec![10]);
+        target.applied.lock().unwrap().clear();
+        source.interrupt = false;
         let stats = runner
             .run(
                 &mut source,
