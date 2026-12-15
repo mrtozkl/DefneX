@@ -2,9 +2,9 @@ Defnex CDC has been deployed!
 
 - ConfigMap (N databases, N jobs, N table mappings): {{ include "defnex.fullname" . }}-config
 - Secret (database passwords & URIs): {{ include "defnex.secretName" . }}
-- Independent Worker Pods (1 Deployment + PVC + Prometheus /metrics Service per enabled job):
+- Independent Worker Pods (1 Deployment and metrics Service per enabled job, checkpoint PVC retained on pause):
   {{- range .Values.workspace.jobs }}
-  {{- if (default true .enabled) }}
+  {{- if (dig "enabled" true .) }}
   * {{ .job_id }} ({{ .source_db_id }} -> {{ .target_db_id }}) :metrics on port {{ $.Values.prometheus.metricsPort }}
   {{- end }}
   {{- end }}

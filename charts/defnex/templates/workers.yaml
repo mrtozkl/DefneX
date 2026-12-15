@@ -1,6 +1,5 @@
 {{- $root := . -}}
 {{- range $job := .Values.workspace.jobs }}
-{{- if (default true $job.enabled) }}
 {{- $jobSlug := $job.job_id | lower | replace "_" "-" | trunc 48 | trimSuffix "-" -}}
 {{- $resName := printf "%s-job-%s" (include "defnex.fullname" $root) $jobSlug -}}
 ---
@@ -21,6 +20,7 @@ spec:
   resources:
     requests:
       storage: {{ default "1Gi" $job.checkpointSize | quote }}
+{{- if (dig "enabled" true $job) }}
 ---
 apiVersion: apps/v1
 kind: Deployment

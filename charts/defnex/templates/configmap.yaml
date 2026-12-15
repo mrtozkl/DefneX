@@ -12,6 +12,12 @@ data:
     {{- range $dbId, $db := .Values.workspace.databases }}
     [databases.{{ $dbId }}]
     engine = {{ $db.engine | quote }}
+    {{- if $db.hosts }}
+    hosts = {{ $db.hosts | toJson }}
+    {{- end }}
+    {{- if $db.kafka_topic }}
+    kafka_topic = {{ $db.kafka_topic | quote }}
+    {{- end }}
     {{- if $db.host }}
     host = {{ $db.host | quote }}
     {{- end }}
@@ -74,21 +80,34 @@ data:
     {{- range $job := .Values.workspace.jobs }}
     [[jobs]]
     job_id = {{ $job.job_id | quote }}
-    enabled = {{ default true $job.enabled }}
+    enabled = {{ dig "enabled" true $job }}
     source_db_id = {{ $job.source_db_id | quote }}
     target_db_id = {{ $job.target_db_id | quote }}
     checkpoint_path = {{ $job.checkpoint_path | quote }}
 
     {{- if $job.engine }}
     [jobs.engine]
+    {{- with $job.engine.snapshot_mode }}
+    snapshot_mode = {{ . | quote }}
+    {{- end }}
     batch_size = {{ default 500 $job.engine.batch_size }}
     batch_timeout_ms = {{ default 250 $job.engine.batch_timeout_ms }}
     channel_capacity = {{ default 4096 $job.engine.channel_capacity }}
     max_batch_bytes = {{ default 8388608 $job.engine.max_batch_bytes }}
+    {{- with $job.engine.dlq }}
+    [jobs.engine.dlq]
+    enabled = {{ default false .enabled }}
+    {{- with .path }}
+    path = {{ . | quote }}
+    {{- end }}
+    {{- end }}
     {{- end }}
 
     {{- if $job.source_options }}
     [jobs.source_options]
+    {{- with $job.source_options.partitions }}
+    partitions = {{ . | toJson }}
+    {{- end }}
     {{- if $job.source_options.slot_name }}
     slot_name = {{ $job.source_options.slot_name | quote }}
     {{- end }}
@@ -114,7 +133,7 @@ data:
     {{- if $job.target_options.default_schema }}
     default_schema = {{ $job.target_options.default_schema | quote }}
     {{- end }}
-    auto_create_target = {{ default true $job.target_options.auto_create_target }}
+    auto_create_target = {{ dig "auto_create_target" true $job.target_options }}
     {{- end }}
 
     {{- range $m := $job.mappings }}
