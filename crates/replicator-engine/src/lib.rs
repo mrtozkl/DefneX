@@ -229,7 +229,10 @@ mod tests {
         // Saving seq 3 after recovery must NOT overwrite valid .bak with corrupt primary,
         // and replaces corrupt primary cleanly.
         let rec3 = make_checkpoint(3, 3000, 30);
-        FileCheckpointStore::new(&cp_path).save(&rec3).await.unwrap();
+        FileCheckpointStore::new(&cp_path)
+            .save(&rec3)
+            .await
+            .unwrap();
         assert_eq!(
             FileCheckpointStore::new(&cp_path).load().await.unwrap(),
             Some(rec3)
@@ -241,10 +244,7 @@ mod tests {
         let bak_path = PathBuf::from(bak_os);
         fs::write(&cp_path, b"bad primary").unwrap();
         fs::write(&bak_path, b"bad backup").unwrap();
-        let err = FileCheckpointStore::new(&cp_path)
-            .load()
-            .await
-            .unwrap_err();
+        let err = FileCheckpointStore::new(&cp_path).load().await.unwrap_err();
         assert_eq!(err.kind(), ErrorKind::CheckpointCorruption);
 
         // Create stray .tmp.* and .bak.tmp files and verify reset() cleans everything
@@ -501,12 +501,8 @@ mod tests {
             EngineKind::Postgres,
             vec![],
         ));
-        let runner = PipelineRunner::new(
-            test_engine_config(2),
-            "pipe-1",
-            mapper,
-            Arc::clone(&store),
-        );
+        let runner =
+            PipelineRunner::new(test_engine_config(2), "pipe-1", mapper, Arc::clone(&store));
 
         let events = vec![
             Ok(make_pg_event(1, 10, 0, "e1")),
@@ -920,7 +916,11 @@ mod tests {
             applied: Mutex::new(Vec::new()),
         };
         let store = Arc::new(InMemoryCheckpointStore::new());
-        let mapper = Arc::new(SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
         let reg = MetricsRegistry::new();
         let metrics = reg.register("dlq-pipe", "postgres", "postgres");
 
@@ -941,7 +941,12 @@ mod tests {
         .with_metrics(metrics.clone());
 
         let stats = runner
-            .run(&mut source, &target, CancellationToken::new(), PipelineRunOptions::default())
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
             .await
             .unwrap();
 
@@ -1027,6 +1032,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn empty_snapshot_persists_boundary_and_passes_it_to_cdc() {
+        struct EmptyScan;
+        #[async_trait]
+        impl CdcSourceReader for EmptyScan {
+            fn engine(&self) -> EngineKind {
+                EngineKind::Postgres
+            }
+            async fn open_snapshot(
+                &mut self,
+                _: replicator_core::SnapshotMode,
+                _: &[replicator_core::TableMappingConfig],
+                _: usize,
+                _: CancellationToken,
+            ) -> Result<Option<(SourceStream, Option<SourcePosition>)>> {
+                Ok(Some((
+                    SourceStream {
+                        events: mpsc::channel(1).1,
+                        ack: Arc::new(replicator_core::NoopAckHandle),
+                    },
+                    Some(make_checkpoint(0, 1000, 0).position),
+                )))
+            }
+            async fn start(
+                &mut self,
+                resume: Option<SourcePosition>,
+                _: usize,
+                _: CancellationToken,
+            ) -> Result<SourceStream> {
+                assert_eq!(resume, Some(make_checkpoint(0, 1000, 0).position));
+                Ok(SourceStream {
+                    events: mpsc::channel(1).1,
+                    ack: Arc::new(replicator_core::NoopAckHandle),
+                })
+            }
+        }
+        let store = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
+        let cfg = EngineConfig {
+            snapshot_mode: replicator_core::SnapshotMode::InitialAndCdc,
+            ..Default::default()
+        };
+        let runner = PipelineRunner::new(cfg, "empty", mapper, store.clone());
+        let target = ScriptedTarget::new(Default::default());
+        let stats = runner
+            .run(
+                &mut EmptyScan,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats.events_applied, 0);
+        assert_eq!(
+            store.load().await.unwrap().unwrap().position,
+            make_checkpoint(0, 1000, 0).position
+        );
+    }
+
+    #[tokio::test]
     async fn pipeline_initial_snapshot_hands_off_to_cdc_and_calls_schema_evolution() {
         struct SnapshotAndCdcSource {
             interrupt: bool,
@@ -1043,7 +1112,9 @@ mod tests {
                 _cancel: CancellationToken,
             ) -> Result<Option<SourceStream>> {
                 let (tx, rx) = mpsc::channel(cap);
-                tx.send(Ok(make_pg_event(10, 1000, 0, "snap"))).await.unwrap();
+                tx.send(Ok(make_pg_event(10, 1000, 0, "snap")))
+                    .await
+                    .unwrap();
                 if self.interrupt {
                     tx.send(Err(ReplicatorError::transient("scan interrupted")))
                         .await
@@ -1065,7 +1136,9 @@ mod tests {
                     Some(make_pg_event(10, 1000, 0, "snap").position)
                 );
                 let (tx, rx) = mpsc::channel(cap);
-                tx.send(Ok(make_pg_event(20, 2000, 0, "cdc"))).await.unwrap();
+                tx.send(Ok(make_pg_event(20, 2000, 0, "cdc")))
+                    .await
+                    .unwrap();
                 Ok(SourceStream {
                     events: rx,
                     ack: Arc::new(replicator_core::NoopAckHandle),
