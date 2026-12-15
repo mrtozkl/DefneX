@@ -10,7 +10,6 @@ harness = false
 
 [dependencies]
 replicator-core.workspace = true
-replicator-engine.workspace = true
 replicator-connectors.workspace = true
 async-trait.workspace = true
 bson.workspace = true
@@ -24,5 +23,8 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 
-[target.'cfg(windows)'.dependencies]
+[dev-dependencies]
+replicator-engine.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
 windows-sys.workspace = true

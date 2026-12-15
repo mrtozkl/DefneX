@@ -358,7 +358,7 @@ async fn live_s3_parquet_roundtrip_when_configured() {
         op_seq_in_tx: 0,
         slot: "live_slot".to_string(),
     };
-    let batch = replicator_core::MappedBatch {
+    let mut batch = replicator_core::MappedBatch {
         batch_seq: 1,
         high_watermark: pos.clone(),
         byte_size_estimate: 128,
@@ -377,8 +377,18 @@ async fn live_s3_parquet_roundtrip_when_configured() {
         }],
     };
 
+    let mut second = batch.records[0].clone();
+    second.document_id = "id=778".into();
+    second
+        .key
+        .fields
+        .insert("id".into(), CanonicalValue::Int64(778));
+    if let replicator_core::MappedChangeOp::Insert { after } = &mut second.op {
+        after.insert("id".into(), CanonicalValue::Int64(778));
+    }
+    batch.records.push(second);
     let outcome = writer.apply_batch(&batch).await.expect("write live parquet batch to S3");
-    assert_eq!(outcome.applied_events, 1);
+    assert_eq!(outcome.applied_events, 2);
 
     let keys = writer
         .list_objects(Some("live-test"), None)
@@ -404,6 +414,56 @@ async fn live_s3_parquet_roundtrip_when_configured() {
         &mut seq,
     )
     .expect("decode live parquet from S3");
-    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded.len(), 2);
+
+    let config = replicator_core::S3SourceConfig {
+        bucket,
+        prefix: Some("live-test/public/orders/batch_00000000000000000001.parquet".into()),
+        region: s3_cfg.region,
+        endpoint: s3_cfg.endpoint,
+        access_key_id: s3_cfg.access_key_id,
+        secret_access_key: s3_cfg.secret_access_key,
+        session_token: None,
+        path_style: true,
+        poll_interval_ms: 50,
+        target_entity: None,
+        tls: TlsConfig::default(),
+    };
+    let dir = TestTempDir::new("s3-resume");
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::S3,
+        EngineKind::MongoDb,
+        vec![],
+    ));
+    let target = RecordingTargetWriter::new(EngineKind::MongoDb);
+    for expected in [777, 778] {
+        let store = Arc::new(FileCheckpointStore::new(dir.path().join("checkpoint.json")));
+        let runner = PipelineRunner::new(
+            EngineConfig {
+                batch_size: 1,
+                ..Default::default()
+            },
+            "s3-resume",
+            mapper.clone(),
+            store,
+        );
+        let mut source =
+            replicator_connectors::S3SourceReader::from_live(config.clone(), mapper.clone());
+        let options = PipelineRunOptions {
+            max_batches: Some(1),
+            ..Default::default()
+        };
+        let stats = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            runner.run(&mut source, &target, CancellationToken::new(), options),
+        )
+        .await
+        .expect("S3 reader did not resume")
+        .unwrap();
+        assert_eq!(stats.events_applied, 1);
+        let batches = target.applied_batches();
+        let record = &batches.last().unwrap().records[0];
+        assert_eq!(record.document_id, expected.to_string());
+    }
     println!("[COVERAGE] test=live_s3_parquet_roundtrip source=s3 target=s3 mode=LIVE endpoint={endpoint}");
 }
