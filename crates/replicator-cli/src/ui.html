@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Defnex CDC — Multi-Job Control Plane</title>
+  <style>
+    :root {
+      --bg: #0b1117;
+      --panel: #131b24;
+      --panel-2: #192430;
+      --border: #263445;
+      --text: #e6edf3;
+      --muted: #8b9bb0;
+      --accent: #3fb97a;
+      --accent-dim: rgba(63, 185, 122, 0.14);
+      --warn: #d29922;
+      --danger: #f85149;
+      --info: #58a6ff;
+      --radius: 10px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.5; }
+    header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 24px; background: var(--panel); border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; z-index: 10; flex-wrap: wrap; gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { margin: 0; font-size: 1.2rem; }
+    .brand span { font-size: 0.8rem; color: var(--muted); display: block; }
+    .toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .badge {
+      padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 600;
+      border: 1px solid var(--border); background: var(--panel-2);
+    }
+    .badge.running { color: var(--accent); border-color: var(--accent); background: var(--accent-dim); }
+    .badge.error { color: var(--danger); border-color: var(--danger); }
+    .badge.stopped { color: var(--warn); border-color: var(--warn); }
+    button {
+      cursor: pointer; border: 1px solid var(--border); background: var(--panel-2);
+      color: var(--text); padding: 7px 13px; border-radius: 8px; font-size: 0.84rem; font-weight: 600;
+    }
+    button:hover { border-color: var(--info); }
+    button.primary { background: var(--accent); color: #08130d; border-color: var(--accent); }
+    button.danger { background: rgba(248, 81, 73, 0.14); color: var(--danger); border-color: var(--danger); }
+    main { max-width: 1280px; margin: 22px auto; padding: 0 20px 48px; display: grid; gap: 18px; }
+    .tabs { display: flex; gap: 8px; border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; }
+    .tab-btn { background: transparent; border: 1px solid transparent; color: var(--muted); }
+    .tab-btn.active { color: var(--text); background: var(--panel); border-color: var(--border); }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: grid; gap: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius); padding: 18px; }
+    .card h2 { margin: 0 0 12px; font-size: 1rem; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+    .secret-pill {
+      font-size: 0.72rem; color: var(--warn); background: rgba(210, 153, 34, 0.12);
+      border: 1px solid rgba(210, 153, 34, 0.35); padding: 2px 8px; border-radius: 999px;
+    }
+    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
+    label { display: flex; flex-direction: column; gap: 5px; font-size: 0.8rem; color: var(--muted); }
+    input, select {
+      width: 100%; padding: 8px 10px; border-radius: 7px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text); font-size: 0.86rem;
+    }
+    input:focus, select:focus { outline: none; border-color: var(--accent); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 600; }
+    pre {
+      background: var(--bg); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px; overflow-x: auto; font-size: 0.8rem; margin: 0; max-height: 480px;
+    }
+    .toast {
+      position: fixed; right: 20px; bottom: 20px; padding: 12px 16px; border-radius: 8px;
+      background: var(--panel-2); border: 1px solid var(--accent); color: var(--text);
+      font-size: 0.86rem; display: none; z-index: 99; max-width: 440px;
+    }
+    .toast.err { border-color: var(--danger); }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#3fb97a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/>
+        <path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>
+      </svg>
+      <div>
+        <h1>Defnex CDC</h1>
+        <span>Multi-Database, Multi-Pod Checkpointed Mini-Batch Replicator</span>
+      </div>
+    </div>
+    <div class="toolbar">
+      <span id="summaryBadge" class="badge">Yükleniyor...</span>
+      <button onclick="validateWorkspace()">Doğrula</button>
+      <button class="primary" onclick="saveWorkspace()">Kaydet (Config + Secret)</button>
+    </div>
+  </header>
+
+  <main>
+    <div class="tabs">
+      <button class="tab-btn active" onclick="switchTab('dbs', this)">1. Veritabanları (N Adet)</button>
+      <button class="tab-btn" onclick="switchTab('jobs', this)">2. Replikasyon İşleri & Tablolar (N Adet)</button>
+      <button class="tab-btn" onclick="switchTab('k8s', this)">3. Kubernetes Multi-Pod Export</button>
+      <button class="tab-btn" onclick="switchTab('metrics', this)">4. Prometheus Metrikleri (/metrics)</button>
+    </div>
+
+    <section id="tab-dbs" class="tab-panel active">
+      <div class="card">
+        <h2>
+          Tanımlı Veritabanları <span class="secret-pill">Şifreler & URI'ler → Kubernetes Secret</span>
+          <button class="primary" onclick="addDatabase()">+ Yeni Veritabanı Ekle</button>
+        </h2>
+        <div id="dbList" style="display:grid;gap:14px;"></div>
+      </div>
+    </section>
+
+    <section id="tab-jobs" class="tab-panel">
+      <div class="card">
+        <h2>
+          Veri Taşıma İşleri (Her İş Bağımsız Pod / Pipeline)
+          <button class="primary" onclick="addJob()">+ Yeni Taşıma İşi Ekle</button>
+        </h2>
+        <div id="jobList" style="display:grid;gap:16px;"></div>
+      </div>
+    </section>
+
+    <section id="tab-k8s" class="tab-panel">
+      <div class="card">
+        <h2>
+          Kubernetes Multi-Pod Manifesti (Secret + Job Başına ConfigMap / PVC / Deployment / Service)
+          <span>
+            <button onclick="loadK8sManifest()">Oluştur / Yenile</button>
+            <button class="primary" onclick="copyK8sManifest()">YAML Kopyala</button>
+          </span>
+        </h2>
+        <p style="color:var(--muted);font-size:0.84rem;margin-top:0;">
+          Her aktif taşıma işi kendi bağımsız Pod'unda (<code>Deployment</code> + <code>PVC</code> + <code>Service</code>) çalışır; şifreler ortak <code>Secret</code> içinde, diğer tanımlar iş bazlı <code>ConfigMap</code> içinde tutulur ve Prometheus <code>/metrics</code> kazıması için etiketlenir.
+        </p>
+        <pre id="k8sYaml">Yükleniyor...</pre>
+      </div>
+    </section>
+
+    <section id="tab-metrics" class="tab-panel">
+      <div class="card">
+        <h2>
+          Canlı Prometheus Metrik Çıktısı (<code>GET /metrics</code>)
+          <button onclick="loadMetrics()">Yenile</button>
+        </h2>
+        <pre id="metricsBox">Yükleniyor...</pre>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    let workspace = { databases: {}, jobs: [] };
+    let jobStatuses = {};
+    const ENGINES = ['oracle', 'postgres', 'mssql', 'mongodb', 'couchbase', 's3', 'iceberg'];
+
+    function toast(msg, isErr = false) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = isErr ? 'toast err' : 'toast';
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 4000);
+    }
+
+    function escapeAttr(str) {
+      return String(str ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function switchTab(id, btn) {
+      document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+      document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+      document.getElementById('tab-' + id).classList.add('active');
+      btn.classList.add('active');
+      if (id === 'k8s') loadK8sManifest();
+      if (id === 'metrics') loadMetrics();
+    }
+
+    function renderDatabases() {
+      const container = document.getElementById('dbList');
+      const ids = Object.keys(workspace.databases || {});
+      container.innerHTML = ids.map(id => {
+        const db = workspace.databases[id];
+        const eng = db.engine;
+        const field = (label, key, type = 'text', val = '') =>
+          `<label>${label}<input type="${type}" value="${escapeAttr(val)}" onchange="workspace.databases['${id}']['${key}'] = this.value === '' ? null : ${type === 'number' ? 'Number(this.value)' : 'this.value'}" /></label>`;
+        let extra = '';
+        if (eng === 'oracle') {
+          extra = field('Host', 'host', 'text', db.host) + field('Port', 'port', 'number', db.port ?? 1521) +
+            field('Service Name', 'service_name', 'text', db.service_name) +
+            field('Username', 'username', 'text', db.username) + field('Password (Secret)', 'password', 'password', db.password);
+        } else if (eng === 'postgres') {
+          extra = field('Host', 'host', 'text', db.host) + field('Port', 'port', 'number', db.port ?? 5432) +
+            field('Database', 'database', 'text', db.database) +
+            field('Username', 'username', 'text', db.username) + field('Password (Secret)', 'password', 'password', db.password);
+        } else if (eng === 'mssql') {
+          extra = field('Host', 'host', 'text', db.host) + field('Port', 'port', 'number', db.port ?? 1433) +
+            field('Database', 'database', 'text', db.database) +
+            field('Username', 'username', 'text', db.username) + field('Password (Secret)', 'password', 'password', db.password);
+        } else if (eng === 'mongodb') {
+          extra = field('MongoDB URI (Secret)', 'uri', 'password', db.uri) + field('Database', 'database', 'text', db.database);
+        } else if (eng === 'couchbase') {
+          extra = field('Host / Conn Str', 'connection_string', 'text', db.connection_string || db.host) +
+            field('Bucket', 'bucket', 'text', db.bucket) +
+            field('Username', 'username', 'text', db.username) + field('Password (Secret)', 'password', 'password', db.password);
+        } else if (eng === 's3') {
+          extra = field('S3 Bucket', 's3_bucket', 'text', db.s3_bucket) +
+            field('Prefix', 's3_prefix', 'text', db.s3_prefix) +
+            field('Region', 's3_region', 'text', db.s3_region || 'us-east-1') +
+            field('Endpoint (MinIO/R2)', 's3_endpoint', 'text', db.s3_endpoint) +
+            field('Access Key ID (Secret)', 'access_key_id', 'password', db.access_key_id) +
+            field('Secret Access Key (Secret)', 'secret_access_key', 'password', db.secret_access_key);
+        } else if (eng === 'iceberg') {
+          extra = field('Polaris Catalog URI', 'polaris_catalog_uri', 'text', db.polaris_catalog_uri) +
+            field('Polaris Warehouse', 'polaris_warehouse', 'text', db.polaris_warehouse) +
+            field('Polaris Client ID', 'polaris_client_id', 'text', db.polaris_client_id) +
+            field('Polaris Client Secret (Secret)', 'polaris_client_secret', 'password', db.polaris_client_secret) +
+            field('S3 Bucket', 's3_bucket', 'text', db.s3_bucket) +
+            field('S3 Prefix', 's3_prefix', 'text', db.s3_prefix) +
+            field('S3 Region', 's3_region', 'text', db.s3_region || 'us-east-1') +
+            field('S3 Endpoint', 's3_endpoint', 'text', db.s3_endpoint) +
+            field('S3 Access Key (Secret)', 'access_key_id', 'password', db.access_key_id) +
+            field('S3 Secret Key (Secret)', 'secret_access_key', 'password', db.secret_access_key);
+        }
+        return `
+          <div class="card" style="background:var(--panel-2);">
+            <h2>
+              <span>DB ID: <code>${escapeAttr(id)}</code></span>
+              <button class="danger" onclick="removeDatabase('${id}')">Sil</button>
+            </h2>
+            <div class="form-grid">
+              <label>Motor
+                <select onchange="changeDbEngine('${id}', this.value)">
+                  ${ENGINES.map(e => `<option value="${e}" ${e === eng ? 'selected' : ''}>${e.toUpperCase()}</option>`).join('')}
+                </select>
+              </label>
+              ${extra}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function addDatabase() {
+      const id = prompt('Yeni Veritabanı ID (örn: mssql-erp, mongo-events):');
+      if (!id || !id.trim()) return;
+      const clean = id.trim();
+      if (workspace.databases[clean]) return toast('Bu DB ID zaten mevcut.', true);
+      workspace.databases[clean] = {
+        engine: 'postgres', host: 'localhost', port: 5432, database: 'appdb',
+        username: 'postgres', password: '', tls: {}
+      };
+      renderDatabases();
+      renderJobs();
+    }
+
+    function removeDatabase(id) {
+      delete workspace.databases[id];
+      renderDatabases();
+      renderJobs();
+    }
+
+    function changeDbEngine(id, eng) {
+      const defaults = {
+        oracle: { engine: 'oracle', host: 'localhost', port: 1521, service_name: 'ORCLPDB1', username: 'cdc_user', password: '', tls: {} },
+        postgres: { engine: 'postgres', host: 'localhost', port: 5432, database: 'appdb', username: 'postgres', password: '', tls: {} },
+        mssql: { engine: 'mssql', host: 'localhost', port: 1433, database: 'appdb', username: 'sa', password: '', tls: {} },
+        mongodb: { engine: 'mongodb', uri: 'mongodb://localhost:27017', database: 'appdb', tls: {} },
+        couchbase: { engine: 'couchbase', host: 'localhost', connection_string: 'couchbase://localhost', bucket: 'app', username: 'Administrator', password: '', tls: {} },
+        s3: { engine: 's3', s3_bucket: 'defnex-lake', s3_prefix: 'cdc', s3_region: 'us-east-1', s3_endpoint: 'http://minio:9000', access_key_id: '', secret_access_key: '', tls: {} },
+        iceberg: { engine: 'iceberg', polaris_catalog_uri: 'http://polaris:8181/api/catalog', polaris_warehouse: 'defnex_warehouse', polaris_client_id: 'root', polaris_client_secret: '', s3_bucket: 'defnex-lake', s3_prefix: 'warehouse', s3_region: 'us-east-1', s3_endpoint: 'http://minio:9000', access_key_id: '', secret_access_key: '', tls: {} }
+      };
+      workspace.databases[id] = defaults[eng];
+      renderDatabases();
+    }
+
+    function renderJobs() {
+      const container = document.getElementById('jobList');
+      const dbIds = Object.keys(workspace.databases || {});
+      container.innerHTML = (workspace.jobs || []).map((job, jIdx) => {
+        const st = jobStatuses[job.job_id] || { state: 'idle', batches_committed: 0, events_applied: 0 };
+        const rows = (job.mappings || []).map((m, mIdx) => `
+          <tr>
+            <td><input value="${escapeAttr(m.source_namespace || '')}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].source_namespace = this.value || null" /></td>
+            <td><input value="${escapeAttr(m.source_name || '')}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].source_name = this.value" /></td>
+            <td><input value="${escapeAttr(m.target_namespace || '')}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].target_namespace = this.value || null" /></td>
+            <td><input value="${escapeAttr(m.target_name || '')}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].target_name = this.value" /></td>
+            <td><input value="${escapeAttr((m.key_columns || []).join(','))}" onchange="workspace.jobs[${jIdx}].mappings[${mIdx}].key_columns = this.value.split(',').map(s=>s.trim()).filter(Boolean)" /></td>
+            <td><button class="danger" onclick="workspace.jobs[${jIdx}].mappings.splice(${mIdx},1); renderJobs()">Sil</button></td>
+          </tr>
+        `).join('');
+
+        return `
+          <div class="card" style="background:var(--panel-2);">
+            <h2>
+              <span>
+                İş: <code>${escapeAttr(job.job_id)}</code>
+                <span class="badge ${st.state}">${st.state.toUpperCase()} (${st.events_applied} olay / ${st.batches_committed} batch)</span>
+              </span>
+              <span style="display:flex;gap:8px;flex-wrap:wrap;">
+                <button class="primary" onclick="startJob('${job.job_id}')">Başlat</button>
+                <button class="danger" onclick="stopJob('${job.job_id}')">Durdur</button>
+                <button onclick="inspectJobCheckpoint('${job.job_id}')">Checkpoint</button>
+                <button class="danger" onclick="removeJob(${jIdx})">İşi Sil</button>
+              </span>
+            </h2>
+            <div class="form-grid" style="margin-bottom:12px;">
+              <label>Kaynak DB
+                <select onchange="workspace.jobs[${jIdx}].source_db_id = this.value">
+                  ${dbIds.map(d => `<option value="${d}" ${d === job.source_db_id ? 'selected' : ''}>${d}</option>`).join('')}
+                </select>
+              </label>
+              <label>Hedef DB
+                <select onchange="workspace.jobs[${jIdx}].target_db_id = this.value">
+                  ${dbIds.map(d => `<option value="${d}" ${d === job.target_db_id ? 'selected' : ''}>${d}</option>`).join('')}
+                </select>
+              </label>
+              <label>Batch Size <input type="number" min="1" value="${job.engine?.batch_size ?? 500}" onchange="workspace.jobs[${jIdx}].engine.batch_size = Number(this.value)" /></label>
+              <label>Timeout (ms) <input type="number" min="1" value="${job.engine?.batch_timeout_ms ?? 250}" onchange="workspace.jobs[${jIdx}].engine.batch_timeout_ms = Number(this.value)" /></label>
+              <label>Checkpoint Path <input value="${escapeAttr(job.checkpoint_path)}" onchange="workspace.jobs[${jIdx}].checkpoint_path = this.value" /></label>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <strong style="font-size:0.85rem;">Tablo / Koleksiyon Eşlemeleri (${(job.mappings || []).length} adet)</strong>
+              <button onclick="addTableMapping(${jIdx})">+ Tablo Ekle</button>
+            </div>
+            <div style="overflow-x:auto;">
+              <table>
+                <thead><tr><th>Kaynak Şema</th><th>Kaynak Tablo</th><th>Hedef Şema</th><th>Hedef Tablo</th><th>Key Kolonlar</th><th></th></tr></thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function addJob() {
+      const id = prompt('Yeni Taşıma İşi ID (örn: mssql-to-mongo-invoices):');
+      if (!id || !id.trim()) return;
+      const clean = id.trim();
+      const dbIds = Object.keys(workspace.databases || {});
+      workspace.jobs.push({
+        job_id: clean,
+        enabled: true,
+        source_db_id: dbIds[0] || '',
+        target_db_id: dbIds[1] || dbIds[0] || '',
+        checkpoint_path: `/var/lib/defnex/${clean}-cp.json`,
+        engine: { batch_size: 500, batch_timeout_ms: 250, channel_capacity: 4096, max_batch_bytes: 8388608, flush_on_shutdown: true, max_retries: 5, retry_initial_ms: 100, retry_max_ms: 10000 },
+        mappings: [{ source_namespace: 'public', source_name: 'orders', target_namespace: 'public', target_name: 'orders', key_columns: ['id'] }],
+        source_options: {},
+        target_options: { auto_create_target: true, ordered_writes: true }
+      });
+      renderJobs();
+    }
+
+    function removeJob(idx) {
+      workspace.jobs.splice(idx, 1);
+      renderJobs();
+    }
+
+    function addTableMapping(jIdx) {
+      workspace.jobs[jIdx].mappings.push({
+        source_namespace: 'public', source_name: 'new_table',
+        target_namespace: 'public', target_name: 'new_table',
+        key_columns: ['id']
+      });
+      renderJobs();
+    }
+
+    async function loadWorkspace() {
+      const res = await fetch('/api/workspace');
+      const data = await res.json();
+      workspace = data.workspace;
+      renderDatabases();
+      renderJobs();
+      updateSummaryBadge();
+    }
+
+    function updateSummaryBadge() {
+      const dbCount = Object.keys(workspace.databases || {}).length;
+      const jobCount = (workspace.jobs || []).length;
+      document.getElementById('summaryBadge').textContent = `${dbCount} DB • ${jobCount} İş`;
+    }
+
+    async function saveWorkspace() {
+      const res = await fetch('/api/workspace', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(workspace)
+      });
+      const data = await res.json();
+      if (!res.ok) return toast(data.error || 'Kaydetme hatası', true);
+      workspace = data.workspace;
+      renderDatabases();
+      renderJobs();
+      updateSummaryBadge();
+      toast('Tüm veritabanları, işler ve secret dosyaları kaydedildi.');
+    }
+
+    async function validateWorkspace() {
+      const res = await fetch('/api/validate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(workspace)
+      });
+      const data = await res.json();
+      if (!res.ok) return toast(data.error || 'Doğrulama hatası', true);
+      toast(`Doğrulama başarılı: ${data.databases} DB, ${data.jobs.length} iş geçerli.`);
+    }
+
+    async function startJob(id) {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/start`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) return toast(data.error || 'Başlatılamadı', true);
+      toast(`${id} başlatıldı.`);
+      refreshStatus();
+    }
+
+    async function stopJob(id) {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/stop`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) return toast(data.error || 'Durdurulamadı', true);
+      toast(`${id} durduruldu.`);
+      refreshStatus();
+    }
+
+    async function inspectJobCheckpoint(id) {
+      const res = await fetch(`/api/jobs/${encodeURIComponent(id)}/checkpoint`);
+      const data = await res.json();
+      alert(JSON.stringify(data, null, 2));
+    }
+
+    async function refreshStatus() {
+      try {
+        const res = await fetch('/api/status');
+        const data = await res.json();
+        jobStatuses = {};
+        (data.jobs || []).forEach(j => { jobStatuses[j.job_id] = j; });
+        renderJobs();
+      } catch (_) {}
+    }
+
+    async function loadK8sManifest() {
+      const res = await fetch('/api/export/k8s');
+      document.getElementById('k8sYaml').textContent = await res.text();
+    }
+
+    async function copyK8sManifest() {
+      await navigator.clipboard.writeText(document.getElementById('k8sYaml').textContent);
+      toast('Multi-Pod Kubernetes YAML kopyalandı.');
+    }
+
+    async function loadMetrics() {
+      const res = await fetch('/metrics');
+      document.getElementById('metricsBox').textContent = await res.text();
+    }
+
+    loadWorkspace().then(refreshStatus);
+    setInterval(refreshStatus, 4000);
+  </script>
+</body>
+</html>

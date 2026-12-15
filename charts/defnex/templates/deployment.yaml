@@ -1,0 +1,93 @@
+{{- if .Values.controlPlane.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "defnex.fullname" . }}-ui
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+spec:
+  replicas: {{ .Values.controlPlane.replicaCount }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "defnex.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: control-plane
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+      labels:
+        {{- include "defnex.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: control-plane
+    spec:
+      securityContext:
+        fsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: defnex-ui
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - "ui"
+            - "--config"
+            - "/etc/defnex/defnex.toml"
+            - "--secrets"
+            - "/var/lib/defnex/secrets.env"
+            - "--bind"
+            - "0.0.0.0:8080"
+            - "--k8s-namespace"
+            - {{ .Release.Namespace | quote }}
+            - "--k8s-image"
+            - "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+            - "--metrics-port"
+            - {{ .Values.prometheus.metricsPort | quote }}
+            {{- if .Values.controlPlane.autoStart }}
+            - "--auto-start"
+            {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ include "defnex.secretName" . }}
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/defnex/defnex.toml
+              subPath: defnex.toml
+              readOnly: true
+            - name: checkpoints
+              mountPath: /var/lib/defnex
+          resources:
+            {{- toYaml .Values.controlPlane.resources | nindent 12 }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "defnex.fullname" . }}-config
+        - name: checkpoints
+          {{- if .Values.controlPlane.persistence.enabled }}
+          persistentVolumeClaim:
+            claimName: {{ include "defnex.fullname" . }}-ui-cp
+          {{- else }}
+          emptyDir: {}
+          {{- end }}
+{{- end }}

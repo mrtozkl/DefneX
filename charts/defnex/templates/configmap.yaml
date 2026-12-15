@@ -1,0 +1,136 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "defnex.fullname" . }}-config
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+data:
+  defnex.toml: |
+    {{- if .Values.workspace.rawToml }}
+    {{- .Values.workspace.rawToml | nindent 4 }}
+    {{- else }}
+    {{- range $dbId, $db := .Values.workspace.databases }}
+    [databases.{{ $dbId }}]
+    engine = {{ $db.engine | quote }}
+    {{- if $db.host }}
+    host = {{ $db.host | quote }}
+    {{- end }}
+    {{- if $db.port }}
+    port = {{ $db.port }}
+    {{- end }}
+    {{- if $db.database }}
+    database = {{ $db.database | quote }}
+    {{- end }}
+    {{- if $db.service_name }}
+    service_name = {{ $db.service_name | quote }}
+    {{- end }}
+    {{- if $db.bucket }}
+    bucket = {{ $db.bucket | quote }}
+    {{- end }}
+    {{- if $db.connection_string }}
+    connection_string = {{ $db.connection_string | quote }}
+    {{- end }}
+    {{- if $db.uri }}
+    uri = {{ $db.uri | quote }}
+    {{- end }}
+    {{- if $db.username }}
+    username = {{ $db.username | quote }}
+    {{- end }}
+    {{- if $db.password }}
+    password = {{ $db.password | quote }}
+    {{- end }}
+    {{- if $db.s3_bucket }}
+    s3_bucket = {{ $db.s3_bucket | quote }}
+    {{- end }}
+    {{- if $db.s3_prefix }}
+    s3_prefix = {{ $db.s3_prefix | quote }}
+    {{- end }}
+    {{- if $db.s3_region }}
+    s3_region = {{ $db.s3_region | quote }}
+    {{- end }}
+    {{- if $db.s3_endpoint }}
+    s3_endpoint = {{ $db.s3_endpoint | quote }}
+    {{- end }}
+    {{- if $db.access_key_id }}
+    access_key_id = {{ $db.access_key_id | quote }}
+    {{- end }}
+    {{- if $db.secret_access_key }}
+    secret_access_key = {{ $db.secret_access_key | quote }}
+    {{- end }}
+    {{- if $db.polaris_catalog_uri }}
+    polaris_catalog_uri = {{ $db.polaris_catalog_uri | quote }}
+    {{- end }}
+    {{- if $db.polaris_warehouse }}
+    polaris_warehouse = {{ $db.polaris_warehouse | quote }}
+    {{- end }}
+    {{- if $db.polaris_client_id }}
+    polaris_client_id = {{ $db.polaris_client_id | quote }}
+    {{- end }}
+    {{- if $db.polaris_client_secret }}
+    polaris_client_secret = {{ $db.polaris_client_secret | quote }}
+    {{- end }}
+    {{ end }}
+
+    {{- range $job := .Values.workspace.jobs }}
+    [[jobs]]
+    job_id = {{ $job.job_id | quote }}
+    enabled = {{ default true $job.enabled }}
+    source_db_id = {{ $job.source_db_id | quote }}
+    target_db_id = {{ $job.target_db_id | quote }}
+    checkpoint_path = {{ $job.checkpoint_path | quote }}
+
+    {{- if $job.engine }}
+    [jobs.engine]
+    batch_size = {{ default 500 $job.engine.batch_size }}
+    batch_timeout_ms = {{ default 250 $job.engine.batch_timeout_ms }}
+    channel_capacity = {{ default 4096 $job.engine.channel_capacity }}
+    max_batch_bytes = {{ default 8388608 $job.engine.max_batch_bytes }}
+    {{- end }}
+
+    {{- if $job.source_options }}
+    [jobs.source_options]
+    {{- if $job.source_options.slot_name }}
+    slot_name = {{ $job.source_options.slot_name | quote }}
+    {{- end }}
+    {{- if $job.source_options.publication_name }}
+    publication_name = {{ $job.source_options.publication_name | quote }}
+    {{- end }}
+    {{- if $job.source_options.schemas }}
+    schemas = [{{- range $i, $s := $job.source_options.schemas }}{{ if $i }}, {{ end }}{{ $s | quote }}{{- end }}]
+    {{- end }}
+    {{- if $job.source_options.tables }}
+    tables = [{{- range $i, $t := $job.source_options.tables }}{{ if $i }}, {{ end }}{{ $t | quote }}{{- end }}]
+    {{- end }}
+    {{- if $job.source_options.collections }}
+    collections = [{{- range $i, $c := $job.source_options.collections }}{{ if $i }}, {{ end }}{{ $c | quote }}{{- end }}]
+    {{- end }}
+    {{- if $job.source_options.capture_instances }}
+    capture_instances = [{{- range $i, $c := $job.source_options.capture_instances }}{{ if $i }}, {{ end }}{{ $c | quote }}{{- end }}]
+    {{- end }}
+    {{- end }}
+
+    {{- if $job.target_options }}
+    [jobs.target_options]
+    {{- if $job.target_options.default_schema }}
+    default_schema = {{ $job.target_options.default_schema | quote }}
+    {{- end }}
+    auto_create_target = {{ default true $job.target_options.auto_create_target }}
+    {{- end }}
+
+    {{- range $m := $job.mappings }}
+    [[jobs.mappings]]
+    {{- if $m.source_namespace }}
+    source_namespace = {{ $m.source_namespace | quote }}
+    {{- end }}
+    source_name = {{ $m.source_name | quote }}
+    {{- if $m.target_namespace }}
+    target_namespace = {{ $m.target_namespace | quote }}
+    {{- end }}
+    target_name = {{ $m.target_name | quote }}
+    {{- if $m.key_columns }}
+    key_columns = [{{- range $i, $k := $m.key_columns }}{{ if $i }}, {{ end }}{{ $k | quote }}{{- end }}]
+    {{- end }}
+    embed_cdc_meta = {{ default false $m.embed_cdc_meta }}
+    {{- end }}
+    {{- end }}
+    {{- end }}

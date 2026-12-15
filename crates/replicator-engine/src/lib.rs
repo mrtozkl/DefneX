@@ -1,0 +1,804 @@
+pub mod batcher;
+pub mod checkpoint;
+pub mod metrics;
+pub mod pipeline;
+
+pub use batcher::BatchAccumulator;
+pub use checkpoint::{compute_checkpoint_crc32, FileCheckpointStore, InMemoryCheckpointStore};
+pub use metrics::{MetricsRegistry, PipelineMetrics};
+pub use pipeline::{PipelineRunOptions, PipelineRunner, PipelineStats, PipelineStopReason};
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use async_trait::async_trait;
+    use replicator_core::{
+        AckHandle, BatchApplyOutcome, CanonicalValue, CdcEvent, CdcSourceReader, ChangeOp,
+        CheckpointRecord, CheckpointStore, EngineConfig, EngineKind, EntityRef, ErrorKind,
+        MappedBatch, RecordKey, ReplicatorError, Result, SchemaMapper, SourcePosition,
+        SourceStream, TargetWriter, VBucketCursor, CHECKPOINT_SCHEMA_VERSION,
+    };
+    use tokio::sync::mpsc;
+    use tokio_util::sync::CancellationToken;
+
+    use super::*;
+
+    struct TempDir {
+        path: PathBuf,
+    }
+
+    impl TempDir {
+        fn new(prefix: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(1);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let pid = std::process::id();
+            let path = std::env::temp_dir().join(format!("{prefix}_{pid}_{n}"));
+            fs::create_dir_all(&path).expect("create temp dir");
+            Self { path }
+        }
+
+        fn path(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn make_pg_event(seq: u64, commit_lsn: u64, op_seq: u32, payload: &str) -> CdcEvent {
+        CdcEvent {
+            seq_in_stream: seq,
+            engine: EngineKind::Postgres,
+            entity: EntityRef::new(Some("public"), "items"),
+            key: RecordKey::from_fields(BTreeMap::from([(
+                "id".to_string(),
+                CanonicalValue::Int64(seq as i64),
+            )])),
+            op: ChangeOp::Insert {
+                after: BTreeMap::from([
+                    ("id".to_string(), CanonicalValue::Int64(seq as i64)),
+                    (
+                        "payload".to_string(),
+                        CanonicalValue::String(payload.to_string()),
+                    ),
+                ]),
+            },
+            position: SourcePosition::PostgresLsn {
+                commit_lsn,
+                op_seq_in_tx: op_seq,
+                slot: "slot1".to_string(),
+            },
+            event_time_micros: Some(1_700_000_000_000_000 + seq as i64),
+            approx_bytes: 0,
+        }
+        .with_computed_size()
+    }
+
+    fn make_checkpoint(batch_seq: u64, commit_lsn: u64, events_applied: u64) -> CheckpointRecord {
+        let mut rec = CheckpointRecord {
+            schema_version: CHECKPOINT_SCHEMA_VERSION,
+            pipeline_id: "test-pipe".to_string(),
+            batch_seq,
+            position: SourcePosition::PostgresLsn {
+                commit_lsn,
+                op_seq_in_tx: 0,
+                slot: "slot1".to_string(),
+            },
+            events_applied,
+            updated_at_epoch_ms: 1_700_000_000_000,
+            crc32: 0,
+        };
+        rec.crc32 = compute_checkpoint_crc32(&rec);
+        rec
+    }
+
+    #[test]
+    fn batch_accumulator_flushes_by_count_bytes_and_merges_watermarks() {
+        let mut acc = BatchAccumulator::new(3, 10_000, None);
+        assert!(acc.is_empty());
+        assert_eq!(acc.len(), 0);
+        assert_eq!(acc.byte_size_estimate(), 0);
+        assert!(acc.flush().is_none());
+
+        assert!(acc.push(make_pg_event(1, 100, 0, "a")).is_none());
+        assert_eq!(acc.len(), 1);
+        assert!(!acc.is_empty());
+        assert!(acc.byte_size_estimate() > 0);
+
+        assert!(acc.push(make_pg_event(2, 120, 1, "b")).is_none());
+        let batch1 = acc
+            .push(make_pg_event(3, 110, 9, "c"))
+            .expect("3rd event triggers count flush");
+        assert_eq!(batch1.batch_seq, 1);
+        assert_eq!(batch1.events.len(), 3);
+        assert_eq!(
+            batch1.high_watermark,
+            SourcePosition::PostgresLsn {
+                commit_lsn: 120,
+                op_seq_in_tx: 1,
+                slot: "slot1".to_string(),
+            }
+        );
+        assert!(acc.is_empty());
+        assert_eq!(acc.byte_size_estimate(), 0);
+
+        // Byte-size trigger
+        let big_event = make_pg_event(4, 200, 0, &"x".repeat(512));
+        let mut byte_acc = BatchAccumulator::new(100, 400, None);
+        let batch_big = byte_acc
+            .push(big_event)
+            .expect("oversized event triggers byte-limit flush");
+        assert_eq!(batch_big.batch_seq, 1);
+        assert_eq!(batch_big.events.len(), 1);
+        assert!(byte_acc.is_empty());
+
+        // Partial manual flush & Couchbase per-vBucket watermark preservation
+        let mut initial_vb = BTreeMap::new();
+        initial_vb.insert(
+            0,
+            VBucketCursor {
+                vbucket_uuid: 11,
+                seqno: 5,
+                snapshot_start: 1,
+                snapshot_end: 10,
+            },
+        );
+        let mut cb_acc = BatchAccumulator::new(
+            10,
+            1024 * 1024,
+            Some(SourcePosition::CouchbaseDcp {
+                vbuckets: initial_vb,
+            }),
+        );
+        let mut vb7 = BTreeMap::new();
+        vb7.insert(
+            7,
+            VBucketCursor {
+                vbucket_uuid: 22,
+                seqno: 99,
+                snapshot_start: 90,
+                snapshot_end: 100,
+            },
+        );
+        let cb_ev = CdcEvent {
+            seq_in_stream: 1,
+            engine: EngineKind::Couchbase,
+            entity: EntityRef::new(Some("bucket._default"), "docs"),
+            key: RecordKey::from_document_id("d1"),
+            op: ChangeOp::Delete { before: None },
+            position: SourcePosition::CouchbaseDcp { vbuckets: vb7 },
+            event_time_micros: None,
+            approx_bytes: 64,
+        };
+        assert!(cb_acc.push(cb_ev).is_none());
+        let cb_batch = cb_acc.flush().expect("partial flush");
+        match cb_batch.high_watermark {
+            SourcePosition::CouchbaseDcp { vbuckets } => {
+                assert_eq!(vbuckets.get(&0).unwrap().seqno, 5);
+                assert_eq!(vbuckets.get(&7).unwrap().seqno, 99);
+            }
+            other => panic!("unexpected watermark: {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn file_checkpoint_store_atomic_bak_recovery_reset_and_fencing() {
+        let dir = TempDir::new("cp_test");
+        let cp_path = dir.path().join("state").join("checkpoint.json");
+        let store = FileCheckpointStore::new(&cp_path);
+
+        assert!(store.load().await.unwrap().is_none());
+
+        // Save batch 1 and batch 2 (triggers zero-gap .bak rotation)
+        let rec1 = make_checkpoint(1, 1000, 10);
+        store.save(&rec1).await.unwrap();
+        assert_eq!(store.load().await.unwrap(), Some(rec1.clone()));
+
+        let rec2 = make_checkpoint(2, 2000, 20);
+        store.save(&rec2).await.unwrap();
+        assert_eq!(store.load().await.unwrap(), Some(rec2.clone()));
+
+        // Monotonic fencing rejects <= 2
+        let regressive = make_checkpoint(2, 2500, 25);
+        let err = store.save(&regressive).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Checkpoint);
+
+        let older = make_checkpoint(1, 900, 5);
+        let err = store.save(&older).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Checkpoint);
+
+        // Fresh store instance also enforces disk fencing even without prior load()
+        let fresh_store = FileCheckpointStore::new(&cp_path);
+        let err = fresh_store.save(&regressive).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Checkpoint);
+
+        // Corrupt primary -> recovers rec1 from .bak
+        fs::write(&cp_path, b"{corrupt primary json!!!").unwrap();
+        let recovered = FileCheckpointStore::new(&cp_path).load().await.unwrap();
+        assert_eq!(recovered, Some(rec1.clone()));
+
+        // Saving seq 3 after recovery must NOT overwrite valid .bak with corrupt primary,
+        // and replaces corrupt primary cleanly.
+        let rec3 = make_checkpoint(3, 3000, 30);
+        FileCheckpointStore::new(&cp_path).save(&rec3).await.unwrap();
+        assert_eq!(
+            FileCheckpointStore::new(&cp_path).load().await.unwrap(),
+            Some(rec3)
+        );
+
+        // Corrupt both primary and .bak -> CheckpointCorruption
+        let mut bak_os = cp_path.as_os_str().to_os_string();
+        bak_os.push(".bak");
+        let bak_path = PathBuf::from(bak_os);
+        fs::write(&cp_path, b"bad primary").unwrap();
+        fs::write(&bak_path, b"bad backup").unwrap();
+        let err = FileCheckpointStore::new(&cp_path)
+            .load()
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::CheckpointCorruption);
+
+        // Create stray .tmp.* and .bak.tmp files and verify reset() cleans everything
+        let mut bak_tmp_os = cp_path.as_os_str().to_os_string();
+        bak_tmp_os.push(".bak.tmp");
+        let bak_tmp_path = PathBuf::from(bak_tmp_os);
+        let mut stray_tmp_os = cp_path.as_os_str().to_os_string();
+        stray_tmp_os.push(".tmp.9999.42");
+        let stray_tmp_path = PathBuf::from(stray_tmp_os);
+
+        fs::write(&bak_tmp_path, b"stale").unwrap();
+        fs::write(&stray_tmp_path, b"stale").unwrap();
+
+        store.reset().await.unwrap();
+        assert!(!cp_path.exists());
+        assert!(!bak_path.exists());
+        assert!(!bak_tmp_path.exists());
+        assert!(!stray_tmp_path.exists());
+        assert!(store.load().await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn in_memory_checkpoint_store_fencing_and_reset() {
+        let store = InMemoryCheckpointStore::new();
+        assert!(store.load().await.unwrap().is_none());
+
+        let rec1 = make_checkpoint(1, 50, 5);
+        store.save(&rec1).await.unwrap();
+        assert_eq!(store.load().await.unwrap().unwrap().batch_seq, 1);
+
+        let err = store.save(&make_checkpoint(1, 60, 6)).await.unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Checkpoint);
+
+        store.reset().await.unwrap();
+        assert!(store.load().await.unwrap().is_none());
+    }
+
+    struct ScriptedSource {
+        events: Vec<Result<CdcEvent>>,
+        seen_resume: Arc<Mutex<Vec<Option<SourcePosition>>>>,
+        acked: Arc<Mutex<Vec<SourcePosition>>>,
+        timeline: Arc<Mutex<Vec<String>>>,
+        keep_open_after_events: bool,
+    }
+
+    impl ScriptedSource {
+        fn new(events: Vec<Result<CdcEvent>>, timeline: Arc<Mutex<Vec<String>>>) -> Self {
+            Self {
+                events,
+                seen_resume: Arc::new(Mutex::new(Vec::new())),
+                acked: Arc::new(Mutex::new(Vec::new())),
+                timeline,
+                keep_open_after_events: false,
+            }
+        }
+    }
+
+    struct RecordingAck {
+        acked: Arc<Mutex<Vec<SourcePosition>>>,
+        timeline: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl AckHandle for RecordingAck {
+        async fn acknowledge(&self, position: &SourcePosition) -> Result<()> {
+            self.timeline.lock().unwrap().push("ack".to_string());
+            self.acked.lock().unwrap().push(position.clone());
+            Ok(())
+        }
+    }
+
+    #[async_trait]
+    impl CdcSourceReader for ScriptedSource {
+        fn engine(&self) -> EngineKind {
+            EngineKind::Postgres
+        }
+
+        async fn start(
+            &mut self,
+            resume_from: Option<SourcePosition>,
+            channel_capacity: usize,
+            _cancel: CancellationToken,
+        ) -> Result<SourceStream> {
+            self.seen_resume.lock().unwrap().push(resume_from.clone());
+            let (tx, rx) = mpsc::channel(channel_capacity.max(1));
+            let items: Vec<Result<CdcEvent>> = self
+                .events
+                .iter()
+                .filter(|item| match (&resume_from, item) {
+                    (
+                        Some(SourcePosition::PostgresLsn {
+                            commit_lsn: r_lsn,
+                            op_seq_in_tx: r_op,
+                            ..
+                        }),
+                        Ok(ev),
+                    ) => match ev.position {
+                        SourcePosition::PostgresLsn {
+                            commit_lsn,
+                            op_seq_in_tx,
+                            ..
+                        } => (commit_lsn, op_seq_in_tx) > (*r_lsn, *r_op),
+                        _ => true,
+                    },
+                    _ => true,
+                })
+                .map(|r| match r {
+                    Ok(ev) => Ok(ev.clone()),
+                    Err(err) => Err(ReplicatorError::new(err.kind(), err.message.clone())),
+                })
+                .collect();
+
+            let keep_open = self.keep_open_after_events;
+            tokio::spawn(async move {
+                for item in items {
+                    if tx.send(item).await.is_err() {
+                        return;
+                    }
+                }
+                if keep_open {
+                    tx.closed().await;
+                }
+            });
+
+            Ok(SourceStream {
+                events: rx,
+                ack: Arc::new(RecordingAck {
+                    acked: Arc::clone(&self.acked),
+                    timeline: Arc::clone(&self.timeline),
+                }),
+            })
+        }
+    }
+
+    struct ScriptedTarget {
+        applied_seqs: Arc<Mutex<Vec<u64>>>,
+        failures_remaining: AtomicUsize,
+        fail_fatal: bool,
+        timeline: Arc<Mutex<Vec<String>>>,
+    }
+
+    impl ScriptedTarget {
+        fn new(timeline: Arc<Mutex<Vec<String>>>) -> Self {
+            Self {
+                applied_seqs: Arc::new(Mutex::new(Vec::new())),
+                failures_remaining: AtomicUsize::new(0),
+                fail_fatal: false,
+                timeline,
+            }
+        }
+    }
+
+    #[async_trait]
+    impl TargetWriter for ScriptedTarget {
+        fn engine(&self) -> EngineKind {
+            EngineKind::Postgres
+        }
+
+        async fn apply_batch(&self, batch: &MappedBatch) -> Result<BatchApplyOutcome> {
+            self.timeline.lock().unwrap().push("apply".to_string());
+            if self.fail_fatal {
+                return Err(ReplicatorError::fatal("constraint violation"));
+            }
+            loop {
+                let n = self.failures_remaining.load(Ordering::SeqCst);
+                if n == 0 {
+                    break;
+                }
+                if self
+                    .failures_remaining
+                    .compare_exchange(n, n - 1, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok()
+                {
+                    return Err(ReplicatorError::transient("temporary target deadlock"));
+                }
+            }
+
+            for rec in &batch.records {
+                if let Some(CanonicalValue::Int64(id)) = rec.key.fields.get("id") {
+                    self.applied_seqs.lock().unwrap().push(*id as u64);
+                }
+            }
+            Ok(BatchApplyOutcome {
+                applied_events: batch.records.len(),
+                upserts: batch.records.len(),
+                deletes: 0,
+            })
+        }
+    }
+
+    struct TimelineCheckpointStore {
+        inner: Arc<dyn CheckpointStore>,
+        timeline: Arc<Mutex<Vec<String>>>,
+    }
+
+    #[async_trait]
+    impl CheckpointStore for TimelineCheckpointStore {
+        async fn load(&self) -> Result<Option<CheckpointRecord>> {
+            self.inner.load().await
+        }
+
+        async fn save(&self, record: &CheckpointRecord) -> Result<()> {
+            self.timeline.lock().unwrap().push("checkpoint".to_string());
+            self.inner.save(record).await
+        }
+
+        async fn reset(&self) -> Result<()> {
+            self.inner.reset().await
+        }
+    }
+
+    fn test_engine_config(batch_size: usize) -> EngineConfig {
+        EngineConfig {
+            batch_size,
+            batch_timeout_ms: 50,
+            channel_capacity: 64,
+            max_batch_bytes: 1024 * 1024,
+            flush_on_shutdown: true,
+            max_retries: 3,
+            retry_initial_ms: 1,
+            retry_max_ms: 5,
+        }
+    }
+
+    #[tokio::test]
+    async fn pipeline_enforces_fencing_retries_transient_and_flushes_eof_tail() {
+        let dir = TempDir::new("pipe_fence");
+        let cp_path = dir.path().join("cp.json");
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+
+        let file_store = Arc::new(FileCheckpointStore::new(&cp_path));
+        let store: Arc<dyn CheckpointStore> = Arc::new(TimelineCheckpointStore {
+            inner: file_store.clone(),
+            timeline: Arc::clone(&timeline),
+        });
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
+        let runner = PipelineRunner::new(
+            test_engine_config(2),
+            "pipe-1",
+            mapper,
+            Arc::clone(&store),
+        );
+
+        let events = vec![
+            Ok(make_pg_event(1, 10, 0, "e1")),
+            Ok(make_pg_event(2, 20, 0, "e2")),
+            Ok(make_pg_event(3, 30, 0, "e3")), // partial tail batch on EOF
+        ];
+        let mut source = ScriptedSource::new(events, Arc::clone(&timeline));
+        let target = ScriptedTarget::new(Arc::clone(&timeline));
+        target.failures_remaining.store(2, Ordering::SeqCst);
+
+        let stats = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(stats.stop_reason, PipelineStopReason::SourceEof);
+        assert_eq!(stats.batches_committed, 2);
+        assert_eq!(stats.events_applied, 3);
+        assert_eq!(*target.applied_seqs.lock().unwrap(), vec![1, 2, 3]);
+        assert_eq!(
+            file_store.load().await.unwrap().unwrap().position,
+            SourcePosition::PostgresLsn {
+                commit_lsn: 30,
+                op_seq_in_tx: 0,
+                slot: "slot1".to_string(),
+            }
+        );
+
+        // Verify strict ordering: batch 1 retried apply 3x, then checkpoint, then ack; batch 2 apply, checkpoint, ack
+        let tl = timeline.lock().unwrap().clone();
+        assert_eq!(
+            tl,
+            vec![
+                "apply",
+                "apply",
+                "apply",
+                "checkpoint",
+                "ack",
+                "apply",
+                "checkpoint",
+                "ack"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn pipeline_fatal_target_failure_does_not_advance_checkpoint() {
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let mem_store = Arc::new(InMemoryCheckpointStore::new());
+        let pre = make_checkpoint(1, 100, 2);
+        mem_store.save(&pre).await.unwrap();
+
+        let store: Arc<dyn CheckpointStore> = Arc::new(TimelineCheckpointStore {
+            inner: mem_store.clone(),
+            timeline: Arc::clone(&timeline),
+        });
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
+        let runner = PipelineRunner::new(test_engine_config(2), "pipe-fatal", mapper, store);
+
+        let mut source = ScriptedSource::new(
+            vec![
+                Ok(make_pg_event(3, 200, 0, "e3")),
+                Ok(make_pg_event(4, 300, 0, "e4")),
+            ],
+            Arc::clone(&timeline),
+        );
+        let mut target = ScriptedTarget::new(Arc::clone(&timeline));
+        target.fail_fatal = true;
+
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Fatal);
+
+        // Checkpoint remained at pre (batch_seq = 1), ack was never called
+        assert_eq!(mem_store.load().await.unwrap(), Some(pre));
+        assert!(source.acked.lock().unwrap().is_empty());
+        assert_eq!(*timeline.lock().unwrap(), vec!["apply"]);
+    }
+
+    #[tokio::test]
+    async fn pipeline_propagates_source_error_instead_of_eof() {
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let store: Arc<dyn CheckpointStore> = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
+        let runner = PipelineRunner::new(
+            test_engine_config(5),
+            "pipe-src-err",
+            mapper,
+            Arc::clone(&store),
+        );
+
+        let mut source = ScriptedSource::new(
+            vec![
+                Ok(make_pg_event(1, 10, 0, "e1")),
+                Err(ReplicatorError::protocol("corrupt WAL frame")),
+            ],
+            Arc::clone(&timeline),
+        );
+        let target = ScriptedTarget::new(Arc::clone(&timeline));
+
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Protocol);
+        assert!(store.load().await.unwrap().is_none());
+        assert!(target.applied_seqs.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn pipeline_stop_and_restart_resumes_from_checkpoint_without_skipping() {
+        let dir = TempDir::new("pipe_resume");
+        let cp_path = dir.path().join("resume_cp.json");
+        let store: Arc<dyn CheckpointStore> = Arc::new(FileCheckpointStore::new(&cp_path));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
+        let runner = PipelineRunner::new(
+            test_engine_config(2),
+            "pipe-resume",
+            mapper,
+            Arc::clone(&store),
+        );
+
+        let all_events = vec![
+            make_pg_event(1, 10, 0, "e1"),
+            make_pg_event(2, 10, 1, "e2"),
+            make_pg_event(3, 10, 2, "e3"),
+            make_pg_event(4, 20, 0, "e4"),
+            make_pg_event(5, 20, 1, "e5"),
+        ];
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let target = ScriptedTarget::new(Arc::clone(&timeline));
+
+        // Run 1: stop after 1 batch (2 events: seq 1, 2)
+        let mut src1 = ScriptedSource::new(
+            all_events.iter().cloned().map(Ok).collect(),
+            Arc::clone(&timeline),
+        );
+        let stats1 = runner
+            .run(
+                &mut src1,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions {
+                    max_batches: Some(1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats1.stop_reason, PipelineStopReason::MaxBatchesReached);
+        assert_eq!(stats1.batches_committed, 1);
+        assert_eq!(stats1.events_applied, 2);
+
+        // Run 2: resume from checkpoint -> receives seq 3, 4, 5 (including same-LSN op 2!)
+        let mut src2 = ScriptedSource::new(
+            all_events.into_iter().map(Ok).collect(),
+            Arc::clone(&timeline),
+        );
+        let stats2 = runner
+            .run(
+                &mut src2,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats2.stop_reason, PipelineStopReason::SourceEof);
+        assert_eq!(stats2.batches_committed, 2);
+        assert_eq!(stats2.events_applied, 3);
+        assert_eq!(*target.applied_seqs.lock().unwrap(), vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            src2.seen_resume.lock().unwrap()[0],
+            Some(SourcePosition::PostgresLsn {
+                commit_lsn: 10,
+                op_seq_in_tx: 1,
+                slot: "slot1".to_string(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn pipeline_cancellation_respects_flush_on_shutdown_flag() {
+        for flush_on_shutdown in [true, false] {
+            let timeline = Arc::new(Mutex::new(Vec::new()));
+            let store: Arc<dyn CheckpointStore> = Arc::new(InMemoryCheckpointStore::new());
+            let mapper = Arc::new(SchemaMapper::new(
+                EngineKind::Postgres,
+                EngineKind::Postgres,
+                vec![],
+            ));
+            let mut cfg = test_engine_config(10);
+            cfg.batch_timeout_ms = 5_000;
+            cfg.flush_on_shutdown = flush_on_shutdown;
+
+            let runner = PipelineRunner::new(cfg, "pipe-cancel", mapper, Arc::clone(&store));
+            let mut source = ScriptedSource::new(
+                vec![
+                    Ok(make_pg_event(1, 10, 0, "e1")),
+                    Ok(make_pg_event(2, 20, 0, "e2")),
+                ],
+                Arc::clone(&timeline),
+            );
+            source.keep_open_after_events = true;
+            let target = ScriptedTarget::new(Arc::clone(&timeline));
+
+            let cancel = CancellationToken::new();
+            let cancel_trigger = cancel.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                cancel_trigger.cancel();
+            });
+
+            let stats = runner
+                .run(&mut source, &target, cancel, PipelineRunOptions::default())
+                .await
+                .unwrap();
+
+            assert_eq!(stats.stop_reason, PipelineStopReason::Cancelled);
+            if flush_on_shutdown {
+                assert_eq!(stats.batches_committed, 1);
+                assert_eq!(stats.events_applied, 2);
+                assert_eq!(*target.applied_seqs.lock().unwrap(), vec![1, 2]);
+                assert!(store.load().await.unwrap().is_some());
+            } else {
+                assert_eq!(stats.batches_committed, 0);
+                assert_eq!(stats.events_applied, 0);
+                assert!(target.applied_seqs.lock().unwrap().is_empty());
+                assert!(store.load().await.unwrap().is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn pipeline_batch_timeout_flushes_partial_batch_when_stream_pauses() {
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let store: Arc<dyn CheckpointStore> = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
+        let mut cfg = test_engine_config(100);
+        cfg.batch_timeout_ms = 25;
+        cfg.flush_on_shutdown = false;
+
+        let runner = PipelineRunner::new(cfg, "pipe-timeout", mapper, Arc::clone(&store));
+        let mut source = ScriptedSource::new(
+            vec![
+                Ok(make_pg_event(1, 10, 0, "e1")),
+                Ok(make_pg_event(2, 20, 0, "e2")),
+            ],
+            Arc::clone(&timeline),
+        );
+        source.keep_open_after_events = true;
+        let target = ScriptedTarget::new(Arc::clone(&timeline));
+
+        let cancel = CancellationToken::new();
+        let cancel_trigger = cancel.clone();
+        let store_c = Arc::clone(&store);
+        tokio::spawn(async move {
+            for _ in 0..50 {
+                if store_c.load().await.unwrap().is_some() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            cancel_trigger.cancel();
+        });
+
+        let stats = runner
+            .run(&mut source, &target, cancel, PipelineRunOptions::default())
+            .await
+            .unwrap();
+
+        assert_eq!(stats.stop_reason, PipelineStopReason::Cancelled);
+        assert_eq!(stats.batches_committed, 1);
+        assert_eq!(stats.events_applied, 2);
+        assert_eq!(*target.applied_seqs.lock().unwrap(), vec![1, 2]);
+        assert!(store.load().await.unwrap().is_some());
+    }
+}

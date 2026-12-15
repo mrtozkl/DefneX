@@ -1,0 +1,9 @@
+/target/
+**/*.rs.bk
+*.env
+secrets.env
+*.bak
+*.tmp
+checkpoint*.json
+.DS_Store
+Thumbs.db

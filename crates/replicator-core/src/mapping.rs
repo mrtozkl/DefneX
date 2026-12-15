@@ -1,0 +1,887 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::TableMappingConfig;
+use crate::error::{ReplicatorError, Result};
+use crate::model::{
+    CanonicalValue, CdcEvent, ChangeOp, DataModel, EngineKind, EntityRef, RecordKey,
+    ReplicationBatch, SourcePosition,
+};
+
+/// Replication direction across relational and document models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum MappingDirection {
+    R2R,
+    D2D,
+    R2D,
+    D2R,
+}
+
+impl MappingDirection {
+    pub fn from_engines(source: EngineKind, target: EngineKind) -> Self {
+        match (source.data_model(), target.data_model()) {
+            (DataModel::Relational, DataModel::Relational) => MappingDirection::R2R,
+            (DataModel::Document, DataModel::Document) => MappingDirection::D2D,
+            (DataModel::Relational, DataModel::Document) => MappingDirection::R2D,
+            (DataModel::Document, DataModel::Relational) => MappingDirection::D2R,
+        }
+    }
+}
+
+/// Mapped change operation delivered to a `TargetWriter`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum MappedChangeOp {
+    Insert {
+        after: BTreeMap<String, CanonicalValue>,
+    },
+    Update {
+        before: Option<BTreeMap<String, CanonicalValue>>,
+        after: BTreeMap<String, CanonicalValue>,
+        unset_fields: Vec<String>,
+        is_partial_diff: bool,
+    },
+    Delete {
+        before: Option<BTreeMap<String, CanonicalValue>>,
+    },
+}
+
+/// A single mapped event ready for target batch execution.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MappedRecord {
+    pub direction: MappingDirection,
+    pub target_entity: EntityRef,
+    pub key: RecordKey,
+    pub key_columns: Vec<String>,
+    pub document_id: String,
+    pub op: MappedChangeOp,
+    pub position: SourcePosition,
+    pub event_time_micros: Option<i64>,
+}
+
+/// Batch of mapped records ready for `TargetWriter::apply_batch`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MappedBatch {
+    pub batch_seq: u64,
+    pub records: Vec<MappedRecord>,
+    pub high_watermark: SourcePosition,
+    pub byte_size_estimate: usize,
+}
+
+/// Compiles entity mapping rules and transforms `CdcEvent`s across R2R, D2D, R2D, and D2R.
+#[derive(Debug, Clone)]
+pub struct SchemaMapper {
+    source_engine: EngineKind,
+    target_engine: EngineKind,
+    direction: MappingDirection,
+    exact_rules: BTreeMap<(Option<String>, String), TableMappingConfig>,
+    wildcard_rules: Vec<TableMappingConfig>,
+    default_passthrough: TableMappingConfig,
+    has_explicit_rules: bool,
+}
+
+impl SchemaMapper {
+    pub fn new(
+        source_engine: EngineKind,
+        target_engine: EngineKind,
+        mappings: Vec<TableMappingConfig>,
+    ) -> Self {
+        let direction = MappingDirection::from_engines(source_engine, target_engine);
+        let has_explicit_rules = !mappings.is_empty();
+        let mut exact_rules = BTreeMap::new();
+        let mut wildcard_rules = Vec::new();
+
+        for rule in mappings {
+            if rule.source_name == "*" {
+                wildcard_rules.push(rule);
+            } else {
+                let ns = rule
+                    .source_namespace
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(ToString::to_string);
+                exact_rules.insert((ns, rule.source_name.clone()), rule);
+            }
+        }
+
+        let default_passthrough = TableMappingConfig {
+            source_namespace: None,
+            source_name: "*".to_string(),
+            target_namespace: None,
+            target_name: "*".to_string(),
+            ..Default::default()
+        };
+
+        Self {
+            source_engine,
+            target_engine,
+            direction,
+            exact_rules,
+            wildcard_rules,
+            default_passthrough,
+            has_explicit_rules,
+        }
+    }
+
+    pub fn direction(&self) -> MappingDirection {
+        self.direction
+    }
+
+    pub fn source_engine(&self) -> EngineKind {
+        self.source_engine
+    }
+
+    pub fn target_engine(&self) -> EngineKind {
+        self.target_engine
+    }
+
+    pub fn map_batch(&self, batch: &ReplicationBatch) -> Result<MappedBatch> {
+        let mut records = Vec::with_capacity(batch.events.len());
+        for event in &batch.events {
+            records.push(self.map_event(event)?);
+        }
+        Ok(MappedBatch {
+            batch_seq: batch.batch_seq,
+            records,
+            high_watermark: batch.high_watermark.clone(),
+            byte_size_estimate: batch.byte_size_estimate,
+        })
+    }
+
+    pub fn map_event(&self, event: &CdcEvent) -> Result<MappedRecord> {
+        let rule = self.resolve_rule(&event.entity).ok_or_else(|| {
+            ReplicatorError::mapping(format!(
+                "no mapping rule found for source entity '{}'",
+                event.entity
+            ))
+        })?;
+
+        let target_entity = resolve_target_entity(&event.entity, rule);
+
+        match self.direction {
+            MappingDirection::R2R => self.map_r2r(event, rule, target_entity),
+            MappingDirection::D2D => self.map_d2d(event, rule, target_entity),
+            MappingDirection::R2D => self.map_r2d(event, rule, target_entity),
+            MappingDirection::D2R => self.map_d2r(event, rule, target_entity),
+        }
+    }
+
+    fn resolve_rule(&self, entity: &EntityRef) -> Option<&TableMappingConfig> {
+        let ns_norm = entity
+            .namespace
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
+
+        // 1. Exact (namespace, name)
+        if let Some(rule) = self.exact_rules.get(&(ns_norm.clone(), entity.name.clone())) {
+            return Some(rule);
+        }
+        // 2. Case-insensitive relational fallback for (namespace, name)
+        if self.source_engine.data_model() == DataModel::Relational {
+            for ((r_ns, r_name), rule) in &self.exact_rules {
+                let ns_match = match (r_ns.as_deref(), ns_norm.as_deref()) {
+                    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if ns_match && r_name.eq_ignore_ascii_case(&entity.name) {
+                    return Some(rule);
+                }
+            }
+        }
+        // 3. Name-only exact rule (source_namespace = None)
+        if let Some(rule) = self.exact_rules.get(&(None, entity.name.clone())) {
+            return Some(rule);
+        }
+        if self.source_engine.data_model() == DataModel::Relational {
+            for ((r_ns, r_name), rule) in &self.exact_rules {
+                if r_ns.is_none() && r_name.eq_ignore_ascii_case(&entity.name) {
+                    return Some(rule);
+                }
+            }
+        }
+        // 4. Namespace wildcard then global wildcard
+        if let Some(ns) = ns_norm.as_deref() {
+            if let Some(rule) = self.wildcard_rules.iter().find(|r| {
+                r.source_namespace
+                    .as_deref()
+                    .is_some_and(|rns| rns.eq_ignore_ascii_case(ns))
+            }) {
+                return Some(rule);
+            }
+        }
+        if let Some(rule) = self
+            .wildcard_rules
+            .iter()
+            .find(|r| r.source_namespace.is_none())
+        {
+            return Some(rule);
+        }
+
+        // 5. Default passthrough only if user provided zero explicit mappings
+        if !self.has_explicit_rules {
+            Some(&self.default_passthrough)
+        } else {
+            None
+        }
+    }
+
+    fn map_r2r(
+        &self,
+        event: &CdcEvent,
+        rule: &TableMappingConfig,
+        target_entity: EntityRef,
+    ) -> Result<MappedRecord> {
+        let mut key_fields = BTreeMap::new();
+        for (k, v) in &event.key.fields {
+            let target_col = resolve_relational_target_col(rule, k, true);
+            key_fields.insert(target_col, sanitize_relational_value(v.clone()));
+        }
+
+        let key_columns = if !rule.key_columns.is_empty() {
+            rule.key_columns.clone()
+        } else {
+            key_fields.keys().cloned().collect()
+        };
+
+        let is_col_kept = |target_col: &str| -> bool {
+            !(rule.drop_unmapped_columns
+                && !rule.mapped_columns.is_empty()
+                && !contains_ci(&rule.mapped_columns, target_col)
+                && !contains_ci(&key_columns, target_col))
+        };
+
+        let map_row = |row: &BTreeMap<String, CanonicalValue>| -> BTreeMap<String, CanonicalValue> {
+            let mut out = BTreeMap::new();
+            for (col, val) in row {
+                let target_col = resolve_relational_target_col(rule, col, true);
+                if !is_col_kept(&target_col) {
+                    continue;
+                }
+                out.insert(target_col, sanitize_relational_value(val.clone()));
+            }
+            out
+        };
+
+        let op = match &event.op {
+            ChangeOp::Insert { after } => MappedChangeOp::Insert {
+                after: map_row(after),
+            },
+            ChangeOp::Update {
+                before,
+                after,
+                unset_fields,
+                is_partial_diff,
+            } => {
+                let mut mapped_after = map_row(after);
+                let mut mapped_unset = Vec::with_capacity(unset_fields.len());
+                for field in unset_fields {
+                    let target_col = resolve_relational_target_col(rule, field, true);
+                    if !is_col_kept(&target_col) {
+                        continue;
+                    }
+                    mapped_unset.push(target_col.clone());
+                    if *is_partial_diff && !mapped_after.contains_key(&target_col) {
+                        mapped_after.insert(target_col, CanonicalValue::Null);
+                    }
+                }
+                MappedChangeOp::Update {
+                    before: before.as_ref().map(map_row),
+                    after: mapped_after,
+                    unset_fields: mapped_unset,
+                    is_partial_diff: *is_partial_diff,
+                }
+            }
+            ChangeOp::Delete { before } => MappedChangeOp::Delete {
+                before: before.as_ref().map(map_row),
+            },
+        };
+
+        // Ensure key_fields has all configured key_columns (resolving from after/before if needed)
+        for pk in &key_columns {
+            if lookup_ci(&key_fields, pk).is_none() {
+                let candidate = match &op {
+                    MappedChangeOp::Insert { after } | MappedChangeOp::Update { after, .. } => {
+                        lookup_ci(after, pk).cloned()
+                    }
+                    MappedChangeOp::Delete { before } => {
+                        before.as_ref().and_then(|b| lookup_ci(b, pk).cloned())
+                    }
+                };
+                if let Some(val) = candidate {
+                    key_fields.insert(pk.clone(), val);
+                }
+            }
+        }
+
+        let key = RecordKey::new(key_fields, event.key.document_id.clone());
+        let document_id = key.to_canonical_doc_id();
+
+        Ok(MappedRecord {
+            direction: MappingDirection::R2R,
+            target_entity,
+            key,
+            key_columns,
+            document_id,
+            op,
+            position: event.position.clone(),
+            event_time_micros: event.event_time_micros,
+        })
+    }
+
+    fn map_d2d(
+        &self,
+        event: &CdcEvent,
+        rule: &TableMappingConfig,
+        target_entity: EntityRef,
+    ) -> Result<MappedRecord> {
+        let doc_id = event.key.to_canonical_doc_id();
+        let key = if event.key.document_id.is_some() {
+            event.key.clone()
+        } else {
+            RecordKey::new(event.key.fields.clone(), Some(doc_id.clone()))
+        };
+
+        let map_doc = |doc: &BTreeMap<String, CanonicalValue>, include_meta: bool| -> BTreeMap<String, CanonicalValue> {
+            let mut out = BTreeMap::new();
+            for (k, v) in doc {
+                let target_k = resolve_column_rename(&rule.column_renames, k, false);
+                out.insert(target_k, v.clone());
+            }
+            if let Some(id_field) = &rule.doc_id_field {
+                out.entry(id_field.clone())
+                    .or_insert_with(|| CanonicalValue::String(doc_id.clone()));
+            } else if self.target_engine == EngineKind::MongoDb {
+                out.entry("_id".to_string())
+                    .or_insert_with(|| CanonicalValue::String(doc_id.clone()));
+            }
+            if include_meta && rule.embed_cdc_meta {
+                out.insert("_cdc_meta".to_string(), build_cdc_meta(event));
+            }
+            out
+        };
+
+        let op = match &event.op {
+            ChangeOp::Insert { after } => MappedChangeOp::Insert {
+                after: map_doc(after, true),
+            },
+            ChangeOp::Update {
+                before,
+                after,
+                unset_fields,
+                is_partial_diff,
+            } => {
+                let mapped_after = map_doc(after, !*is_partial_diff);
+                let mapped_unset = unset_fields
+                    .iter()
+                    .map(|f| resolve_column_rename(&rule.column_renames, f, false))
+                    .collect();
+                MappedChangeOp::Update {
+                    before: before.as_ref().map(|b| map_doc(b, false)),
+                    after: mapped_after,
+                    unset_fields: mapped_unset,
+                    is_partial_diff: *is_partial_diff,
+                }
+            }
+            ChangeOp::Delete { before } => MappedChangeOp::Delete {
+                before: before.as_ref().map(|b| map_doc(b, false)),
+            },
+        };
+
+        Ok(MappedRecord {
+            direction: MappingDirection::D2D,
+            target_entity,
+            key,
+            key_columns: vec!["_id".to_string()],
+            document_id: doc_id,
+            op,
+            position: event.position.clone(),
+            event_time_micros: event.event_time_micros,
+        })
+    }
+
+    fn map_r2d(
+        &self,
+        event: &CdcEvent,
+        rule: &TableMappingConfig,
+        target_entity: EntityRef,
+    ) -> Result<MappedRecord> {
+        let doc_id = event.key.to_canonical_doc_id();
+        let unflatten_sep = rule
+            .unflatten_separator
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".");
+
+        let build_doc = |row: &BTreeMap<String, CanonicalValue>, include_key_and_meta: bool| -> BTreeMap<String, CanonicalValue> {
+            let mut out = BTreeMap::new();
+            for (col, val) in row {
+                let mapped_name = resolve_column_rename(&rule.column_renames, col, true);
+                if rule.unflatten_dot_paths {
+                    insert_nested_path(&mut out, &mapped_name, unflatten_sep, val.clone());
+                } else {
+                    out.insert(mapped_name, val.clone());
+                }
+            }
+            if include_key_and_meta {
+                for (pk_col, pk_val) in &event.key.fields {
+                    let mapped_pk = resolve_column_rename(&rule.column_renames, pk_col, true);
+                    if rule.unflatten_dot_paths {
+                        if !has_nested_path(&out, &mapped_pk, unflatten_sep) {
+                            insert_nested_path(&mut out, &mapped_pk, unflatten_sep, pk_val.clone());
+                        }
+                    } else {
+                        out.entry(mapped_pk).or_insert_with(|| pk_val.clone());
+                    }
+                }
+                if let Some(id_field) = &rule.doc_id_field {
+                    out.entry(id_field.clone())
+                        .or_insert_with(|| CanonicalValue::String(doc_id.clone()));
+                } else if self.target_engine == EngineKind::MongoDb {
+                    out.entry("_id".to_string())
+                        .or_insert_with(|| CanonicalValue::String(doc_id.clone()));
+                }
+                if rule.embed_cdc_meta {
+                    out.insert("_cdc_meta".to_string(), build_cdc_meta(event));
+                }
+            }
+            out
+        };
+
+        let op = match &event.op {
+            ChangeOp::Insert { after } => MappedChangeOp::Insert {
+                after: build_doc(after, true),
+            },
+            ChangeOp::Update {
+                before,
+                after,
+                unset_fields,
+                is_partial_diff,
+            } => {
+                let mapped_after = build_doc(after, !*is_partial_diff);
+                let mapped_unset = unset_fields
+                    .iter()
+                    .map(|f| resolve_column_rename(&rule.column_renames, f, true))
+                    .collect();
+                MappedChangeOp::Update {
+                    before: before.as_ref().map(|b| build_doc(b, false)),
+                    after: mapped_after,
+                    unset_fields: mapped_unset,
+                    is_partial_diff: *is_partial_diff,
+                }
+            }
+            ChangeOp::Delete { before } => MappedChangeOp::Delete {
+                before: before.as_ref().map(|b| build_doc(b, false)),
+            },
+        };
+
+        let key = RecordKey::new(event.key.fields.clone(), Some(doc_id.clone()));
+        Ok(MappedRecord {
+            direction: MappingDirection::R2D,
+            target_entity,
+            key,
+            key_columns: vec!["_id".to_string()],
+            document_id: doc_id,
+            op,
+            position: event.position.clone(),
+            event_time_micros: event.event_time_micros,
+        })
+    }
+
+    fn map_d2r(
+        &self,
+        event: &CdcEvent,
+        rule: &TableMappingConfig,
+        target_entity: EntityRef,
+    ) -> Result<MappedRecord> {
+        let doc_id = event.key.to_canonical_doc_id();
+        let flatten_sep = rule
+            .flatten_separator
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("_");
+        let max_depth = rule.max_flatten_depth.unwrap_or(8);
+
+        let pk_col = rule
+            .doc_id_column
+            .clone()
+            .or_else(|| {
+                if rule.key_columns.len() == 1 {
+                    Some(rule.key_columns[0].clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| "doc_id".to_string());
+
+        let key_columns = if !rule.key_columns.is_empty() {
+            rule.key_columns.clone()
+        } else {
+            vec![pk_col.clone()]
+        };
+
+        let mapped_whitelist: Option<BTreeSet<String>> = if rule.mapped_columns.is_empty() {
+            None
+        } else {
+            Some(
+                rule.mapped_columns
+                    .iter()
+                    .map(|s| s.to_ascii_lowercase())
+                    .collect(),
+            )
+        };
+
+        let flatten_doc = |doc: &BTreeMap<String, CanonicalValue>, include_pk: bool| -> BTreeMap<String, CanonicalValue> {
+            let mut flat = BTreeMap::new();
+            let mut overflow = BTreeMap::new();
+
+            flatten_map_into(
+                doc,
+                "",
+                1,
+                max_depth,
+                flatten_sep,
+                &mut flat,
+                &mut overflow,
+                rule.overflow_json_column.is_some(),
+            );
+
+            let mut out = BTreeMap::new();
+            for (raw_col, val) in flat {
+                let target_col = resolve_relational_target_col(rule, &raw_col, false);
+                let is_pk = contains_ci(&key_columns, &target_col);
+                let allowed = match &mapped_whitelist {
+                    Some(wl) => is_pk || wl.contains(&target_col.to_ascii_lowercase()),
+                    None => true,
+                };
+                if allowed {
+                    out.insert(target_col, sanitize_relational_value(val));
+                } else if rule.overflow_json_column.is_some() {
+                    overflow.insert(target_col, val);
+                } else if !rule.drop_unmapped_columns {
+                    out.insert(target_col, sanitize_relational_value(val));
+                }
+            }
+
+            if let Some(overflow_col) = &rule.overflow_json_column {
+                if !overflow.is_empty() {
+                    let json_val = CanonicalValue::Document(overflow).to_json_value();
+                    out.insert(
+                        overflow_col.clone(),
+                        CanonicalValue::String(serde_json::to_string(&json_val).unwrap_or_default()),
+                    );
+                }
+            }
+
+            if include_pk && lookup_ci(&out, &pk_col).is_none() && key_columns.len() == 1 {
+                out.insert(pk_col.clone(), CanonicalValue::String(doc_id.clone()));
+            }
+            out
+        };
+
+        let op = match &event.op {
+            ChangeOp::Insert { after } => MappedChangeOp::Insert {
+                after: flatten_doc(after, true),
+            },
+            ChangeOp::Update {
+                before,
+                after,
+                unset_fields,
+                is_partial_diff,
+            } => {
+                let mut mapped_after = flatten_doc(after, !*is_partial_diff);
+                let mut mapped_unset = Vec::with_capacity(unset_fields.len());
+                for field_path in unset_fields {
+                    let flattened_path = field_path.replace('.', flatten_sep);
+                    let target_col = resolve_relational_target_col(rule, &flattened_path, false);
+                    let allowed = match &mapped_whitelist {
+                        Some(wl) => {
+                            contains_ci(&key_columns, &target_col)
+                                || wl.contains(&target_col.to_ascii_lowercase())
+                        }
+                        None => true,
+                    };
+                    let keep = allowed
+                        || (rule.overflow_json_column.is_none() && !rule.drop_unmapped_columns);
+                    if keep {
+                        mapped_unset.push(target_col.clone());
+                        if *is_partial_diff && !mapped_after.contains_key(&target_col) {
+                            mapped_after.insert(target_col, CanonicalValue::Null);
+                        }
+                    }
+                }
+                MappedChangeOp::Update {
+                    before: before.as_ref().map(|b| flatten_doc(b, false)),
+                    after: mapped_after,
+                    unset_fields: mapped_unset,
+                    is_partial_diff: *is_partial_diff,
+                }
+            }
+            ChangeOp::Delete { before } => MappedChangeOp::Delete {
+                before: before.as_ref().map(|b| flatten_doc(b, false)),
+            },
+        };
+
+        // Build target RecordKey for relational WHERE / MERGE ON predicate.
+        let mut target_key_fields = BTreeMap::new();
+        if key_columns.len() == 1 && key_columns[0] == pk_col {
+            target_key_fields.insert(pk_col.clone(), CanonicalValue::String(doc_id.clone()));
+        } else {
+            for kc in &key_columns {
+                if let Some((_, val)) = event
+                    .key
+                    .fields
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(kc))
+                {
+                    target_key_fields.insert(kc.clone(), sanitize_relational_value(val.clone()));
+                } else {
+                    let from_op = match &op {
+                        MappedChangeOp::Insert { after } | MappedChangeOp::Update { after, .. } => {
+                            lookup_ci(after, kc).cloned()
+                        }
+                        MappedChangeOp::Delete { before } => {
+                            before.as_ref().and_then(|b| lookup_ci(b, kc).cloned())
+                        }
+                    };
+                    if let Some(val) = from_op {
+                        target_key_fields.insert(kc.clone(), val);
+                    } else if kc == &pk_col {
+                        target_key_fields
+                            .insert(kc.clone(), CanonicalValue::String(doc_id.clone()));
+                    } else {
+                        return Err(ReplicatorError::mapping(format!(
+                            "unable to resolve D2R key column '{kc}' for document '{doc_id}'"
+                        )));
+                    }
+                }
+            }
+        }
+
+        Ok(MappedRecord {
+            direction: MappingDirection::D2R,
+            target_entity,
+            key: RecordKey::new(target_key_fields, Some(doc_id.clone())),
+            key_columns,
+            document_id: doc_id,
+            op,
+            position: event.position.clone(),
+            event_time_micros: event.event_time_micros,
+        })
+    }
+}
+
+fn resolve_target_entity(source: &EntityRef, rule: &TableMappingConfig) -> EntityRef {
+    let target_name = if rule.target_name == "*" {
+        source.name.clone()
+    } else {
+        rule.target_name.clone()
+    };
+    let target_ns = rule
+        .target_namespace
+        .clone()
+        .or_else(|| source.namespace.clone());
+    EntityRef::new(target_ns, target_name)
+}
+
+fn resolve_column_rename_opt(
+    renames: &BTreeMap<String, String>,
+    col: &str,
+    case_insensitive: bool,
+) -> Option<String> {
+    if let Some(mapped) = renames.get(col) {
+        return Some(mapped.clone());
+    }
+    if case_insensitive {
+        if let Some((_, mapped)) = renames
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(col))
+        {
+            return Some(mapped.clone());
+        }
+    }
+    None
+}
+
+fn resolve_column_rename(
+    renames: &BTreeMap<String, String>,
+    col: &str,
+    case_insensitive: bool,
+) -> String {
+    resolve_column_rename_opt(renames, col, case_insensitive).unwrap_or_else(|| col.to_string())
+}
+
+fn resolve_relational_target_col(
+    rule: &TableMappingConfig,
+    col: &str,
+    case_insensitive_rename: bool,
+) -> String {
+    if let Some(renamed) =
+        resolve_column_rename_opt(&rule.column_renames, col, case_insensitive_rename)
+    {
+        return renamed;
+    }
+    if let Some(canonical_pk) = rule
+        .key_columns
+        .iter()
+        .find(|k| k.eq_ignore_ascii_case(col))
+    {
+        return canonical_pk.clone();
+    }
+    if let Some(canonical_col) = rule
+        .mapped_columns
+        .iter()
+        .find(|m| m.eq_ignore_ascii_case(col))
+    {
+        return canonical_col.clone();
+    }
+    col.to_string()
+}
+
+fn lookup_ci<'a>(
+    map: &'a BTreeMap<String, CanonicalValue>,
+    key: &str,
+) -> Option<&'a CanonicalValue> {
+    map.get(key).or_else(|| {
+        map.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(key))
+            .map(|(_, v)| v)
+    })
+}
+
+fn contains_ci(list: &[String], target: &str) -> bool {
+    list.iter().any(|item| item.eq_ignore_ascii_case(target))
+}
+
+fn sanitize_relational_value(val: CanonicalValue) -> CanonicalValue {
+    match val {
+        CanonicalValue::Array(_) | CanonicalValue::Document(_) => {
+            let json = val.to_json_value();
+            CanonicalValue::String(serde_json::to_string(&json).unwrap_or_default())
+        }
+        other => other,
+    }
+}
+
+fn insert_nested_path(
+    root: &mut BTreeMap<String, CanonicalValue>,
+    path: &str,
+    sep: &str,
+    value: CanonicalValue,
+) {
+    let parts: Vec<&str> = path.split(sep).filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 1 {
+        root.insert(path.to_string(), value);
+        return;
+    }
+
+    let mut current = root;
+    for part in &parts[..parts.len() - 1] {
+        if !matches!(current.get(*part), Some(CanonicalValue::Document(_))) {
+            current.insert(
+                (*part).to_string(),
+                CanonicalValue::Document(BTreeMap::new()),
+            );
+        }
+        let Some(CanonicalValue::Document(inner)) = current.get_mut(*part) else {
+            unreachable!();
+        };
+        current = inner;
+    }
+    current.insert(parts[parts.len() - 1].to_string(), value);
+}
+
+fn has_nested_path(root: &BTreeMap<String, CanonicalValue>, path: &str, sep: &str) -> bool {
+    let parts: Vec<&str> = path.split(sep).filter(|p| !p.is_empty()).collect();
+    if parts.len() <= 1 {
+        return root.contains_key(path);
+    }
+    let mut current = root;
+    for (idx, part) in parts.iter().enumerate() {
+        let Some(val) = current.get(*part) else {
+            return false;
+        };
+        if idx == parts.len() - 1 {
+            return true;
+        }
+        match val {
+            CanonicalValue::Document(inner) => current = inner,
+            _ => return false,
+        }
+    }
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn flatten_map_into(
+    map: &BTreeMap<String, CanonicalValue>,
+    prefix: &str,
+    depth: usize,
+    max_depth: usize,
+    sep: &str,
+    flat: &mut BTreeMap<String, CanonicalValue>,
+    overflow: &mut BTreeMap<String, CanonicalValue>,
+    has_overflow_column: bool,
+) {
+    for (k, v) in map {
+        let key = if prefix.is_empty() {
+            k.clone()
+        } else {
+            format!("{prefix}{sep}{k}")
+        };
+
+        match v {
+            CanonicalValue::Document(nested) => {
+                if depth < max_depth {
+                    flatten_map_into(
+                        nested,
+                        &key,
+                        depth + 1,
+                        max_depth,
+                        sep,
+                        flat,
+                        overflow,
+                        has_overflow_column,
+                    );
+                } else if has_overflow_column {
+                    overflow.insert(key, v.clone());
+                } else {
+                    flat.insert(key, sanitize_relational_value(v.clone()));
+                }
+            }
+            CanonicalValue::Array(_) => {
+                if has_overflow_column {
+                    overflow.insert(key, v.clone());
+                } else {
+                    flat.insert(key, sanitize_relational_value(v.clone()));
+                }
+            }
+            other => {
+                flat.insert(key, other.clone());
+            }
+        }
+    }
+}
+
+fn build_cdc_meta(event: &CdcEvent) -> CanonicalValue {
+    let mut meta = BTreeMap::new();
+    meta.insert(
+        "source_engine".to_string(),
+        CanonicalValue::String(event.engine.as_str().to_string()),
+    );
+    meta.insert(
+        "source_entity".to_string(),
+        CanonicalValue::String(event.entity.qualified_name()),
+    );
+    meta.insert(
+        "seq_in_stream".to_string(),
+        CanonicalValue::UInt64(event.seq_in_stream),
+    );
+    if let Some(ts) = event.event_time_micros {
+        meta.insert("event_time_micros".to_string(), CanonicalValue::Int64(ts));
+    }
+    CanonicalValue::Document(meta)
+}

@@ -1,0 +1,102 @@
+image:
+  repository: defnex
+  pullPolicy: IfNotPresent
+  tag: "0.1.0"
+
+# Control Plane UI Pod
+controlPlane:
+  enabled: true
+  replicaCount: 1
+  autoStart: false
+  service:
+    type: ClusterIP
+    port: 8080
+  persistence:
+    enabled: true
+    storageClass: ""
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: defnex.local
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Prometheus metrics collection (shared across Control Plane and all independent Job Pods)
+prometheus:
+  metricsPort: 9090
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+    additionalLabels: {}
+
+# Sensitive credentials stored in Kubernetes Secret (never in ConfigMap).
+existingSecret: ""
+secrets:
+  DEFNEX_DB_ORACLE_PROD_PASSWORD: "change-me-oracle"
+  DEFNEX_DB_PG_ANALYTICS_PASSWORD: "change-me-pg"
+
+# Multi-database and multi-job definitions stored in ConfigMap (defnex.toml).
+# Each enabled job in workspace.jobs runs in its own independent Pod!
+workspace:
+  rawToml: ""
+  databases:
+    oracle-prod:
+      engine: oracle
+      host: oracle-src.db.svc.cluster.local
+      port: 1521
+      service_name: ORCLPDB1
+      username: cdc_user
+      password: "${DEFNEX_DB_ORACLE_PROD_PASSWORD}"
+    pg-analytics:
+      engine: postgres
+      host: postgres-dst.db.svc.cluster.local
+      port: 5432
+      database: analytics
+      username: postgres
+      password: "${DEFNEX_DB_PG_ANALYTICS_PASSWORD}"
+  jobs:
+    - job_id: orders-sync
+      enabled: true
+      source_db_id: oracle-prod
+      target_db_id: pg-analytics
+      checkpoint_path: /var/lib/defnex/orders-sync-cp.json
+      checkpointSize: 1Gi
+      storageClass: ""
+      engine:
+        batch_size: 500
+        batch_timeout_ms: 250
+        channel_capacity: 4096
+        max_batch_bytes: 8388608
+      source_options:
+        schemas: ["APP"]
+        tables: ["ORDERS"]
+      target_options:
+        default_schema: public
+        auto_create_target: true
+      mappings:
+        - source_namespace: APP
+          source_name: ORDERS
+          target_namespace: public
+          target_name: orders
+          key_columns: ["ID"]
+          embed_cdc_meta: false
+      resources:
+        requests:
+          cpu: 100m
+          memory: 64Mi
+        limits:
+          cpu: 1000m
+          memory: 512Mi

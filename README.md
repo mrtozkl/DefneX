@@ -1,0 +1,104 @@
+# Defnex CDC
+
+**Defnex** is a high-performance, standalone Rust Change Data Capture (CDC) and mini-batch replication engine with durable checkpointing, cross-model schema mapping, a built-in Web Control UI, Prometheus observability, and Kubernetes/Helm multi-pod deployment support.
+
+---
+
+## Supported Engines
+
+### CDC Sources (Native Change Data Capture)
+| Engine | Native CDC Mechanism | Data Model |
+|---|---|---|
+| **Oracle** | LogMiner (`V$LOGMNR_CONTENTS`) + `SQL_REDO` parser (pure Rust via `oracle-rs`) | Relational |
+| **PostgreSQL** | Logical Replication WAL (`pgoutput` / `test_decoding` + `StandbyStatusUpdate`) | Relational |
+| **MSSQL** | SQL Server CDC (`tiberius` polling + LSN tracking) | Relational |
+| **MongoDB** | Oplog (`local.oplog.rs` tailable cursor) | Document |
+| **Couchbase** | Custom async Memcached Binary DCP client (with Snappy & XATTR support) | Document |
+
+### Targets (Any-to-Any + Lakehouse Sinks)
+- **Databases**: Oracle, PostgreSQL, MSSQL, MongoDB, Couchbase (supporting `R2R`, `D2D`, `R2D`, and `D2R` cross-model mapping)
+- **Object Storage**: **Amazon S3 / MinIO / S3-compatible** (pure-Rust AWS SigV4 `PutObject`, JSONL CDC batches)
+- **Lakehouse**: **Apache Iceberg** backed by **Apache Polaris REST Catalog** (OAuth2 `client_credentials`, auto-create namespaces/tables, S3 data/manifest upload, atomic snapshot commits)
+
+---
+
+## Key Features
+
+- **Checkpointed Mini-Batch Engine**: Configurable `batch_size`, `batch_timeout_ms`, and `max_batch_bytes` with strict `apply_batch -> checkpoint save (atomic .bak + CRC32) -> source ack` ordering for zero-loss resume.
+- **Multi-Database & Multi-Job Control Plane (`defnex ui`)**:
+  - Define **N databases**, **N table/collection mappings**, and **N independent replication jobs** from a single Web UI.
+  - Start/stop jobs independently, inspect/reset checkpoints, and view live Prometheus metrics.
+- **Strict Secret Separation**:
+  - Passwords, S3 keys, and Polaris client secrets are never written to `ConfigMap`s or `pipeline.toml` / `defnex.toml`.
+  - Uses `${VAR}`, `${VAR:-default}`, and `${file:/path}` interpolation, backed locally by `secrets.env` and in Kubernetes by `Secret`s.
+- **Kubernetes & Helm Multi-Pod Architecture (`charts/defnex`)**:
+  - Each enabled replication job runs in its **own independent Pod** (`Deployment` + `PVC` for checkpoints + `ConfigMap` + `Service`).
+  - Shared `Secret` for database/lakehouse credentials.
+- **Prometheus Observability (`/metrics`)**:
+  - Exposes `defnex_pipeline_up`, `defnex_batches_committed_total`, `defnex_events_applied_total`, `defnex_upserts_total`, `defnex_deletes_total`, `defnex_batch_errors_total`, and batch duration metrics on both `defnex ui` and `defnex run --metrics-bind 0.0.0.0:9090`.
+  - Includes `prometheus.io/scrape` annotations and an optional `ServiceMonitor` for Prometheus Operator.
+
+---
+
+## Workspace Structure
+
+```text
+├── crates/
+│   ├── replicator-core/        # Canonical CDC models, SchemaMapper, Config, Secrets, WorkspaceConfig
+│   ├── replicator-engine/      # BatchAccumulator, FileCheckpointStore, PipelineRunner, Prometheus Metrics
+│   ├── replicator-connectors/  # Oracle, Postgres, MSSQL, MongoDB, Couchbase, S3, Iceberg/Polaris
+│   ├── replicator-cli/         # `defnex` binary, CLI subcommands, Axum Web Control UI
+│   └── replicator-tests/       # Protocol decoders, 25-pair matrix, checkpoint/resume, benchmarks
+├── charts/defnex/              # Helm chart (Control Plane UI + per-job independent worker Pods)
+└── Dockerfile                  # Multi-stage production container image
+```
+
+---
+
+## Quick Start
+
+### 1. Build Release Binary
+```bash
+cargo build --release --bin defnex
+```
+
+### 2. Launch the Web Control UI
+```bash
+./target/release/defnex ui --config defnex.toml --secrets secrets.env --bind 0.0.0.0:8080
+```
+Open `http://127.0.0.1:8080` to configure databases, table mappings, replication jobs, inspect `/metrics`, and export Kubernetes YAML manifests.
+
+### 3. Run a Single Job (Headless / Worker Pod Mode)
+```bash
+./target/release/defnex run --workspace defnex.toml --job orders-sync --secrets secrets.env --metrics-bind 0.0.0.0:9090
+```
+
+### 4. Export Kubernetes Manifests
+```bash
+./target/release/defnex export-k8s --workspace defnex.toml --secrets secrets.env --namespace defnex > k8s-manifests.yaml
+```
+
+### 5. Deploy with Helm
+```bash
+helm install defnex ./charts/defnex --namespace defnex --create-namespace
+```
+
+---
+
+## Testing & Benchmarks
+
+```bash
+# Clippy check
+cargo clippy --workspace --all-targets -- -D warnings
+
+# Run all unit & integration tests
+cargo test --workspace
+
+# Run mini-batch pipeline benchmarks
+cargo bench -p replicator-tests --bench pipeline_bench
+```
+
+---
+
+## License
+Dual-licensed under `MIT OR Apache-2.0`.

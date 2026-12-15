@@ -1,0 +1,131 @@
+{{- $root := . -}}
+{{- range $job := .Values.workspace.jobs }}
+{{- if (default true $job.enabled) }}
+{{- $jobSlug := $job.job_id | lower | replace "_" "-" | trunc 48 | trimSuffix "-" -}}
+{{- $resName := printf "%s-job-%s" (include "defnex.fullname" $root) $jobSlug -}}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $resName }}-cp
+  labels:
+    {{- include "defnex.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: worker
+    defnex.io/job: {{ $jobSlug | quote }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if $job.storageClass }}
+  storageClassName: {{ $job.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ default "1Gi" $job.checkpointSize | quote }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $resName }}
+  labels:
+    {{- include "defnex.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: worker
+    defnex.io/job: {{ $jobSlug | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "defnex.selectorLabels" $root | nindent 6 }}
+      defnex.io/job: {{ $jobSlug | quote }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") $root | sha256sum }}
+        checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") $root | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: {{ $root.Values.prometheus.metricsPort | quote }}
+        prometheus.io/path: "/metrics"
+      labels:
+        {{- include "defnex.selectorLabels" $root | nindent 8 }}
+        app.kubernetes.io/component: worker
+        defnex.io/job: {{ $jobSlug | quote }}
+    spec:
+      securityContext:
+        fsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: defnex-worker
+          image: "{{ $root.Values.image.repository }}:{{ $root.Values.image.tag | default $root.Chart.AppVersion }}"
+          imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+          args:
+            - "run"
+            - "--workspace"
+            - "/etc/defnex/defnex.toml"
+            - "--job"
+            - {{ $job.job_id | quote }}
+            - "--metrics-bind"
+            - "0.0.0.0:{{ $root.Values.prometheus.metricsPort }}"
+          envFrom:
+            - secretRef:
+                name: {{ include "defnex.secretName" $root }}
+          ports:
+            - name: metrics
+              containerPort: {{ $root.Values.prometheus.metricsPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: metrics
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          volumeMounts:
+            - name: config
+              mountPath: /etc/defnex/defnex.toml
+              subPath: defnex.toml
+              readOnly: true
+            - name: checkpoints
+              mountPath: /var/lib/defnex
+          {{- if $job.resources }}
+          resources:
+            {{- toYaml $job.resources | nindent 12 }}
+          {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ include "defnex.fullname" $root }}-config
+        - name: checkpoints
+          persistentVolumeClaim:
+            claimName: {{ $resName }}-cp
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $resName }}
+  labels:
+    {{- include "defnex.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: worker
+    defnex.io/job: {{ $jobSlug | quote }}
+  annotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: {{ $root.Values.prometheus.metricsPort | quote }}
+    prometheus.io/path: "/metrics"
+spec:
+  type: ClusterIP
+  ports:
+    - port: {{ $root.Values.prometheus.metricsPort }}
+      targetPort: metrics
+      protocol: TCP
+      name: metrics
+  selector:
+    {{- include "defnex.selectorLabels" $root | nindent 4 }}
+    defnex.io/job: {{ $jobSlug | quote }}
+{{- end }}
+{{- end }}

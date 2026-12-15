@@ -1,0 +1,28 @@
+[package]
+name = "replicator-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bench]]
+name = "pipeline_bench"
+harness = false
+
+[dependencies]
+replicator-core.workspace = true
+replicator-engine.workspace = true
+replicator-connectors.workspace = true
+async-trait.workspace = true
+bson.workspace = true
+bytes.workspace = true
+chrono.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+snap.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

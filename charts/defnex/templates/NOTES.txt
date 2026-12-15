@@ -1,0 +1,16 @@
+Defnex CDC has been deployed!
+
+- ConfigMap (N databases, N jobs, N table mappings): {{ include "defnex.fullname" . }}-config
+- Secret (database passwords & URIs): {{ include "defnex.secretName" . }}
+- Independent Worker Pods (1 Deployment + PVC + Prometheus /metrics Service per enabled job):
+  {{- range .Values.workspace.jobs }}
+  {{- if (default true .enabled) }}
+  * {{ .job_id }} ({{ .source_db_id }} -> {{ .target_db_id }}) :metrics on port {{ $.Values.prometheus.metricsPort }}
+  {{- end }}
+  {{- end }}
+{{- if .Values.controlPlane.enabled }}
+
+To access the Defnex Control UI locally:
+  kubectl port-forward --namespace {{ .Release.Namespace }} svc/{{ include "defnex.fullname" . }}-ui 8080:{{ .Values.controlPlane.service.port }}
+  Then open http://127.0.0.1:8080
+{{- end }}

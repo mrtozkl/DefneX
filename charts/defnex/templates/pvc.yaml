@@ -1,0 +1,18 @@
+{{- if and .Values.controlPlane.enabled .Values.controlPlane.persistence.enabled }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "defnex.fullname" . }}-ui-cp
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: control-plane
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- if .Values.controlPlane.persistence.storageClass }}
+  storageClassName: {{ .Values.controlPlane.persistence.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.controlPlane.persistence.size | quote }}
+{{- end }}

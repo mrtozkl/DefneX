@@ -1,0 +1,324 @@
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use replicator_connectors::ConnectorRegistry;
+use replicator_core::{
+    CanonicalValue, CheckpointStore, CouchbaseTargetConfig, EngineConfig, EngineKind, EntityRef,
+    MongoTargetConfig, MssqlTargetConfig, OracleTargetConfig, PostgresTargetConfig, SchemaMapper,
+    TableMappingConfig, TargetConfig, TargetWriter, TlsConfig,
+};
+use replicator_engine::{FileCheckpointStore, PipelineRunOptions, PipelineRunner, PipelineStopReason};
+use replicator_tests::{
+    build_canonical_harness_source, lookup_ci, print_coverage_summary, probe_all_live_endpoints,
+    report_coverage, CoverageEntry, CoverageMode, LiveProbeResult, RecordingTargetWriter,
+};
+use tokio_util::sync::CancellationToken;
+
+struct TestTempDir {
+    path: PathBuf,
+}
+
+impl TestTempDir {
+    fn new(prefix: &str) -> Self {
+        static COUNTER: AtomicU64 = AtomicU64::new(1);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("{prefix}_{}_{n}", std::process::id()));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn build_live_target_config(probe: &LiveProbeResult) -> Option<TargetConfig> {
+    let raw = probe.configured_value.as_deref()?;
+    match probe.engine {
+        EngineKind::Postgres => Some(TargetConfig::Postgres(PostgresTargetConfig {
+            connection_string: Some(raw.to_string()),
+            host: None,
+            port: None,
+            database: None,
+            username: None,
+            password: None,
+            default_schema: Some("public".to_string()),
+            auto_create_target: true,
+            max_params_per_stmt: 16_000,
+            tls: TlsConfig::default(),
+        })),
+        EngineKind::MongoDb => Some(TargetConfig::MongoDb(MongoTargetConfig {
+            uri: raw.to_string(),
+            database: "replicator_live_test".to_string(),
+            ordered_writes: true,
+            auto_create_target: true,
+            tls: TlsConfig::default(),
+        })),
+        EngineKind::Mssql => {
+            let (host, port, database, username, password) = parse_kv_dsn(raw, 1433, "master", "sa");
+            Some(TargetConfig::Mssql(MssqlTargetConfig {
+                host,
+                port,
+                database,
+                username,
+                password,
+                default_schema: Some("dbo".to_string()),
+                trust_server_certificate: true,
+                auto_create_target: true,
+                max_params_per_stmt: 1800,
+                tls: TlsConfig::default(),
+            }))
+        }
+        EngineKind::Oracle => {
+            let (host, port, service_name, username, password) =
+                parse_oracle_dsn(raw, 1521, "FREEPDB1", "system");
+            Some(TargetConfig::Oracle(OracleTargetConfig {
+                host,
+                port,
+                service_name,
+                username,
+                password,
+                default_schema: None,
+                auto_create_target: true,
+                tls: TlsConfig::default(),
+            }))
+        }
+        EngineKind::Couchbase => {
+            let (conn, bucket, user, pass) = parse_couchbase_dsn(raw);
+            Some(TargetConfig::Couchbase(CouchbaseTargetConfig {
+                connection_string: conn,
+                bucket,
+                username: user,
+                password: pass,
+                scope: Some("_default".to_string()),
+                collection: Some("_default".to_string()),
+                max_concurrency: 8,
+                tls: TlsConfig::default(),
+            }))
+        }
+        EngineKind::S3 | EngineKind::Iceberg => None,
+    }
+}
+
+fn parse_kv_dsn(
+    raw: &str,
+    default_port: u16,
+    default_db: &str,
+    default_user: &str,
+) -> (String, u16, String, String, String) {
+    let mut host = "127.0.0.1".to_string();
+    let mut port = default_port;
+    let mut db = default_db.to_string();
+    let mut user = default_user.to_string();
+    let mut pass = String::new();
+    for part in raw.split([';', ' ']) {
+        if let Some((k, v)) = part.split_once('=') {
+            match k.trim().to_ascii_lowercase().as_str() {
+                "host" | "server" => {
+                    if let Some((h, p)) = v.trim().split_once(',') {
+                        host = h.to_string();
+                        if let Ok(pn) = p.parse() {
+                            port = pn;
+                        }
+                    } else {
+                        host = v.trim().to_string();
+                    }
+                }
+                "port" => {
+                    if let Ok(pn) = v.trim().parse() {
+                        port = pn;
+                    }
+                }
+                "database" | "dbname" | "initial catalog" => db = v.trim().to_string(),
+                "user" | "uid" | "user id" | "username" => user = v.trim().to_string(),
+                "password" | "pwd" => pass = v.trim().to_string(),
+                _ => {}
+            }
+        }
+    }
+    (host, port, db, user, pass)
+}
+
+fn parse_oracle_dsn(
+    raw: &str,
+    default_port: u16,
+    default_service: &str,
+    default_user: &str,
+) -> (String, u16, String, String, String) {
+    let trimmed = raw
+        .trim()
+        .strip_prefix("oracle://")
+        .unwrap_or(raw.trim());
+    let (creds, host_part) = trimmed
+        .rsplit_once('@')
+        .map(|(c, h)| (Some(c), h))
+        .unwrap_or((None, trimmed));
+    let (user, pass) = match creds {
+        Some(c) => c
+            .split_once(':')
+            .map(|(u, p)| (u.to_string(), p.to_string()))
+            .unwrap_or_else(|| (c.to_string(), String::new())),
+        None => (default_user.to_string(), String::new()),
+    };
+    let (hp, service) = host_part
+        .split_once('/')
+        .map(|(h, s)| (h, s.to_string()))
+        .unwrap_or((host_part, default_service.to_string()));
+    let (host, port) = hp
+        .split_once(':')
+        .map(|(h, p)| (h.to_string(), p.parse().unwrap_or(default_port)))
+        .unwrap_or_else(|| (hp.to_string(), default_port));
+    (host, port, service, user, pass)
+}
+
+fn parse_couchbase_dsn(raw: &str) -> (String, String, String, String) {
+    let trimmed = raw.trim();
+    let without_scheme = trimmed
+        .strip_prefix("couchbase://")
+        .or_else(|| trimmed.strip_prefix("couchbases://"))
+        .unwrap_or(trimmed);
+    let (creds, rest) = without_scheme
+        .rsplit_once('@')
+        .map(|(c, r)| (Some(c), r))
+        .unwrap_or((None, without_scheme));
+    let (user, pass) = match creds {
+        Some(c) => c
+            .split_once(':')
+            .map(|(u, p)| (u.to_string(), p.to_string()))
+            .unwrap_or_else(|| (c.to_string(), String::new())),
+        None => ("Administrator".to_string(), "password".to_string()),
+    };
+    let (host, bucket) = rest
+        .split_once('/')
+        .map(|(h, b)| (h, b.to_string()))
+        .unwrap_or((rest, "default".to_string()));
+    (format!("couchbase://{host}"), bucket, user, pass)
+}
+
+#[tokio::test]
+async fn probe_live_databases_and_run_end_to_end_with_clean_harness_fallback() {
+    let probes = probe_all_live_endpoints().await;
+    let probe_map: HashMap<EngineKind, LiveProbeResult> =
+        probes.iter().map(|p| (p.engine, p.clone())).collect();
+
+    for probe in &probes {
+        println!(
+            "[PROBE] engine={} env_var={} reachable={} detail={}",
+            probe.engine, probe.env_var, probe.reachable, probe.detail
+        );
+    }
+
+    let pairs = [
+        (EngineKind::Postgres, EngineKind::Oracle, "live_or_harness_r2r_pg_oracle"),
+        (EngineKind::MongoDb, EngineKind::Couchbase, "live_or_harness_d2d_mongo_cb"),
+        (EngineKind::Mssql, EngineKind::MongoDb, "live_or_harness_r2d_mssql_mongo"),
+        (EngineKind::Oracle, EngineKind::Postgres, "live_or_harness_r2r_oracle_pg"),
+        (EngineKind::Couchbase, EngineKind::Mssql, "live_or_harness_d2r_cb_mssql"),
+    ];
+
+    let dir = TestTempDir::new("live_containers");
+    let mut coverage: Vec<CoverageEntry> = Vec::with_capacity(pairs.len());
+
+    for (src_engine, dst_engine, test_name) in pairs {
+        let mapping = TableMappingConfig {
+            source_namespace: None,
+            source_name: "*".to_string(),
+            target_namespace: Some("repl_test".to_string()),
+            target_name: "items".to_string(),
+            doc_id_column: Some("id".to_string()),
+            key_columns: vec!["id".to_string()],
+            mapped_columns: vec!["id".into(), "name".into(), "tier".into(), "amount".into()],
+            unflatten_dot_paths: true,
+            ..Default::default()
+        };
+        let mapper = Arc::new(SchemaMapper::new(src_engine, dst_engine, vec![mapping.clone()]));
+        let mut source = build_canonical_harness_source(src_engine, Arc::clone(&mapper));
+
+        let target_probe = probe_map.get(&dst_engine).expect("probe exists");
+        let live_writer: Option<Box<dyn TargetWriter>> = if target_probe.reachable {
+            if let Some(target_cfg) = build_live_target_config(target_probe) {
+                ConnectorRegistry::create_target(&target_cfg).await.ok()
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        let cp_store: Arc<dyn CheckpointStore> = Arc::new(FileCheckpointStore::new(
+            dir.path().join(format!("{test_name}.json")),
+        ));
+        let runner = PipelineRunner::new(
+            EngineConfig {
+                batch_size: 2,
+                batch_timeout_ms: 50,
+                channel_capacity: 64,
+                max_batch_bytes: 1024 * 1024,
+                flush_on_shutdown: true,
+                max_retries: 2,
+                retry_initial_ms: 5,
+                retry_max_ms: 20,
+            },
+            test_name,
+            mapper,
+            Arc::clone(&cp_store),
+        );
+
+        let mode = if let Some(writer) = live_writer.as_ref() {
+            let stats = runner
+                .run(
+                    source.as_mut(),
+                    writer.as_ref(),
+                    CancellationToken::new(),
+                    PipelineRunOptions {
+                        ensure_target_schema: true,
+                        mappings_for_schema: vec![mapping],
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect("live target pipeline run");
+            assert_eq!(stats.stop_reason, PipelineStopReason::SourceEof);
+            assert_eq!(stats.events_applied, 4);
+            CoverageMode::Live
+        } else {
+            let harness_writer = RecordingTargetWriter::new(dst_engine);
+            let stats = runner
+                .run(
+                    source.as_mut(),
+                    &harness_writer,
+                    CancellationToken::new(),
+                    PipelineRunOptions::default(),
+                )
+                .await
+                .expect("harness target pipeline run");
+            assert_eq!(stats.stop_reason, PipelineStopReason::SourceEof);
+            assert_eq!(stats.events_applied, 4);
+
+            let entity = EntityRef::new(Some("repl_test"), "items");
+            let rec = harness_writer
+                .get_record(&entity, "1")
+                .expect("updated record 1");
+            assert_eq!(
+                lookup_ci(&rec, "name"),
+                Some(&CanonicalValue::String("Alice-Updated".into()))
+            );
+            assert!(harness_writer.get_record(&entity, "2").is_none());
+            CoverageMode::Harness
+        };
+
+        coverage.push(report_coverage(test_name, src_engine, dst_engine, mode));
+    }
+
+    print_coverage_summary("live_containers", &coverage);
+    assert_eq!(coverage.len(), 5);
+}

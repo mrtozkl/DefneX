@@ -1,0 +1,360 @@
+use std::collections::BTreeMap;
+
+use async_trait::async_trait;
+use chrono::Utc;
+use hmac::{Hmac, Mac};
+use replicator_core::{
+    BatchApplyOutcome, CanonicalValue, EngineKind, MappedBatch, MappedChangeOp, ReplicatorError,
+    Result, S3TargetConfig, TargetWriter,
+};
+use serde_json::{json, Map, Value};
+use sha2::{Digest, Sha256};
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// S3 / S3-compatible object storage target writer using pure-Rust AWS SigV4.
+pub struct S3TargetWriter {
+    config: S3TargetConfig,
+    client: reqwest::Client,
+}
+
+impl S3TargetWriter {
+    pub async fn connect(config: S3TargetConfig) -> Result<Self> {
+        config.validate()?;
+        let client = reqwest::Client::builder()
+            .danger_accept_invalid_certs(config.tls.danger_accept_invalid_certs)
+            .build()
+            .map_err(|e| ReplicatorError::fatal(format!("failed to build S3 HTTP client: {e}")))?;
+        Ok(Self { config, client })
+    }
+
+    /// Build `(url, host_header, canonical_uri)` for a given S3 object key.
+    pub fn build_object_url(&self, key: &str) -> (String, String, String) {
+        let clean_key = key.trim_start_matches('/');
+        if let Some(ep) = self
+            .config
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let base = ep.trim_end_matches('/');
+            let host = base
+                .split("://")
+                .nth(1)
+                .unwrap_or(base)
+                .split('/')
+                .next()
+                .unwrap_or(base)
+                .to_string();
+            if self.config.path_style {
+                let canonical_uri = format!("/{}/{}", self.config.bucket, encode_s3_path(clean_key));
+                let url = format!("{base}{canonical_uri}");
+                (url, host, canonical_uri)
+            } else {
+                let scheme = base.split("://").next().unwrap_or("https");
+                let vhost = format!("{}.{}", self.config.bucket, host);
+                let canonical_uri = format!("/{}", encode_s3_path(clean_key));
+                let url = format!("{scheme}://{vhost}{canonical_uri}");
+                (url, vhost, canonical_uri)
+            }
+        } else if self.config.path_style {
+            let host = format!("s3.{}.amazonaws.com", self.config.region);
+            let canonical_uri = format!("/{}/{}", self.config.bucket, encode_s3_path(clean_key));
+            let url = format!("https://{host}{canonical_uri}");
+            (url, host, canonical_uri)
+        } else {
+            let host = format!("{}.s3.{}.amazonaws.com", self.config.bucket, self.config.region);
+            let canonical_uri = format!("/{}", encode_s3_path(clean_key));
+            let url = format!("https://{host}{canonical_uri}");
+            (url, host, canonical_uri)
+        }
+    }
+
+    /// Upload raw bytes to `s3://<bucket>/<key>` using AWS SigV4 `PutObject`.
+    pub async fn put_object(
+        &self,
+        key: &str,
+        body: Vec<u8>,
+        content_type: &str,
+    ) -> Result<String> {
+        let (url, host, canonical_uri) = self.build_object_url(key);
+        let now = Utc::now();
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date_stamp = now.format("%Y%m%d").to_string();
+        let payload_hash = hex::encode(Sha256::digest(&body));
+
+        let auth_header = sign_sigv4(
+            "PUT",
+            &canonical_uri,
+            &host,
+            &amz_date,
+            &date_stamp,
+            &self.config.region,
+            &self.config.access_key_id,
+            &self.config.secret_access_key,
+            self.config.session_token.as_deref(),
+            &payload_hash,
+        );
+
+        let mut req = self
+            .client
+            .put(&url)
+            .header("Host", &host)
+            .header("Content-Type", content_type)
+            .header("x-amz-date", &amz_date)
+            .header("x-amz-content-sha256", &payload_hash)
+            .header("Authorization", auth_header);
+
+        if let Some(tok) = &self.config.session_token {
+            req = req.header("x-amz-security-token", tok);
+        }
+
+        let resp = req
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| ReplicatorError::transient(format!("S3 PutObject request failed: {e}")))?;
+
+        let status = resp.status();
+        if !status.is_success() {
+            let err_body = resp.text().await.unwrap_or_default();
+            if status.is_server_error() || status.as_u16() == 429 {
+                return Err(ReplicatorError::transient(format!(
+                    "S3 PutObject transient HTTP {status}: {err_body}"
+                )));
+            }
+            return Err(ReplicatorError::fatal(format!(
+                "S3 PutObject failed HTTP {status}: {err_body}"
+            )));
+        }
+
+        Ok(format!(
+            "s3://{}/{}",
+            self.config.bucket,
+            key.trim_start_matches('/')
+        ))
+    }
+}
+
+#[async_trait]
+impl TargetWriter for S3TargetWriter {
+    fn engine(&self) -> EngineKind {
+        EngineKind::S3
+    }
+
+    async fn apply_batch(&self, batch: &MappedBatch) -> Result<BatchApplyOutcome> {
+        if batch.records.is_empty() {
+            return Ok(BatchApplyOutcome::default());
+        }
+
+        let mut grouped: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let mut upserts = 0usize;
+        let mut deletes = 0usize;
+
+        for rec in &batch.records {
+            let ns = rec
+                .target_entity
+                .namespace
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .unwrap_or("default")
+                .to_string();
+            let tbl = rec.target_entity.name.clone();
+
+            let line_obj = match &rec.op {
+                MappedChangeOp::Insert { after } => {
+                    upserts += 1;
+                    let mut map = canonical_map_to_json(after);
+                    map.insert("_cdc_op".to_string(), json!("INSERT"));
+                    map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
+                    Value::Object(map)
+                }
+                MappedChangeOp::Update { after, .. } => {
+                    upserts += 1;
+                    let mut map = canonical_map_to_json(after);
+                    map.insert("_cdc_op".to_string(), json!("UPDATE"));
+                    map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
+                    Value::Object(map)
+                }
+                MappedChangeOp::Delete { .. } => {
+                    deletes += 1;
+                    let mut map = canonical_map_to_json(&rec.key.fields);
+                    map.insert("_cdc_op".to_string(), json!("DELETE"));
+                    map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
+                    Value::Object(map)
+                }
+            };
+
+            let line = serde_json::to_string(&line_obj)?;
+            grouped.entry((ns, tbl)).or_default().push(line);
+        }
+
+        let base_prefix = self
+            .config
+            .prefix
+            .as_deref()
+            .map(|p| p.trim_matches('/'))
+            .filter(|p| !p.is_empty());
+
+        for ((ns, tbl), lines) in grouped {
+            let key = match base_prefix {
+                Some(p) => format!("{p}/{ns}/{tbl}/batch_{:020}.jsonl", batch.batch_seq),
+                None => format!("{ns}/{tbl}/batch_{:020}.jsonl", batch.batch_seq),
+            };
+            let payload = format!("{}\n", lines.join("\n")).into_bytes();
+            self.put_object(&key, payload, "application/x-ndjson")
+                .await?;
+        }
+
+        Ok(BatchApplyOutcome {
+            applied_events: batch.records.len(),
+            upserts,
+            deletes,
+        })
+    }
+}
+
+pub fn canonical_map_to_json(fields: &BTreeMap<String, CanonicalValue>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (k, v) in fields {
+        out.insert(k.clone(), canonical_to_json(v));
+    }
+    out
+}
+
+pub fn canonical_to_json(val: &CanonicalValue) -> Value {
+    match val {
+        CanonicalValue::Null => Value::Null,
+        CanonicalValue::Bool(b) => json!(b),
+        CanonicalValue::Int64(i) => json!(i),
+        CanonicalValue::UInt64(u) => json!(u),
+        CanonicalValue::Float64(f) => json!(f),
+        CanonicalValue::Decimal(s) | CanonicalValue::String(s) | CanonicalValue::Date(s) => {
+            json!(s)
+        }
+        CanonicalValue::TimestampMicros {
+            micros_utc,
+            tz_offset_secs,
+        } => json!({
+            "micros_utc": micros_utc,
+            "tz_offset_secs": tz_offset_secs,
+        }),
+        CanonicalValue::Bytes(b) => json!(hex::encode(b)),
+        CanonicalValue::Array(arr) => Value::Array(arr.iter().map(canonical_to_json).collect()),
+        CanonicalValue::Document(obj) => Value::Object(canonical_map_to_json(obj)),
+    }
+}
+
+fn encode_s3_path(path: &str) -> String {
+    path.split('/')
+        .map(|seg| {
+            let mut enc = String::with_capacity(seg.len());
+            for b in seg.bytes() {
+                if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                    enc.push(b as char);
+                } else {
+                    enc.push_str(&format!("%{:02X}", b));
+                }
+            }
+            enc
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn sign_sigv4(
+    method: &str,
+    canonical_uri: &str,
+    host: &str,
+    amz_date: &str,
+    date_stamp: &str,
+    region: &str,
+    access_key: &str,
+    secret_key: &str,
+    session_token: Option<&str>,
+    payload_hash: &str,
+) -> String {
+    let mut canonical_headers = format!(
+        "host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{amz_date}\n"
+    );
+    let mut signed_headers = "host;x-amz-content-sha256;x-amz-date".to_string();
+    if let Some(tok) = session_token {
+        canonical_headers.push_str(&format!("x-amz-security-token:{tok}\n"));
+        signed_headers.push_str(";x-amz-security-token");
+    }
+
+    let canonical_request = format!(
+        "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+    );
+    let canonical_req_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
+    let credential_scope = format!("{date_stamp}/{region}/s3/aws4_request");
+    let string_to_sign =
+        format!("AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{canonical_req_hash}");
+
+    let k_date = hmac_sha256(format!("AWS4{secret_key}").as_bytes(), date_stamp.as_bytes());
+    let k_region = hmac_sha256(&k_date, region.as_bytes());
+    let k_service = hmac_sha256(&k_region, b"s3");
+    let k_signing = hmac_sha256(&k_service, b"aws4_request");
+    let signature = hex::encode(hmac_sha256(&k_signing, string_to_sign.as_bytes()));
+
+    format!(
+        "AWS4-HMAC-SHA256 Credential={access_key}/{credential_scope}, SignedHeaders={signed_headers}, Signature={signature}"
+    )
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut mac = HmacSha256::new_from_slice(key).expect("HMAC can take key of any size");
+    mac.update(data);
+    mac.finalize().into_bytes().to_vec()
+}
+
+#[cfg(test)]
+mod tests {
+    use replicator_core::TlsConfig;
+
+    use super::*;
+
+    #[test]
+    fn s3_url_and_sigv4_signature_are_deterministic() {
+        let writer = S3TargetWriter {
+            config: S3TargetConfig {
+                bucket: "defnex-lake".to_string(),
+                prefix: Some("cdc".to_string()),
+                region: "eu-central-1".to_string(),
+                endpoint: Some("http://minio.local:9000".to_string()),
+                access_key_id: "AKIAEXAMPLE".to_string(),
+                secret_access_key: "SECRETEXAMPLE".to_string(),
+                session_token: None,
+                path_style: true,
+                format: "jsonl".to_string(),
+                tls: TlsConfig::default(),
+            },
+            client: reqwest::Client::new(),
+        };
+
+        let (url, host, uri) = writer.build_object_url("cdc/public/orders/batch_0001.jsonl");
+        assert_eq!(
+            url,
+            "http://minio.local:9000/defnex-lake/cdc/public/orders/batch_0001.jsonl"
+        );
+        assert_eq!(host, "minio.local:9000");
+        assert_eq!(uri, "/defnex-lake/cdc/public/orders/batch_0001.jsonl");
+
+        let auth = sign_sigv4(
+            "PUT",
+            &uri,
+            &host,
+            "20261215T100000Z",
+            "20261215",
+            "eu-central-1",
+            "AKIAEXAMPLE",
+            "SECRETEXAMPLE",
+            None,
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        );
+        assert!(auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261215/eu-central-1/s3/aws4_request"));
+        assert!(auth.contains("Signature="));
+    }
+}
