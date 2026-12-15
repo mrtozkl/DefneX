@@ -14,6 +14,8 @@
 | **MSSQL** | SQL Server CDC (`tiberius` polling + LSN tracking) | Relational |
 | **MongoDB** | Oplog (`local.oplog.rs` tailable cursor) | Document |
 | **Couchbase** | Custom async Memcached Binary DCP client (with Snappy & XATTR support) | Document |
+| **Amazon S3 / MinIO** | Incremental `ListObjectsV2` + `GetObject` (AWS SigV4) | Document |
+| **Apache Iceberg (Polaris)** | Polaris REST Catalog snapshot polling + S3 data reading | Relational |
 
 ### Targets (Any-to-Any + Lakehouse Sinks)
 - **Databases**: Oracle, PostgreSQL, MSSQL, MongoDB, Couchbase (supporting `R2R`, `D2D`, `R2D`, and `D2R` cross-model mapping)

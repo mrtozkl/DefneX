@@ -13,12 +13,12 @@ use replicator_core::{
 };
 
 pub use couchbase::{CouchbaseDcpSource, CouchbaseTargetWriter, DcpPacketStream};
-pub use iceberg::{IcebergTargetWriter, PolarisCatalogClient};
+pub use iceberg::{IcebergPolarisSource, IcebergTargetWriter, PolarisCatalogClient};
 pub use mongodb::{MongoOplogSource, MongoTargetWriter, OplogStream};
 pub use mssql::{MssqlCdcRowStream, MssqlCdcSource, MssqlTargetWriter};
 pub use oracle::{OracleLogMinerRowStream, OracleLogMinerSource, OracleTargetWriter};
 pub use postgres::{FrameStream, PostgresTargetWriter, PostgresWalSource};
-pub use s3::S3TargetWriter;
+pub use s3::{S3SourceReader, S3TargetWriter};
 
 /// Factory registry wiring all 5 native CDC source readers and target writers.
 pub struct ConnectorRegistry;
@@ -42,6 +42,10 @@ impl ConnectorRegistry {
             }
             SourceConfig::Couchbase(cfg) => {
                 Box::new(CouchbaseDcpSource::from_live(cfg.clone(), mapper))
+            }
+            SourceConfig::S3(cfg) => Box::new(S3SourceReader::from_live(cfg.clone(), mapper)),
+            SourceConfig::Iceberg(cfg) => {
+                Box::new(IcebergPolarisSource::from_live((**cfg).clone(), mapper))
             }
         };
         Ok(reader)

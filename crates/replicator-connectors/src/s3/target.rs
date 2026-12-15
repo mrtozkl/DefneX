@@ -87,6 +87,7 @@ impl S3TargetWriter {
         let auth_header = sign_sigv4(
             "PUT",
             &canonical_uri,
+            "",
             &host,
             &amz_date,
             &date_stamp,
@@ -134,6 +135,128 @@ impl S3TargetWriter {
             self.config.bucket,
             key.trim_start_matches('/')
         ))
+    }
+
+    /// Download raw bytes from `s3://<bucket>/<key>` using AWS SigV4 `GetObject`.
+    pub async fn get_object(&self, key: &str) -> Result<Vec<u8>> {
+        let (url, host, canonical_uri) = self.build_object_url(key);
+        let now = Utc::now();
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date_stamp = now.format("%Y%m%d").to_string();
+        let empty_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+        let auth_header = sign_sigv4(
+            "GET",
+            &canonical_uri,
+            "",
+            &host,
+            &amz_date,
+            &date_stamp,
+            &self.config.region,
+            &self.config.access_key_id,
+            &self.config.secret_access_key,
+            self.config.session_token.as_deref(),
+            empty_hash,
+        );
+
+        let mut req = self
+            .client
+            .get(&url)
+            .header("Host", &host)
+            .header("x-amz-date", &amz_date)
+            .header("x-amz-content-sha256", empty_hash)
+            .header("Authorization", auth_header);
+        if let Some(tok) = &self.config.session_token {
+            req = req.header("x-amz-security-token", tok);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| ReplicatorError::transient(format!("S3 GetObject failed: {e}")))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err(if status.is_server_error() || status.as_u16() == 429 {
+                ReplicatorError::transient(format!("S3 GetObject HTTP {status}: {err_body}"))
+            } else {
+                ReplicatorError::fatal(format!("S3 GetObject HTTP {status}: {err_body}"))
+            });
+        }
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| ReplicatorError::transient(format!("S3 GetObject body read failed: {e}")))
+    }
+
+    /// List object keys in the bucket using AWS SigV4 `ListObjectsV2`.
+    pub async fn list_objects(
+        &self,
+        prefix: Option<&str>,
+        start_after: Option<&str>,
+    ) -> Result<Vec<String>> {
+        let (base_url, host, canonical_uri) = self.build_object_url("");
+        let mut params: Vec<(&str, String)> = vec![("list-type", "2".to_string())];
+        if let Some(p) = prefix.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("prefix", p.to_string()));
+        }
+        if let Some(sa) = start_after.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("start-after", sa.to_string()));
+        }
+        params.sort_by(|a, b| a.0.cmp(b.0));
+
+        let canonical_query = params
+            .iter()
+            .map(|(k, v)| format!("{k}={}", encode_query_component(v)))
+            .collect::<Vec<_>>()
+            .join("&");
+
+        let url = format!("{base_url}?{canonical_query}");
+        let now = Utc::now();
+        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
+        let date_stamp = now.format("%Y%m%d").to_string();
+        let empty_hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+        let auth_header = sign_sigv4(
+            "GET",
+            &canonical_uri,
+            &canonical_query,
+            &host,
+            &amz_date,
+            &date_stamp,
+            &self.config.region,
+            &self.config.access_key_id,
+            &self.config.secret_access_key,
+            self.config.session_token.as_deref(),
+            empty_hash,
+        );
+
+        let mut req = self
+            .client
+            .get(&url)
+            .header("Host", &host)
+            .header("x-amz-date", &amz_date)
+            .header("x-amz-content-sha256", empty_hash)
+            .header("Authorization", auth_header);
+        if let Some(tok) = &self.config.session_token {
+            req = req.header("x-amz-security-token", tok);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| ReplicatorError::transient(format!("S3 ListObjectsV2 failed: {e}")))?;
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        if !status.is_success() {
+            return Err(if status.is_server_error() || status.as_u16() == 429 {
+                ReplicatorError::transient(format!("S3 ListObjectsV2 HTTP {status}: {body}"))
+            } else {
+                ReplicatorError::fatal(format!("S3 ListObjectsV2 HTTP {status}: {body}"))
+            });
+        }
+
+        Ok(parse_list_objects_xml(&body))
     }
 }
 
@@ -263,10 +386,66 @@ fn encode_s3_path(path: &str) -> String {
         .join("/")
 }
 
+fn encode_query_component(s: &str) -> String {
+    let mut enc = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            enc.push(b as char);
+        } else {
+            enc.push_str(&format!("%{:02X}", b));
+        }
+    }
+    enc
+}
+
+pub fn parse_list_objects_xml(xml: &str) -> Vec<String> {
+    let mut keys = Vec::new();
+    let mut rest = xml;
+    while let Some(start) = rest.find("<Key>") {
+        let after = &rest[start + 5..];
+        if let Some(end) = after.find("</Key>") {
+            keys.push(after[..end].to_string());
+            rest = &after[end + 6..];
+        } else {
+            break;
+        }
+    }
+    keys.sort();
+    keys
+}
+
+pub fn json_to_canonical_map(obj: &Map<String, Value>) -> BTreeMap<String, CanonicalValue> {
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        out.insert(k.clone(), json_to_canonical(v));
+    }
+    out
+}
+
+pub fn json_to_canonical(val: &Value) -> CanonicalValue {
+    match val {
+        Value::Null => CanonicalValue::Null,
+        Value::Bool(b) => CanonicalValue::Bool(*b),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                CanonicalValue::Int64(i)
+            } else if let Some(u) = n.as_u64() {
+                CanonicalValue::UInt64(u)
+            } else {
+                CanonicalValue::Float64(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Value::String(s) => CanonicalValue::String(s.clone()),
+        Value::Array(arr) => CanonicalValue::Array(arr.iter().map(json_to_canonical).collect()),
+        Value::Object(obj) => CanonicalValue::Document(json_to_canonical_map(obj)),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn sign_sigv4(
     method: &str,
     canonical_uri: &str,
+    canonical_query: &str,
     host: &str,
     amz_date: &str,
     date_stamp: &str,
@@ -286,7 +465,7 @@ pub fn sign_sigv4(
     }
 
     let canonical_request = format!(
-        "{method}\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
     );
     let canonical_req_hash = hex::encode(Sha256::digest(canonical_request.as_bytes()));
     let credential_scope = format!("{date_stamp}/{region}/s3/aws4_request");
@@ -345,6 +524,7 @@ mod tests {
         let auth = sign_sigv4(
             "PUT",
             &uri,
+            "",
             &host,
             "20261215T100000Z",
             "20261215",

@@ -1,3 +1,5 @@
+pub mod source;
 pub mod target;
 
+pub use source::S3SourceReader;
 pub use target::S3TargetWriter;

@@ -5,10 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::{
     CheckpointConfig, CouchbaseSourceConfig, CouchbaseTargetConfig, EngineConfig,
-    IcebergTargetConfig, MongoSourceConfig, MongoTargetConfig, MssqlSourceConfig,
-    MssqlTargetConfig, OracleSourceConfig, OracleTargetConfig, PipelineConfig,
-    PolarisCatalogConfig, PostgresSourceConfig, PostgresTargetConfig, S3TargetConfig, SourceConfig,
-    TableMappingConfig, TargetConfig, TlsConfig,
+    IcebergSourceConfig, IcebergTargetConfig, MongoSourceConfig, MongoTargetConfig,
+    MssqlSourceConfig, MssqlTargetConfig, OracleSourceConfig, OracleTargetConfig, PipelineConfig,
+    PolarisCatalogConfig, PostgresSourceConfig, PostgresTargetConfig, S3SourceConfig,
+    S3TargetConfig, SourceConfig, TableMappingConfig, TargetConfig, TlsConfig,
 };
 use crate::error::{ReplicatorError, Result};
 use crate::model::EngineKind;
@@ -526,12 +526,60 @@ fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<S
             buffer_ack_bytes: 1024 * 1024,
             tls: db.tls.clone(),
         }),
-        EngineKind::S3 | EngineKind::Iceberg => {
-            return Err(ReplicatorError::config(format!(
-                "engine '{}' is a target-only lakehouse/storage connector and cannot be used as a CDC source",
-                db.engine
-            )));
-        }
+        EngineKind::S3 => SourceConfig::S3(S3SourceConfig {
+            bucket: db.s3_bucket.clone().or_else(|| db.bucket.clone()).unwrap_or_default(),
+            prefix: db.s3_prefix.clone(),
+            region: db.s3_region.clone().unwrap_or_else(|| "us-east-1".to_string()),
+            endpoint: db.s3_endpoint.clone(),
+            access_key_id: db.access_key_id.clone().unwrap_or_default(),
+            secret_access_key: db.secret_access_key.clone().unwrap_or_default(),
+            session_token: None,
+            path_style: db.s3_path_style.unwrap_or(true),
+            poll_interval_ms: 250,
+            target_entity: job.mappings.first().map(|m| m.source_name.clone()),
+            tls: db.tls.clone(),
+        }),
+        EngineKind::Iceberg => SourceConfig::Iceberg(Box::new(IcebergSourceConfig {
+            catalog: PolarisCatalogConfig {
+                catalog_uri: db.polaris_catalog_uri.clone().unwrap_or_default(),
+                warehouse: db.polaris_warehouse.clone().unwrap_or_default(),
+                prefix: None,
+                oauth_token_url: None,
+                client_id: db.polaris_client_id.clone(),
+                client_secret: db.polaris_client_secret.clone(),
+                bearer_token: None,
+                scope: "PRINCIPAL_ROLE:ALL".to_string(),
+            },
+            namespace: o
+                .schemas
+                .first()
+                .cloned()
+                .or_else(|| {
+                    job.mappings
+                        .first()
+                        .and_then(|m| m.source_namespace.clone())
+                })
+                .unwrap_or_else(|| "default".to_string()),
+            tables: if o.tables.is_empty() {
+                job.mappings.iter().map(|m| m.source_name.clone()).collect()
+            } else {
+                o.tables.clone()
+            },
+            poll_interval_ms: 250,
+            s3: S3TargetConfig {
+                bucket: db.s3_bucket.clone().or_else(|| db.bucket.clone()).unwrap_or_default(),
+                prefix: db.s3_prefix.clone(),
+                region: db.s3_region.clone().unwrap_or_else(|| "us-east-1".to_string()),
+                endpoint: db.s3_endpoint.clone(),
+                access_key_id: db.access_key_id.clone().unwrap_or_default(),
+                secret_access_key: db.secret_access_key.clone().unwrap_or_default(),
+                session_token: None,
+                path_style: db.s3_path_style.unwrap_or(true),
+                format: "jsonl".to_string(),
+                tls: db.tls.clone(),
+            },
+            tls: db.tls.clone(),
+        })),
     })
 }
 

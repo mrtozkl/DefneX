@@ -30,6 +30,12 @@ pub struct IcebergTableInfo {
     pub current_snapshot_id: Option<i64>,
 }
 
+#[derive(Debug, Clone)]
+pub struct IcebergSnapshotMeta {
+    pub snapshot_id: i64,
+    pub manifest_list: Option<String>,
+}
+
 impl PolarisCatalogClient {
     pub fn new(config: PolarisCatalogConfig, danger_accept_invalid_certs: bool) -> Result<Self> {
         config.validate()?;
@@ -290,6 +296,73 @@ impl PolarisCatalogClient {
         }
 
         Ok(())
+    }
+
+    /// Load ordered snapshot metadata for a table from Polaris REST Catalog.
+    pub async fn load_table_snapshots(
+        &self,
+        namespace: &str,
+        table: &str,
+    ) -> Result<Vec<IcebergSnapshotMeta>> {
+        let token = self.authenticate().await?;
+        let url = format!(
+            "{}/v1/{}/namespaces/{}/tables/{}",
+            self.base_url(),
+            self.catalog_prefix(),
+            namespace,
+            table
+        );
+        let resp = self
+            .client
+            .get(&url)
+            .bearer_auth(&token)
+            .send()
+            .await
+            .map_err(|e| ReplicatorError::transient(format!("Polaris loadTable failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(if status.is_server_error() || status.as_u16() == 429 {
+                ReplicatorError::transient(format!("Polaris loadTable HTTP {status}: {body}"))
+            } else {
+                ReplicatorError::fatal(format!("Polaris loadTable HTTP {status}: {body}"))
+            });
+        }
+
+        let body: Value = resp.json().await.map_err(|e| {
+            ReplicatorError::fatal(format!("invalid Polaris loadTable JSON: {e}"))
+        })?;
+
+        let mut snapshots = Vec::new();
+        if let Some(arr) = body
+            .get("metadata")
+            .and_then(|m| m.get("snapshots"))
+            .and_then(|s| s.as_array())
+        {
+            for item in arr {
+                if let Some(id) = item.get("snapshot-id").and_then(|v| v.as_i64()) {
+                    let manifest_list = item
+                        .get("manifest-list")
+                        .and_then(|v| v.as_str())
+                        .map(String::from);
+                    snapshots.push(IcebergSnapshotMeta {
+                        snapshot_id: id,
+                        manifest_list,
+                    });
+                }
+            }
+        } else if let Some(cur) = body
+            .get("metadata")
+            .and_then(|m| m.get("current-snapshot-id"))
+            .and_then(|v| v.as_i64())
+        {
+            snapshots.push(IcebergSnapshotMeta {
+                snapshot_id: cur,
+                manifest_list: None,
+            });
+        }
+        Ok(snapshots)
     }
 }
 

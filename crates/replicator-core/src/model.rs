@@ -515,6 +515,17 @@ pub enum SourcePosition {
         #[serde(deserialize_with = "deserialize_vbuckets_map")]
         vbuckets: BTreeMap<u16, VBucketCursor>,
     },
+    S3Object {
+        bucket: String,
+        last_key: String,
+        last_seq: u64,
+    },
+    IcebergSnapshot {
+        namespace: String,
+        table: String,
+        snapshot_id: i64,
+        record_offset: u64,
+    },
 }
 
 fn deserialize_vbuckets_map<'de, D>(
@@ -581,6 +592,8 @@ impl SourcePosition {
             SourcePosition::MssqlLsn { .. } => EngineKind::Mssql,
             SourcePosition::OracleScn { .. } => EngineKind::Oracle,
             SourcePosition::CouchbaseDcp { .. } => EngineKind::Couchbase,
+            SourcePosition::S3Object { .. } => EngineKind::S3,
+            SourcePosition::IcebergSnapshot { .. } => EngineKind::Iceberg,
         }
     }
 
@@ -690,6 +703,49 @@ impl SourcePosition {
                             vbuckets.insert(vb, next_cur.clone());
                         }
                     }
+                }
+                Ok(())
+            }
+            (
+                SourcePosition::S3Object {
+                    bucket,
+                    last_key,
+                    last_seq,
+                },
+                SourcePosition::S3Object {
+                    bucket: next_bucket,
+                    last_key: next_key,
+                    last_seq: next_seq,
+                },
+            ) => {
+                if next_key.as_str() > last_key.as_str()
+                    || (next_key == last_key && *next_seq >= *last_seq)
+                {
+                    *bucket = next_bucket.clone();
+                    *last_key = next_key.clone();
+                    *last_seq = *next_seq;
+                }
+                Ok(())
+            }
+            (
+                SourcePosition::IcebergSnapshot {
+                    namespace,
+                    table,
+                    snapshot_id,
+                    record_offset,
+                },
+                SourcePosition::IcebergSnapshot {
+                    namespace: next_ns,
+                    table: next_tbl,
+                    snapshot_id: next_snap,
+                    record_offset: next_off,
+                },
+            ) => {
+                if (*next_snap, *next_off) >= (*snapshot_id, *record_offset) {
+                    *namespace = next_ns.clone();
+                    *table = next_tbl.clone();
+                    *snapshot_id = *next_snap;
+                    *record_offset = *next_off;
                 }
                 Ok(())
             }

@@ -1,0 +1,338 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use replicator_core::{
+    CanonicalValue, CdcEvent, CdcSourceReader, ChangeOp, EngineKind, EntityRef, NoopAckHandle,
+    RecordKey, Result, S3SourceConfig, S3TargetConfig, SchemaMapper, SourcePosition, SourceStream,
+};
+use serde_json::Value;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use crate::s3::target::{json_to_canonical_map, S3TargetWriter};
+
+/// Incremental S3 / S3-compatible object storage source reader.
+pub struct S3SourceReader {
+    config: S3SourceConfig,
+    _mapper: Arc<SchemaMapper>,
+}
+
+impl S3SourceReader {
+    pub fn from_live(config: S3SourceConfig, mapper: Arc<SchemaMapper>) -> Self {
+        Self {
+            config,
+            _mapper: mapper,
+        }
+    }
+
+    fn as_s3_client_config(&self) -> S3TargetConfig {
+        S3TargetConfig {
+            bucket: self.config.bucket.clone(),
+            prefix: self.config.prefix.clone(),
+            region: self.config.region.clone(),
+            endpoint: self.config.endpoint.clone(),
+            access_key_id: self.config.access_key_id.clone(),
+            secret_access_key: self.config.secret_access_key.clone(),
+            session_token: self.config.session_token.clone(),
+            path_style: self.config.path_style,
+            format: "jsonl".to_string(),
+            tls: self.config.tls.clone(),
+        }
+    }
+}
+
+#[async_trait]
+impl CdcSourceReader for S3SourceReader {
+    fn engine(&self) -> EngineKind {
+        EngineKind::S3
+    }
+
+    async fn start(
+        &mut self,
+        resume_from: Option<SourcePosition>,
+        channel_capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<SourceStream> {
+        self.config.validate()?;
+        let s3 = S3TargetWriter::connect(self.as_s3_client_config()).await?;
+        let (tx, rx) = mpsc::channel(channel_capacity.max(1));
+
+        let (mut last_key, mut seq) = match resume_from {
+            Some(SourcePosition::S3Object {
+                last_key, last_seq, ..
+            }) => (Some(last_key), last_seq),
+            _ => (None, 0),
+        };
+
+        let bucket = self.config.bucket.clone();
+        let prefix = self.config.prefix.clone();
+        let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(50));
+        let default_entity = self
+            .config
+            .target_entity
+            .clone()
+            .unwrap_or_else(|| "s3_objects".to_string());
+
+        tokio::spawn(async move {
+            loop {
+                if cancel.is_cancelled() {
+                    break;
+                }
+
+                match s3
+                    .list_objects(prefix.as_deref(), last_key.as_deref())
+                    .await
+                {
+                    Ok(keys) => {
+                        for key in keys {
+                            if cancel.is_cancelled() {
+                                break;
+                            }
+                            if last_key.as_deref() == Some(key.as_str()) {
+                                continue;
+                            }
+                            match s3.get_object(&key).await {
+                                Ok(bytes) => {
+                                    let events = parse_s3_object_events(
+                                        &bucket,
+                                        &key,
+                                        &default_entity,
+                                        &bytes,
+                                        &mut seq,
+                                    );
+                                    for ev in events {
+                                        if tx.send(Ok(ev)).await.is_err() {
+                                            return;
+                                        }
+                                    }
+                                    last_key = Some(key);
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(Err(err)).await;
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        let _ = tx.send(Err(err)).await;
+                        return;
+                    }
+                }
+
+                tokio::select! {
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(poll_interval) => {}
+                }
+            }
+        });
+
+        Ok(SourceStream {
+            events: rx,
+            ack: Arc::new(NoopAckHandle),
+        })
+    }
+}
+
+pub fn parse_s3_object_events(
+    bucket: &str,
+    key: &str,
+    default_entity: &str,
+    bytes: &[u8],
+    seq: &mut u64,
+) -> Vec<CdcEvent> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut out = Vec::new();
+    let entity = infer_entity_from_key(key, default_entity);
+
+    for (line_idx, raw_line) in text.lines().enumerate() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let Ok(Value::Object(mut obj)) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+
+        let op_str = obj
+            .remove("_cdc_op")
+            .and_then(|v| v.as_str().map(str::to_ascii_uppercase))
+            .unwrap_or_else(|| "INSERT".to_string());
+        obj.remove("_cdc_batch_seq");
+
+        let mut fields = json_to_canonical_map(&obj);
+        let rec_key = derive_record_key(&fields, key, line_idx);
+
+        *seq += 1;
+        let op = match op_str.as_str() {
+            "UPDATE" => ChangeOp::Update {
+                before: None,
+                after: fields,
+                unset_fields: Vec::new(),
+                is_partial_diff: false,
+            },
+            "DELETE" => ChangeOp::Delete {
+                before: Some(fields),
+            },
+            _ => {
+                if fields.is_empty() {
+                    fields.insert("_raw".to_string(), CanonicalValue::String(line.to_string()));
+                }
+                ChangeOp::Insert { after: fields }
+            }
+        };
+
+        out.push(CdcEvent {
+            seq_in_stream: *seq,
+            engine: EngineKind::S3,
+            position: SourcePosition::S3Object {
+                bucket: bucket.to_string(),
+                last_key: key.to_string(),
+                last_seq: *seq,
+            },
+            entity: entity.clone(),
+            key: rec_key,
+            op,
+            event_time_micros: Some(chrono::Utc::now().timestamp_micros()),
+            approx_bytes: line.len(),
+        });
+    }
+
+    out
+}
+
+fn infer_entity_from_key(key: &str, default_entity: &str) -> EntityRef {
+    let parts: Vec<&str> = key.trim_matches('/').split('/').collect();
+    if parts.len() >= 3 {
+        let table = parts[parts.len() - 2];
+        let ns = parts[parts.len() - 3];
+        if !table.is_empty() {
+            return EntityRef::new(Some(ns), table);
+        }
+    }
+    EntityRef::new(None::<String>, default_entity)
+}
+
+fn derive_record_key(
+    fields: &BTreeMap<String, CanonicalValue>,
+    key: &str,
+    line_idx: usize,
+) -> RecordKey {
+    for candidate in ["id", "ID", "_id", "key"] {
+        if let Some(val) = fields.get(candidate) {
+            return RecordKey::from_fields(BTreeMap::from([(candidate.to_string(), val.clone())]));
+        }
+    }
+    RecordKey::from_fields(BTreeMap::from([(
+        "_s3_line".to_string(),
+        CanonicalValue::String(format!("{key}:{line_idx}")),
+    )]))
+}
+
+#[cfg(test)]
+mod tests {
+    use replicator_core::TlsConfig;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn s3_source_lists_downloads_and_resumes_after_checkpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    if n == 0 {
+                        return;
+                    }
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let first = req.lines().next().unwrap_or("");
+
+                    let (ctype, body) = if first.contains("list-type=2") && first.contains("start-after=") {
+                        (
+                            "application/xml",
+                            "<ListBucketResult><Contents><Key>cdc/public/orders/batch_0002.jsonl</Key></Contents></ListBucketResult>",
+                        )
+                    } else if first.contains("list-type=2") {
+                        (
+                            "application/xml",
+                            "<ListBucketResult><Contents><Key>cdc/public/orders/batch_0001.jsonl</Key></Contents><Contents><Key>cdc/public/orders/batch_0002.jsonl</Key></Contents></ListBucketResult>",
+                        )
+                    } else if first.contains("batch_0001.jsonl") {
+                        (
+                            "application/x-ndjson",
+                            "{\"id\":1,\"total\":10.5,\"_cdc_op\":\"INSERT\"}\n",
+                        )
+                    } else {
+                        (
+                            "application/x-ndjson",
+                            "{\"id\":2,\"total\":25.0,\"_cdc_op\":\"UPDATE\"}\n",
+                        )
+                    };
+
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let cfg = S3SourceConfig {
+            bucket: "lake".to_string(),
+            prefix: Some("cdc".to_string()),
+            region: "us-east-1".to_string(),
+            endpoint: Some(format!("http://{addr}")),
+            access_key_id: "AKIA".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            session_token: None,
+            path_style: true,
+            poll_interval_ms: 50,
+            target_entity: Some("orders".to_string()),
+            tls: TlsConfig::default(),
+        };
+        let mapper = Arc::new(SchemaMapper::new(EngineKind::S3, EngineKind::Postgres, vec![]));
+        let mut reader = S3SourceReader::from_live(cfg, mapper);
+
+        let cancel = CancellationToken::new();
+        let mut stream = reader
+            .start(
+                Some(SourcePosition::S3Object {
+                    bucket: "lake".to_string(),
+                    last_key: "cdc/public/orders/batch_0001.jsonl".to_string(),
+                    last_seq: 1,
+                }),
+                16,
+                cancel.clone(),
+            )
+            .await
+            .unwrap();
+
+        let ev = tokio::time::timeout(Duration::from_secs(3), stream.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        cancel.cancel();
+
+        assert_eq!(ev.entity.name, "orders");
+        assert!(matches!(ev.op, ChangeOp::Update { .. }));
+        match ev.position {
+            SourcePosition::S3Object { last_key, .. } => {
+                assert_eq!(last_key, "cdc/public/orders/batch_0002.jsonl");
+            }
+            _ => panic!("expected S3Object position"),
+        }
+    }
+}

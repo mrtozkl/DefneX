@@ -196,6 +196,10 @@ pub enum SourceConfig {
     Oracle(OracleSourceConfig),
     #[serde(rename = "couchbase", alias = "cb")]
     Couchbase(CouchbaseSourceConfig),
+    #[serde(rename = "s3", alias = "aws_s3")]
+    S3(S3SourceConfig),
+    #[serde(rename = "iceberg", alias = "polaris", alias = "apache_iceberg")]
+    Iceberg(Box<IcebergSourceConfig>),
 }
 
 impl SourceConfig {
@@ -206,6 +210,8 @@ impl SourceConfig {
             SourceConfig::Mssql(_) => EngineKind::Mssql,
             SourceConfig::Oracle(_) => EngineKind::Oracle,
             SourceConfig::Couchbase(_) => EngineKind::Couchbase,
+            SourceConfig::S3(_) => EngineKind::S3,
+            SourceConfig::Iceberg(_) => EngineKind::Iceberg,
         }
     }
 
@@ -216,6 +222,8 @@ impl SourceConfig {
             SourceConfig::Mssql(c) => c.validate(),
             SourceConfig::Oracle(c) => c.validate(),
             SourceConfig::Couchbase(c) => c.validate(),
+            SourceConfig::S3(c) => c.validate(),
+            SourceConfig::Iceberg(c) => c.validate(),
         }
     }
 }
@@ -743,6 +751,75 @@ impl IcebergTargetConfig {
     pub fn validate(&self) -> Result<()> {
         self.catalog.validate()?;
         self.s3.validate()?;
+        Ok(())
+    }
+}
+
+/// Amazon S3 / S3-compatible object storage incremental source configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct S3SourceConfig {
+    pub bucket: String,
+    pub prefix: Option<String>,
+    #[serde(default = "default_s3_region")]
+    pub region: String,
+    pub endpoint: Option<String>,
+    pub access_key_id: String,
+    pub secret_access_key: String,
+    pub session_token: Option<String>,
+    #[serde(default = "default_true")]
+    pub path_style: bool,
+    #[serde(default = "default_poll_interval_ms")]
+    pub poll_interval_ms: u64,
+    pub target_entity: Option<String>,
+    #[serde(default)]
+    pub tls: TlsConfig,
+}
+
+impl S3SourceConfig {
+    pub fn validate(&self) -> Result<()> {
+        if self.bucket.trim().is_empty() {
+            return Err(ReplicatorError::config("s3 source bucket must not be empty"));
+        }
+        if self.region.trim().is_empty() {
+            return Err(ReplicatorError::config("s3 source region must not be empty"));
+        }
+        if self.access_key_id.trim().is_empty() || self.secret_access_key.trim().is_empty() {
+            return Err(ReplicatorError::config(
+                "s3 source access_key_id and secret_access_key must not be empty",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Apache Iceberg / Polaris Catalog incremental snapshot source configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IcebergSourceConfig {
+    pub catalog: PolarisCatalogConfig,
+    pub namespace: String,
+    #[serde(default)]
+    pub tables: Vec<String>,
+    #[serde(default = "default_poll_interval_ms")]
+    pub poll_interval_ms: u64,
+    pub s3: S3TargetConfig,
+    #[serde(default)]
+    pub tls: TlsConfig,
+}
+
+impl IcebergSourceConfig {
+    pub fn validate(&self) -> Result<()> {
+        self.catalog.validate()?;
+        self.s3.validate()?;
+        if self.namespace.trim().is_empty() {
+            return Err(ReplicatorError::config(
+                "iceberg source namespace must not be empty",
+            ));
+        }
+        if self.tables.is_empty() {
+            return Err(ReplicatorError::config(
+                "iceberg source tables must contain at least one table",
+            ));
+        }
         Ok(())
     }
 }
