@@ -1,3 +1,4 @@
+pub mod parquet_codec;
 pub mod source;
 pub mod target;
 

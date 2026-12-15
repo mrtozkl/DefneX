@@ -8,6 +8,11 @@ controlPlane:
   enabled: true
   replicaCount: 1
   autoStart: false
+  auth:
+    enabled: false
+    localUser: "admin"
+    ldapUrl: ""
+    ldapBindDnTemplate: ""
   service:
     type: ClusterIP
     port: 8080

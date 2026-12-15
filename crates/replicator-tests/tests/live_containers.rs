@@ -322,3 +322,87 @@ async fn probe_live_databases_and_run_end_to_end_with_clean_harness_fallback() {
     print_coverage_summary("live_containers", &coverage);
     assert_eq!(coverage.len(), 5);
 }
+
+#[tokio::test]
+async fn live_s3_parquet_roundtrip_when_configured() {
+    let Ok(endpoint) = std::env::var("REPLICATOR_LIVE_S3_ENDPOINT") else {
+        println!("[COVERAGE] test=live_s3_parquet_roundtrip source=s3 target=s3 mode=HARNESS (REPLICATOR_LIVE_S3_ENDPOINT not set)");
+        return;
+    };
+    let bucket = std::env::var("REPLICATOR_LIVE_S3_BUCKET").unwrap_or_else(|_| "defnex-lake".to_string());
+
+    let s3_cfg = replicator_core::S3TargetConfig {
+        bucket: bucket.clone(),
+        prefix: Some("live-test".to_string()),
+        region: "us-east-1".to_string(),
+        endpoint: Some(endpoint.clone()),
+        access_key_id: "defnexadmin".to_string(),
+        secret_access_key: "defnexminiosecret".to_string(),
+        session_token: None,
+        path_style: true,
+        format: "parquet".to_string(),
+        tls: TlsConfig::default(),
+    };
+    let writer = replicator_connectors::S3TargetWriter::connect(s3_cfg.clone())
+        .await
+        .expect("connect S3TargetWriter");
+
+    let mut after = std::collections::BTreeMap::new();
+    after.insert("id".to_string(), CanonicalValue::Int64(777));
+    after.insert("name".to_string(), CanonicalValue::String("DefneX-Parquet".to_string()));
+    after.insert("amount".to_string(), CanonicalValue::Float64(123.45));
+
+    let pos = replicator_core::SourcePosition::PostgresLsn {
+        commit_lsn: 500,
+        op_seq_in_tx: 0,
+        slot: "live_slot".to_string(),
+    };
+    let batch = replicator_core::MappedBatch {
+        batch_seq: 1,
+        high_watermark: pos.clone(),
+        byte_size_estimate: 128,
+        records: vec![replicator_core::MappedRecord {
+            direction: replicator_core::MappingDirection::R2D,
+            target_entity: EntityRef::new(Some("public"), "orders"),
+            key: replicator_core::RecordKey::from_fields(std::collections::BTreeMap::from([(
+                "id".to_string(),
+                CanonicalValue::Int64(777),
+            )])),
+            key_columns: vec!["id".to_string()],
+            document_id: "id=777".to_string(),
+            op: replicator_core::MappedChangeOp::Insert { after },
+            position: pos,
+            event_time_micros: Some(0),
+        }],
+    };
+
+    let outcome = writer.apply_batch(&batch).await.expect("write live parquet batch to S3");
+    assert_eq!(outcome.applied_events, 1);
+
+    let keys = writer
+        .list_objects(Some("live-test"), None)
+        .await
+        .expect("list live S3 objects");
+    assert!(
+        keys.iter().any(|k| k.ends_with("batch_00000000000000000001.parquet")),
+        "expected parquet object in S3 listing, got {keys:?}"
+    );
+
+    let downloaded = writer
+        .get_object("live-test/public/orders/batch_00000000000000000001.parquet")
+        .await
+        .expect("download parquet object from S3");
+    assert_eq!(&downloaded[..4], b"PAR1");
+
+    let mut seq = 0;
+    let decoded = replicator_connectors::s3::parquet_codec::decode_parquet_to_events(
+        &bucket,
+        "live-test/public/orders/batch_00000000000000000001.parquet",
+        "orders",
+        &downloaded,
+        &mut seq,
+    )
+    .expect("decode live parquet from S3");
+    assert_eq!(decoded.len(), 1);
+    println!("[COVERAGE] test=live_s3_parquet_roundtrip source=s3 target=s3 mode=LIVE endpoint={endpoint}");
+}

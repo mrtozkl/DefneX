@@ -1,3 +1,4 @@
+mod auth;
 mod ui;
 
 use std::net::SocketAddr;
@@ -71,6 +72,24 @@ struct UiArgs {
     /// Prometheus metrics port for exported worker pods.
     #[arg(long, default_value_t = 9090)]
     metrics_port: u16,
+    /// Enable UI authentication (local user/pass and/or LDAP).
+    #[arg(long)]
+    auth_enabled: bool,
+    /// Local UI username (when --auth-enabled or DEFNEX_AUTH_ENABLED=true is set).
+    #[arg(long)]
+    auth_user: Option<String>,
+    /// Local UI password or sha256:<hex> hash (or env DEFNEX_UI_PASSWORD).
+    #[arg(long)]
+    auth_password: Option<String>,
+    /// LDAP server URL (e.g. ldap://ldap.corp.local:389 or env DEFNEX_LDAP_URL).
+    #[arg(long)]
+    ldap_url: Option<String>,
+    /// LDAP Bind DN template (e.g. "uid={username},ou=users,dc=corp,dc=local").
+    #[arg(long)]
+    ldap_bind_dn_template: Option<String>,
+    /// HMAC secret for signing UI session cookies (or env DEFNEX_SESSION_SECRET).
+    #[arg(long)]
+    session_secret: Option<String>,
 }
 
 #[derive(Debug, Args)]
@@ -188,12 +207,39 @@ async fn dispatch(cli: Cli) -> Result<()> {
         }
         Commands::Ui(args) => {
             init_tracing();
-            let state = Arc::new(ui::UiState::new(
+            let auth_enabled = args.auth_enabled
+                || std::env::var("DEFNEX_AUTH_ENABLED")
+                    .is_ok_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            let auth_cfg = auth::AuthConfig {
+                enabled: auth_enabled,
+                local_user: Some(
+                    args.auth_user
+                        .or_else(|| std::env::var("DEFNEX_UI_USER").ok())
+                        .unwrap_or_else(|| "admin".to_string()),
+                ),
+                local_password: args
+                    .auth_password
+                    .or_else(|| std::env::var("DEFNEX_UI_PASSWORD").ok()),
+                ldap_url: args
+                    .ldap_url
+                    .or_else(|| std::env::var("DEFNEX_LDAP_URL").ok()),
+                ldap_bind_dn_template: args
+                    .ldap_bind_dn_template
+                    .or_else(|| std::env::var("DEFNEX_LDAP_BIND_DN_TEMPLATE").ok()),
+                session_secret: args
+                    .session_secret
+                    .or_else(|| std::env::var("DEFNEX_SESSION_SECRET").ok())
+                    .unwrap_or_else(|| "defnex-default-session-secret".to_string())
+                    .into_bytes(),
+                session_ttl_secs: 86_400,
+            };
+            let state = Arc::new(ui::UiState::with_auth(
                 args.config,
                 args.secrets,
                 args.k8s_namespace,
                 args.k8s_image,
                 args.metrics_port,
+                auth_cfg,
             ));
             ui::serve_ui(state, args.bind, args.auto_start).await
         }

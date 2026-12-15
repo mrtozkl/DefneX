@@ -143,6 +143,13 @@ pub fn parse_s3_object_events(
     bytes: &[u8],
     seq: &mut u64,
 ) -> Vec<CdcEvent> {
+    if bytes.starts_with(b"PAR1") || key.ends_with(".parquet") {
+        if let Ok(events) =
+            crate::s3::parquet_codec::decode_parquet_to_events(bucket, key, default_entity, bytes, seq)
+        {
+            return events;
+        }
+    }
     let text = String::from_utf8_lossy(bytes);
     let mut out = Vec::new();
     let entity = infer_entity_from_key(key, default_entity);

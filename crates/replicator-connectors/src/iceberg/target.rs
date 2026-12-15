@@ -95,8 +95,11 @@ impl TargetWriter for IcebergTargetWriter {
             return Ok(BatchApplyOutcome::default());
         }
 
-        let mut grouped: BTreeMap<(String, String), (Vec<IcebergField>, Vec<String>)> =
-            BTreeMap::new();
+        let is_parquet = self.config.s3.format.eq_ignore_ascii_case("parquet");
+        let mut grouped: BTreeMap<
+            (String, String),
+            (Vec<IcebergField>, Vec<&replicator_core::MappedRecord>, Vec<String>),
+        > = BTreeMap::new();
         let mut upserts = 0usize;
         let mut deletes = 0usize;
 
@@ -131,8 +134,11 @@ impl TargetWriter for IcebergTargetWriter {
             };
 
             let line = serde_json::to_string(&Value::Object(row_map))?;
-            let entry = grouped.entry((ns, tbl)).or_insert_with(|| (inferred, Vec::new()));
-            entry.1.push(line);
+            let entry = grouped
+                .entry((ns, tbl))
+                .or_insert_with(|| (inferred, Vec::new(), Vec::new()));
+            entry.1.push(rec);
+            entry.2.push(line);
         }
 
         let base_prefix = self
@@ -143,20 +149,35 @@ impl TargetWriter for IcebergTargetWriter {
             .map(|p| p.trim_matches('/'))
             .filter(|p| !p.is_empty());
 
-        for ((ns, tbl), (fields, lines)) in grouped {
+        for ((ns, tbl), (fields, recs, lines)) in grouped {
             let table_info = self
                 .catalog
                 .load_or_create_table(&ns, &tbl, &fields, self.config.auto_create_target)
                 .await?;
 
-            let data_key = match base_prefix {
-                Some(p) => format!("{p}/{ns}/{tbl}/data/batch_{:020}.jsonl", batch.batch_seq),
-                None => format!("{ns}/{tbl}/data/batch_{:020}.jsonl", batch.batch_seq),
+            let (data_key, data_bytes, content_type) = if is_parquet {
+                let dk = match base_prefix {
+                    Some(p) => format!("{p}/{ns}/{tbl}/data/batch_{:020}.parquet", batch.batch_seq),
+                    None => format!("{ns}/{tbl}/data/batch_{:020}.parquet", batch.batch_seq),
+                };
+                let bytes =
+                    crate::s3::parquet_codec::encode_records_to_parquet(&recs, batch.batch_seq)?;
+                (dk, bytes, "application/vnd.apache.parquet")
+            } else {
+                let dk = match base_prefix {
+                    Some(p) => format!("{p}/{ns}/{tbl}/data/batch_{:020}.jsonl", batch.batch_seq),
+                    None => format!("{ns}/{tbl}/data/batch_{:020}.jsonl", batch.batch_seq),
+                };
+                (
+                    dk,
+                    format!("{}\n", lines.join("\n")).into_bytes(),
+                    "application/x-ndjson",
+                )
             };
-            let data_bytes = format!("{}\n", lines.join("\n")).into_bytes();
+
             let data_uri = self
                 .s3
-                .put_object(&data_key, data_bytes, "application/x-ndjson")
+                .put_object(&data_key, data_bytes, content_type)
                 .await?;
 
             let now_ms = Utc::now().timestamp_millis();

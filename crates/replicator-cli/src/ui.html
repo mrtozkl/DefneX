@@ -174,6 +174,7 @@
       <span id="summaryBadge" class="pill">Loading...</span>
       <button onclick="validateWorkspace()">Validate Configuration</button>
       <button class="primary" onclick="saveWorkspace()">Save &amp; Sync Secrets</button>
+      <button id="logoutBtn" style="display:none;" onclick="logout()">Sign Out</button>
     </div>
   </header>
 
@@ -267,6 +268,29 @@
   </main>
 
   <div id="toast" class="toast"></div>
+
+  <div id="loginModal" style="display:none;position:fixed;inset:0;background:rgba(9,13,22,0.92);z-index:100;align-items:center;justify-content:center;padding:20px;">
+    <div class="card" style="width:100%;max-width:400px;background:var(--surface);">
+      <div class="card-header" style="margin-bottom:16px;">
+        <div class="card-title">
+          <h2>Sign In to Defnex CDC</h2>
+        </div>
+      </div>
+      <div style="display:grid;gap:12px;">
+        <label>Authentication Provider
+          <select id="loginProvider">
+            <option value="auto">Auto (Local / LDAP)</option>
+            <option value="local">Local Account</option>
+            <option value="ldap">LDAP / Active Directory</option>
+          </select>
+        </label>
+        <label>Username <input id="loginUser" placeholder="admin or corporate username" /></label>
+        <label>Password <input id="loginPass" type="password" placeholder="••••••••" onkeydown="if(event.key==='Enter')submitLogin()" /></label>
+        <div id="loginErr" style="color:var(--danger);font-size:0.8rem;display:none;"></div>
+        <button class="primary" onclick="submitLogin()" style="margin-top:4px;padding:10px;">Sign In</button>
+      </div>
+    </div>
+  </div>
 
   <script>
     let workspace = { databases: {}, jobs: [] };
@@ -599,8 +623,57 @@
       document.getElementById('metricsBox').textContent = await res.text();
     }
 
-    loadWorkspace().then(refreshStatus);
-    setInterval(refreshStatus, 4000);
+    async function initApp() {
+      try {
+        const sRes = await fetch('/api/auth/session');
+        const sess = await sRes.json();
+        if (sess.auth_enabled && !sess.authenticated) {
+          document.getElementById('loginModal').style.display = 'flex';
+          return;
+        }
+        if (sess.auth_enabled && sess.authenticated) {
+          const btn = document.getElementById('logoutBtn');
+          btn.style.display = 'inline-block';
+          btn.textContent = `Sign Out (${sess.username})`;
+        }
+      } catch (_) {}
+      await loadWorkspace();
+      await refreshStatus();
+      setInterval(refreshStatus, 4000);
+    }
+
+    async function submitLogin() {
+      const username = document.getElementById('loginUser').value;
+      const password = document.getElementById('loginPass').value;
+      const provider = document.getElementById('loginProvider').value;
+      const errEl = document.getElementById('loginErr');
+      errEl.style.display = 'none';
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, password, provider })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        errEl.textContent = data.error || 'Authentication failed';
+        errEl.style.display = 'block';
+        return;
+      }
+      document.getElementById('loginModal').style.display = 'none';
+      const btn = document.getElementById('logoutBtn');
+      btn.style.display = 'inline-block';
+      btn.textContent = `Sign Out (${data.username})`;
+      await loadWorkspace();
+      await refreshStatus();
+      setInterval(refreshStatus, 4000);
+    }
+
+    async function logout() {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      location.reload();
+    }
+
+    initApp();
   </script>
 </body>
 </html>

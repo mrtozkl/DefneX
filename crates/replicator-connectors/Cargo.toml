@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 replicator-core.workspace = true
+arrow-array.workspace = true
+arrow-schema.workspace = true
 async-trait.workspace = true
 bson.workspace = true
 bytes.workspace = true
@@ -17,6 +19,7 @@ hmac.workspace = true
 mongodb.workspace = true
 native-tls.workspace = true
 oracle-rs.workspace = true
+parquet.workspace = true
 postgres-protocol.workspace = true
 postgres-types.workspace = true
 reqwest.workspace = true

@@ -271,7 +271,9 @@ impl TargetWriter for S3TargetWriter {
             return Ok(BatchApplyOutcome::default());
         }
 
-        let mut grouped: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let is_parquet = self.config.format.eq_ignore_ascii_case("parquet");
+        let mut grouped: BTreeMap<(String, String), Vec<&replicator_core::MappedRecord>> =
+            BTreeMap::new();
         let mut upserts = 0usize;
         let mut deletes = 0usize;
 
@@ -285,32 +287,11 @@ impl TargetWriter for S3TargetWriter {
                 .to_string();
             let tbl = rec.target_entity.name.clone();
 
-            let line_obj = match &rec.op {
-                MappedChangeOp::Insert { after } => {
-                    upserts += 1;
-                    let mut map = canonical_map_to_json(after);
-                    map.insert("_cdc_op".to_string(), json!("INSERT"));
-                    map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
-                    Value::Object(map)
-                }
-                MappedChangeOp::Update { after, .. } => {
-                    upserts += 1;
-                    let mut map = canonical_map_to_json(after);
-                    map.insert("_cdc_op".to_string(), json!("UPDATE"));
-                    map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
-                    Value::Object(map)
-                }
-                MappedChangeOp::Delete { .. } => {
-                    deletes += 1;
-                    let mut map = canonical_map_to_json(&rec.key.fields);
-                    map.insert("_cdc_op".to_string(), json!("DELETE"));
-                    map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
-                    Value::Object(map)
-                }
-            };
-
-            let line = serde_json::to_string(&line_obj)?;
-            grouped.entry((ns, tbl)).or_default().push(line);
+            match &rec.op {
+                MappedChangeOp::Insert { .. } | MappedChangeOp::Update { .. } => upserts += 1,
+                MappedChangeOp::Delete { .. } => deletes += 1,
+            }
+            grouped.entry((ns, tbl)).or_default().push(rec);
         }
 
         let base_prefix = self
@@ -320,14 +301,49 @@ impl TargetWriter for S3TargetWriter {
             .map(|p| p.trim_matches('/'))
             .filter(|p| !p.is_empty());
 
-        for ((ns, tbl), lines) in grouped {
-            let key = match base_prefix {
-                Some(p) => format!("{p}/{ns}/{tbl}/batch_{:020}.jsonl", batch.batch_seq),
-                None => format!("{ns}/{tbl}/batch_{:020}.jsonl", batch.batch_seq),
-            };
-            let payload = format!("{}\n", lines.join("\n")).into_bytes();
-            self.put_object(&key, payload, "application/x-ndjson")
-                .await?;
+        for ((ns, tbl), recs) in grouped {
+            if is_parquet {
+                let key = match base_prefix {
+                    Some(p) => format!("{p}/{ns}/{tbl}/batch_{:020}.parquet", batch.batch_seq),
+                    None => format!("{ns}/{tbl}/batch_{:020}.parquet", batch.batch_seq),
+                };
+                let payload =
+                    crate::s3::parquet_codec::encode_records_to_parquet(&recs, batch.batch_seq)?;
+                self.put_object(&key, payload, "application/vnd.apache.parquet")
+                    .await?;
+            } else {
+                let mut lines = Vec::with_capacity(recs.len());
+                for rec in recs {
+                    let line_obj = match &rec.op {
+                        MappedChangeOp::Insert { after } => {
+                            let mut map = canonical_map_to_json(after);
+                            map.insert("_cdc_op".to_string(), json!("INSERT"));
+                            map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
+                            Value::Object(map)
+                        }
+                        MappedChangeOp::Update { after, .. } => {
+                            let mut map = canonical_map_to_json(after);
+                            map.insert("_cdc_op".to_string(), json!("UPDATE"));
+                            map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
+                            Value::Object(map)
+                        }
+                        MappedChangeOp::Delete { .. } => {
+                            let mut map = canonical_map_to_json(&rec.key.fields);
+                            map.insert("_cdc_op".to_string(), json!("DELETE"));
+                            map.insert("_cdc_batch_seq".to_string(), json!(batch.batch_seq));
+                            Value::Object(map)
+                        }
+                    };
+                    lines.push(serde_json::to_string(&line_obj)?);
+                }
+                let key = match base_prefix {
+                    Some(p) => format!("{p}/{ns}/{tbl}/batch_{:020}.jsonl", batch.batch_seq),
+                    None => format!("{ns}/{tbl}/batch_{:020}.jsonl", batch.batch_seq),
+                };
+                let payload = format!("{}\n", lines.join("\n")).into_bytes();
+                self.put_object(&key, payload, "application/x-ndjson")
+                    .await?;
+            }
         }
 
         Ok(BatchApplyOutcome {

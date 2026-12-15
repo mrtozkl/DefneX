@@ -7,7 +7,10 @@ use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{middleware, Json, Router};
+use crate::auth::{
+    login_handler, logout_handler, require_auth_middleware, session_handler, AuthConfig,
+};
 use replicator_connectors::ConnectorRegistry;
 use replicator_core::{
     format_env_file, parse_env_file, CheckpointStore, DatabaseDefinition, EngineConfig,
@@ -56,15 +59,35 @@ pub struct UiState {
     pub job_statuses: Arc<RwLock<HashMap<String, JobRuntimeStatus>>>,
     pub job_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
     pub config_lock: Arc<RwLock<()>>,
+    pub auth: Arc<AuthConfig>,
 }
 
 impl UiState {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         config_path: PathBuf,
         secrets_path: PathBuf,
         k8s_namespace: String,
         k8s_image: String,
         metrics_port: u16,
+    ) -> Self {
+        Self::with_auth(
+            config_path,
+            secrets_path,
+            k8s_namespace,
+            k8s_image,
+            metrics_port,
+            AuthConfig::disabled(),
+        )
+    }
+
+    pub fn with_auth(
+        config_path: PathBuf,
+        secrets_path: PathBuf,
+        k8s_namespace: String,
+        k8s_image: String,
+        metrics_port: u16,
+        auth: AuthConfig,
     ) -> Self {
         Self {
             config_path,
@@ -76,16 +99,21 @@ impl UiState {
             job_statuses: Arc::new(RwLock::new(HashMap::new())),
             job_cancels: Arc::new(Mutex::new(HashMap::new())),
             config_lock: Arc::new(RwLock::new(())),
+            auth: Arc::new(auth),
         }
     }
 }
 
 pub fn build_router(state: Arc<UiState>) -> Router {
+    let auth = Arc::clone(&state.auth);
     Router::new()
         .route("/", get(index_handler))
         .route("/healthz", get(healthz_handler))
         .route("/readyz", get(readyz_handler))
         .route("/metrics", get(metrics_handler))
+        .route("/api/auth/session", get(session_handler).with_state(Arc::clone(&auth)))
+        .route("/api/auth/login", post(login_handler).with_state(Arc::clone(&auth)))
+        .route("/api/auth/logout", post(logout_handler))
         .route(
             "/api/workspace",
             get(get_workspace_handler).put(put_workspace_handler),
@@ -101,6 +129,10 @@ pub fn build_router(state: Arc<UiState>) -> Router {
         )
         .route("/api/export/k8s", get(export_k8s_handler))
         .with_state(state)
+        .layer(middleware::from_fn_with_state(
+            auth,
+            require_auth_middleware,
+        ))
 }
 
 pub async fn serve_metrics_only(

@@ -51,6 +51,17 @@ spec:
             {{- if .Values.controlPlane.autoStart }}
             - "--auto-start"
             {{- end }}
+            {{- if .Values.controlPlane.auth.enabled }}
+            - "--auth-enabled"
+            - "--auth-user"
+            - {{ .Values.controlPlane.auth.localUser | quote }}
+            {{- if .Values.controlPlane.auth.ldapUrl }}
+            - "--ldap-url"
+            - {{ .Values.controlPlane.auth.ldapUrl | quote }}
+            - "--ldap-bind-dn-template"
+            - {{ .Values.controlPlane.auth.ldapBindDnTemplate | quote }}
+            {{- end }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "defnex.secretName" . }}

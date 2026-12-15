@@ -40,6 +40,9 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "for
 sha2 = "0.10"
 hmac = "0.12"
 hex = "0.4"
+arrow-array = "54"
+arrow-schema = "54"
+parquet = { version = "54", default-features = false, features = ["arrow", "snap"] }
 snap = "1.1"
 windows-sys = { version = "0.59", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
