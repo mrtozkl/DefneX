@@ -1,0 +1,177 @@
+const { chromium } = require('playwright-core');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs'),
+  assert = require('node:assert/strict');
+// Exercise a disposable UI server, then render the review screenshots with synthetic data.
+const { createServer } = require('node:net');
+const { once } = require('node:events');
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const out = 'target/ui-check';
+fs.mkdirSync(out, { recursive: true });
+async function server() {
+  const probe = createServer();
+  probe.listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const address = '127.0.0.1:' + probe.address().port;
+  await new Promise((resolve) => probe.close(resolve));
+  const work = fs.mkdtempSync(out + '/fixture-');
+  const bin = 'target/debug/defnex' + (process.platform === 'win32' ? '.exe' : '');
+  const app = spawn(
+    bin,
+    ['ui', '--bind', address, '--config', work + '/cfg.toml', '--secrets', work + '/test.env'],
+    { windowsHide: true, stdio: 'inherit' },
+  );
+  await once(app, 'spawn');
+  return { app, root: 'http://' + address, work };
+}
+const engines = {
+  'orders-prod': 'postgres',
+  'customer-hub': 'mongodb',
+  'billing-erp': 'oracle',
+  'events-bus': 'kafka',
+  'analytics-db': 'postgres',
+  'archive-lake': 's3',
+};
+const databases = Object.fromEntries(Object.entries(engines).map(([id, engine]) => [id, { engine }]));
+const pipelines = [
+  ['orders-stream', 'orders-prod', 'events-bus', 726104, 1476, 'running'],
+  ['customer-sync', 'customer-hub', 'analytics-db', 308256, 662, 'running'],
+  ['invoice-archive', 'billing-erp', 'archive-lake', 186820, 424, 'running'],
+  ['payments-sync', 'billing-erp', 'analytics-db', 24123, 72, 'stopped'],
+  ['order-history', 'orders-prod', 'archive-lake', 5000, 10, 'error'],
+];
+const jobs = pipelines.map(([job_id, source_db_id, target_db_id]) => ({
+  job_id,
+  source_db_id,
+  target_db_id,
+  mappings: [{ source_name: 'orders', target_name: 'orders', key_columns: ['id'] }],
+  engine: { batch_size: 500 },
+}));
+const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, state]) => ({
+  job_id,
+  events_applied,
+  batches_committed,
+  state,
+  last_batch_ms: 13.2,
+  last_error: state === 'error' ? 'Example read timeout' : null,
+}));
+(async () => {
+  let browser;
+  const { app, root, work } = await server();
+  try {
+    for (let i = 0; i < 50; i++) {
+      if (app.exitCode !== null) throw Error('UI server exited during startup');
+      const response = await fetch(root + '/api/workspace').catch(() => null);
+      if (response?.ok) {
+        assert.equal((await response.json()).config_path, work + '/cfg.toml');
+        break;
+      }
+      if (i === 49) throw Error('Timed out waiting for UI');
+      await delay(100);
+    }
+    browser = await chromium.launch({ channel: 'chrome', headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, reducedMotion: 'reduce' });
+    page.setDefaultTimeout(5000);
+    const errors = [];
+    page.on('pageerror', (e) => {
+      errors.push(e.message);
+      console.error(e.message);
+    });
+    page.on('console', (m) => {
+      if (m.type() === 'error') console.error(m.text());
+    });
+    await page.goto(root);
+    await page.locator('#app').waitFor();
+    const click = async (s) => page.locator(s).first().click();
+    const shot = async (n) => page.screenshot({ path: 'target/ui-check/' + n + '.png', fullPage: true });
+    await shot('default');
+    await click('#actions button');
+    await page.locator('[name=identifier]').fill('test-stream');
+    await page.locator('[name=source_name]').fill('orders');
+    await page.locator('[name=target_name]').fill('orders');
+    await page.locator('[name=key_columns]').fill('id');
+    await page.locator('[name=size]').fill('627');
+    await shot('editor');
+    await page.waitForResponse((r) => r.url().endsWith('/api/status'));
+    assert.equal(await page.locator('[name=size]').inputValue(), '627');
+    await click('#buttons .primary');
+    await page.locator('#drawer').waitFor({ state: 'hidden' });
+    await click('[data-page=dbs]');
+    await click('#actions button');
+    await page.locator('[name=identifier]').fill('test-bus');
+    await page.selectOption('[name=engine]', 'kafka');
+    await page.locator('[name=hosts]').fill('k1:9092, k2:9092');
+    await page.locator('[name=kafka_topic]').fill('events');
+    await click('#buttons .primary');
+    let submitted = page.waitForResponse((r) => r.url().endsWith('/api/validate'));
+    await click('#validate');
+    const v = await submitted;
+    assert.equal(v.status(), 200, await v.text());
+    assert.deepEqual(v.request().postDataJSON().databases['test-bus'].hosts, ['k1:9092', 'k2:9092']);
+    const save = page.waitForResponse((r) => r.request().method() === 'PUT');
+    await click('#save');
+    const r = await save;
+    assert.equal(r.status(), 200, await r.text());
+    await page.reload();
+    await page.locator('#app').waitFor();
+    await click('[data-page=jobs]');
+    await page.fill('#search', 'test-stream');
+    assert.equal(await page.locator('#rows tbody tr').count(), 1);
+    await click('[data-action=edit]');
+    assert.equal(await page.locator('[name=size]').inputValue(), '627');
+    await click('#close');
+    await click('[data-action=details]');
+    await page.getByText(/No checkpoint yet/).waitFor();
+    await click('#close');
+    await click('[data-page=metrics]');
+    await page.locator('#chart svg').waitFor({ timeout: 12000 });
+    await click('[data-page=deploy]');
+    await click('#generate');
+    await page.waitForFunction(() => document.querySelector('#raw').textContent.includes('Deployment'));
+    let login = false;
+    await page.route('**/api/**', (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const json = {
+        '/api/auth/session': {
+          auth_enabled: true,
+          authenticated: !login,
+          username: 'Alex Morgan',
+          provider: 'local',
+        },
+        '/api/workspace': { workspace: { databases, jobs }, saved: true },
+        '/api/status': { jobs: statuses },
+      }[path];
+      return json ? route.fulfill({ json }) : route.continue();
+    });
+    await page.reload();
+    await page.locator('.state.running').first().waitFor();
+    await shot('overview');
+    await page.selectOption('#route', 'customer-sync');
+    assert.equal(await page.locator('.node').count(), 2);
+    await page.selectOption('#filter', 'error');
+    assert.equal(await page.locator('#rows tbody tr').count(), 1);
+    await page.selectOption('#route', '');
+    await page.selectOption('#filter', '');
+    await click('#theme');
+    await shot('dark');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await shot('mobile');
+    await click('#menu');
+    await click('[data-page=dbs]');
+    assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await click('#theme');
+    await page.setViewportSize({ width: 1270, height: 760 });
+    login = true;
+    await page.reload();
+    await page.locator('#login').waitFor();
+    await shot('login');
+    assert.deepEqual(errors, []);
+    console.log('UI checks passed');
+  } finally {
+    if (browser) await browser.close();
+    app.kill();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});

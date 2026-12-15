@@ -6,8 +6,10 @@
 
 ![Defnex Control UI](docs/ui-preview.png)
 
+[Dark theme](docs/ui-dark.png) · [Mobile layout](docs/ui-mobile.png)
+
 ### Enterprise Authentication (Local + LDAP / Active Directory)
-Launch `defnex ui --auth-enabled` with local credentials (`DEFNEX_UI_USER` / `DEFNEX_UI_PASSWORD`) and/or LDAP (`DEFNEX_LDAP_URL`, `DEFNEX_LDAP_BIND_DN_TEMPLATE`). Authenticated sessions display the active user & provider badge and a `Sign Out` button in the header.
+Launch `defnex ui --auth-enabled` with local credentials (`DEFNEX_UI_USER` / `DEFNEX_UI_PASSWORD`) and/or LDAP (`DEFNEX_LDAP_URL`, `DEFNEX_LDAP_BIND_DN_TEMPLATE`). The sidebar shows the current user, provider and sign-out control.
 
 ![Defnex Login UI](docs/ui-login.png)
 
@@ -95,6 +97,15 @@ cargo build --release --bin defnex
 ```
 Open `http://127.0.0.1:8080` to configure databases, table mappings, replication jobs, inspect `/metrics`, and export Kubernetes YAML manifests.
 
+**Operating the console**
+
+1. Add endpoints under **Connections** and define the source, target and mappings under **Pipelines**. Apply edits to the workspace, then validate and save them. The sample workspace must be saved before a first run.
+2. Select a pipeline on the **Overview** map to isolate its route. Click its name for errors, mappings and the saved checkpoint. A stop request keeps the pipeline in `stopping` until the worker exits. Wait for shutdown before changing its configuration or resetting progress.
+3. **Metrics** shows the latest run of each worker started by this UI process. The chart samples changes in applied-event counts while the tab is visible. Prometheus counters cover all runs since process startup. Separately deployed workers expose their own metrics endpoints.
+4. Under **Deployment**, generate YAML explicitly. The output includes a Kubernetes Secret. Treat the exported file and clipboard as sensitive.
+
+The UI is bundled into the Rust binary. No JavaScript build step or external asset service is required. Screenshots use synthetic data.
+
 ### 3. Run a Single Job (Headless / Worker Pod Mode)
 ```bash
 ./target/release/defnex run --workspace defnex.toml --job orders-sync --secrets secrets.env --metrics-bind 0.0.0.0:9090
@@ -130,6 +141,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 # Run all unit & integration tests
 cargo test --workspace
+
+# Optional console smoke test with Node.js 22 and a local Chrome installation
+cargo build --locked --bin defnex
+npm install --prefix target/ui-check --no-save --ignore-scripts playwright-core@1.66.0
+NODE_PATH="$PWD/target/ui-check/node_modules" node scripts/ui-smoke.cjs
 
 # Optional live S3 restart test. Use a fresh, disposable Compose project.
 docker compose -p defnex-test -f docker-compose.test.yml up -d --wait s3
