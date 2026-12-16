@@ -7,8 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use bson::doc;
 use replicator_connectors::couchbase::dcp::{
-    DcpAction, DcpPacketStream, DcpRawPacket, DcpStreamDecoder, MAGIC_RESPONSE,
-    STATUS_ROLLBACK,
+    DcpAction, DcpPacketStream, DcpRawPacket, DcpStreamDecoder, MAGIC_RESPONSE, STATUS_ROLLBACK,
 };
 use replicator_connectors::couchbase::CouchbaseDcpSource;
 use replicator_connectors::oracle::{
@@ -38,10 +37,8 @@ impl TempDirGuard {
     fn new(prefix: &str) -> Self {
         static COUNTER: AtomicU64 = AtomicU64::new(1);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "challenger_{prefix}_{}_{n}",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("challenger_{prefix}_{}_{n}", std::process::id()));
         fs::create_dir_all(&path).expect("create temp dir");
         Self { path }
     }
@@ -349,7 +346,10 @@ fn d2r_unset_fields_with_mapped_columns_and_drop_unmapped_false() {
     let mapped = mapper.map_event(&ev).unwrap();
     match mapped.op {
         MappedChangeOp::Update { after, .. } => {
-            assert_eq!(after.get("extra"), Some(&CanonicalValue::String("kept".into())));
+            assert_eq!(
+                after.get("extra"),
+                Some(&CanonicalValue::String("kept".into()))
+            );
             assert_eq!(
                 after.get("legacy"),
                 Some(&CanonicalValue::Null),
@@ -443,19 +443,30 @@ async fn pgoutput_sequential_out_of_begin_order_commit_and_resume() {
     let cols = vec![PgRelColSpec::key("id", 23), PgRelColSpec::col("v", 25)];
     // T2 commits first at LSN 200 (2 ops), T1 commits second at LSN 300 (2 ops)
     let frames = vec![
-        wrap_xlog_data(100, 100, 1000, &pgoutput_relation(1, "public", "t", b'd', &cols)),
+        wrap_xlog_data(
+            100,
+            100,
+            1000,
+            &pgoutput_relation(1, "public", "t", b'd', &cols),
+        ),
         wrap_xlog_data(200, 200, 2000, &pgoutput_begin(200, 2000, 2)),
         wrap_xlog_data(
             200,
             200,
             2000,
-            &pgoutput_insert(1, &[PgColVal::Text("20".into()), PgColVal::Text("t2-a".into())]),
+            &pgoutput_insert(
+                1,
+                &[PgColVal::Text("20".into()), PgColVal::Text("t2-a".into())],
+            ),
         ),
         wrap_xlog_data(
             200,
             200,
             2000,
-            &pgoutput_insert(1, &[PgColVal::Text("21".into()), PgColVal::Text("t2-b".into())]),
+            &pgoutput_insert(
+                1,
+                &[PgColVal::Text("21".into()), PgColVal::Text("t2-b".into())],
+            ),
         ),
         wrap_xlog_data(200, 200, 2000, &pgoutput_commit(0, 200, 220, 2000)),
         wrap_xlog_data(300, 300, 3000, &pgoutput_begin(300, 3000, 1)),
@@ -463,13 +474,19 @@ async fn pgoutput_sequential_out_of_begin_order_commit_and_resume() {
             300,
             300,
             3000,
-            &pgoutput_insert(1, &[PgColVal::Text("10".into()), PgColVal::Text("t1-a".into())]),
+            &pgoutput_insert(
+                1,
+                &[PgColVal::Text("10".into()), PgColVal::Text("t1-a".into())],
+            ),
         ),
         wrap_xlog_data(
             300,
             300,
             3000,
-            &pgoutput_insert(1, &[PgColVal::Text("11".into()), PgColVal::Text("t1-b".into())]),
+            &pgoutput_insert(
+                1,
+                &[PgColVal::Text("11".into()), PgColVal::Text("t1-b".into())],
+            ),
         ),
         wrap_xlog_data(300, 300, 3000, &pgoutput_commit(0, 300, 320, 3000)),
     ];
@@ -530,30 +547,38 @@ async fn pgoutput_interleaved_begin_does_not_silently_drop_first_tx() {
     // Even without interleaved DML after T2's Begin (which pgoutput v1 lacks xid for),
     // PgDecodeState must not silently overwrite/drop T1's buffered ops when T2 begins.
     let frames = vec![
-        wrap_xlog_data(100, 100, 1000, &pgoutput_relation(1, "public", "t", b'd', &cols)),
+        wrap_xlog_data(
+            100,
+            100,
+            1000,
+            &pgoutput_relation(1, "public", "t", b'd', &cols),
+        ),
         wrap_xlog_data(100, 100, 1000, &pgoutput_begin(100, 1000, 1)),
         wrap_xlog_data(
             100,
             100,
             1000,
-            &pgoutput_insert(1, &[PgColVal::Text("1".into()), PgColVal::Text("t1".into())]),
+            &pgoutput_insert(
+                1,
+                &[PgColVal::Text("1".into()), PgColVal::Text("t1".into())],
+            ),
         ),
         wrap_xlog_data(200, 200, 2000, &pgoutput_begin(200, 2000, 2)),
         wrap_xlog_data(
             200,
             200,
             2000,
-            &pgoutput_insert(1, &[PgColVal::Text("2".into()), PgColVal::Text("t2".into())]),
+            &pgoutput_insert(
+                1,
+                &[PgColVal::Text("2".into()), PgColVal::Text("t2".into())],
+            ),
         ),
         wrap_xlog_data(200, 200, 2000, &pgoutput_commit(0, 200, 210, 2000)),
         wrap_xlog_data(300, 300, 3000, &pgoutput_commit(0, 300, 310, 3000)),
     ];
 
     let mut src = make_pg_source(frames, mapper);
-    let mut stream = src
-        .start(None, 32, CancellationToken::new())
-        .await
-        .unwrap();
+    let mut stream = src.start(None, 32, CancellationToken::new()).await.unwrap();
     let mut events = Vec::new();
     while let Some(res) = stream.events.recv().await {
         match res {
@@ -645,7 +670,11 @@ async fn oracle_sql_redo_edge_cases_csf_mid_token_and_uncommitted_xid() {
     rows.append(&mut csf_rows);
     rows.push(commit_row(210, 210, "TX_COMMITTED", "0x0011", 1));
 
-    let mapper = Arc::new(SchemaMapper::new(EngineKind::Oracle, EngineKind::Oracle, vec![]));
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::Oracle,
+        EngineKind::Oracle,
+        vec![],
+    ));
     let mut src = make_oracle_source(vec![rows], mapper);
     let mut stream = src.start(None, 32, CancellationToken::new()).await.unwrap();
     let mut events = Vec::new();
@@ -705,7 +734,11 @@ async fn oracle_csf_split_across_poll_batches() {
         }
     }
 
-    let mapper = Arc::new(SchemaMapper::new(EngineKind::Oracle, EngineKind::Oracle, vec![]));
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::Oracle,
+        EngineKind::Oracle,
+        vec![],
+    ));
     let mut src = OracleLogMinerSource::from_row_stream(
         default_oracle_source_config(),
         Box::new(TwoPollOracleStream {
@@ -1086,7 +1119,11 @@ async fn file_checkpoint_rapid_saves_truncated_primary_bak_fallback_and_reset() 
 
     // Truncate primary checkpoint to 0 bytes -> fresh FileCheckpointStore recovers from .bak
     fs::write(&cp_path, b"").unwrap();
-    let fresh_load = FileCheckpointStore::new(&cp_path).load().await.unwrap().unwrap();
+    let fresh_load = FileCheckpointStore::new(&cp_path)
+        .load()
+        .await
+        .unwrap()
+        .unwrap();
     assert!(
         fresh_load.batch_seq < committed_before_trunc,
         "recovered .bak should hold previous committed checkpoint"
@@ -1108,16 +1145,29 @@ async fn file_checkpoint_rapid_saves_truncated_primary_bak_fallback_and_reset() 
         next_seq
     );
 
-    // Reset leaves zero resurrection files (ignore transient Windows DELETE_PENDING dir entries whose .exists() is false)
+    // A stale Windows directory entry is harmless only when direct metadata
+    // lookup confirms NotFound. Access and sharing failures are test failures.
     FileCheckpointStore::new(&cp_path).reset().await.unwrap();
     assert!(!cp_path.exists());
     assert!(!cp_path.with_file_name("cp.json.bak").exists());
-    assert!(!cp_path.with_file_name("cp.json.bak.tmp").exists());
-    assert!(FileCheckpointStore::new(&cp_path).load().await.unwrap().is_none());
+    let scratch = cp_path.with_file_name("cp.json.bak.tmp");
+    assert_eq!(
+        fs::symlink_metadata(&scratch).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs::File::open(&scratch).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert!(FileCheckpointStore::new(&cp_path)
+        .load()
+        .await
+        .unwrap()
+        .is_none());
     let entries: Vec<String> = fs::read_dir(cp_path.parent().unwrap())
         .unwrap()
-        .filter_map(|e| e.ok())
-        .filter(|e| e.path().exists())
+        .map(|e| e.unwrap())
+        .filter(|e| !matches!(fs::symlink_metadata(e.path()), Err(err) if err.kind()==std::io::ErrorKind::NotFound))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     assert!(
@@ -1140,7 +1190,10 @@ async fn engine_oversized_event_batch_size_one_and_source_error_mid_batch() {
             op: ChangeOp::Insert {
                 after: BTreeMap::from([
                     ("id".into(), CanonicalValue::Int64(seq as i64)),
-                    ("data".into(), CanonicalValue::String("x".repeat(payload_len))),
+                    (
+                        "data".into(),
+                        CanonicalValue::String("x".repeat(payload_len)),
+                    ),
                 ]),
             },
             position: SourcePosition::PostgresLsn {
@@ -1158,7 +1211,9 @@ async fn engine_oversized_event_batch_size_one_and_source_error_mid_batch() {
     let mut acc = BatchAccumulator::new(10, 128, None);
     let oversized = make_ev(1, 1024);
     assert!(oversized.approx_bytes > 128);
-    let batch = acc.push(oversized).expect("oversized event must flush immediately");
+    let batch = acc
+        .push(oversized)
+        .expect("oversized event must flush immediately");
     assert_eq!(batch.events.len(), 1);
     assert!(batch.byte_size_estimate > 128);
     assert!(acc.is_empty());

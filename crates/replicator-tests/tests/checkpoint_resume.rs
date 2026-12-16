@@ -192,12 +192,18 @@ async fn mini_batch_sizing_timeout_eof_tail_and_shutdown_flush() {
     cfg.batch_timeout_ms = 25;
     cfg.flush_on_shutdown = false;
 
-    let runner = PipelineRunner::new(cfg, "timeout-pipe", Arc::clone(&mapper), Arc::clone(&cp_store));
+    let runner = PipelineRunner::new(
+        cfg,
+        "timeout-pipe",
+        Arc::clone(&mapper),
+        Arc::clone(&cp_store),
+    );
     let mut src = PausedSource {
         events: vec![pg_event(1, 10, 0, "a"), pg_event(2, 20, 0, "b")],
         timeline: Arc::clone(&timeline),
     };
-    let target = RecordingTargetWriter::new(EngineKind::Postgres).with_timeline(Arc::clone(&timeline));
+    let target =
+        RecordingTargetWriter::new(EngineKind::Postgres).with_timeline(Arc::clone(&timeline));
 
     let cancel = CancellationToken::new();
     let cancel_bg = cancel.clone();
@@ -219,7 +225,10 @@ async fn mini_batch_sizing_timeout_eof_tail_and_shutdown_flush() {
     assert_eq!(stats.stop_reason, PipelineStopReason::Cancelled);
     assert_eq!(stats.batches_committed, 1);
     assert_eq!(stats.events_applied, 2);
-    assert_eq!(*timeline.lock().unwrap(), vec!["apply", "checkpoint", "ack"]);
+    assert_eq!(
+        *timeline.lock().unwrap(),
+        vec!["apply", "checkpoint", "ack"]
+    );
 
     // 3. Cancellation flush_on_shutdown = true vs false
     for flush_flag in [true, false] {
@@ -227,7 +236,12 @@ async fn mini_batch_sizing_timeout_eof_tail_and_shutdown_flush() {
         let mut c_cfg = engine_cfg(50);
         c_cfg.batch_timeout_ms = 5_000;
         c_cfg.flush_on_shutdown = flush_flag;
-        let c_runner = PipelineRunner::new(c_cfg, "shutdown-pipe", Arc::clone(&mapper), Arc::clone(&store));
+        let c_runner = PipelineRunner::new(
+            c_cfg,
+            "shutdown-pipe",
+            Arc::clone(&mapper),
+            Arc::clone(&store),
+        );
         let mut c_src = PausedSource {
             events: vec![pg_event(1, 10, 0, "a")],
             timeline: Arc::new(Mutex::new(Vec::new())),
@@ -240,7 +254,12 @@ async fn mini_batch_sizing_timeout_eof_tail_and_shutdown_flush() {
             c_trigger.cancel();
         });
         let s = c_runner
-            .run(&mut c_src, &c_target, c_cancel, PipelineRunOptions::default())
+            .run(
+                &mut c_src,
+                &c_target,
+                c_cancel,
+                PipelineRunOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(s.stop_reason, PipelineStopReason::Cancelled);
@@ -260,7 +279,12 @@ async fn mini_batch_sizing_timeout_eof_tail_and_shutdown_flush() {
         use pg_frames::*;
         let cols = vec![PgRelColSpec::key("id", 23), PgRelColSpec::col("v", 25)];
         let mut f = vec![
-            wrap_xlog_data(10, 10, 100, &pgoutput_relation(1, "public", "t", b'd', &cols)),
+            wrap_xlog_data(
+                10,
+                10,
+                100,
+                &pgoutput_relation(1, "public", "t", b'd', &cols),
+            ),
             wrap_xlog_data(10, 10, 100, &pgoutput_begin(10, 100, 1)),
         ];
         for i in 1..=5 {
@@ -268,17 +292,33 @@ async fn mini_batch_sizing_timeout_eof_tail_and_shutdown_flush() {
                 10,
                 10,
                 100,
-                &pgoutput_insert(1, &[PgColVal::Text(i.to_string()), PgColVal::Text(format!("v{i}"))]),
+                &pgoutput_insert(
+                    1,
+                    &[
+                        PgColVal::Text(i.to_string()),
+                        PgColVal::Text(format!("v{i}")),
+                    ],
+                ),
             ));
         }
-        f.push(wrap_xlog_data(10, 10, 100, &pgoutput_commit(0, 10, 20, 100)));
+        f.push(wrap_xlog_data(
+            10,
+            10,
+            100,
+            &pgoutput_commit(0, 10, 20, 100),
+        ));
         f
     };
     let mut pg_src = pg_frames::make_pg_source(frames, Arc::clone(&mapper));
     let pg_target = RecordingTargetWriter::new(EngineKind::Postgres);
     let eof_runner = PipelineRunner::new(engine_cfg(2), "eof-tail", mapper, Arc::clone(&eof_store));
     let eof_stats = eof_runner
-        .run(&mut pg_src, &pg_target, CancellationToken::new(), PipelineRunOptions::default())
+        .run(
+            &mut pg_src,
+            &pg_target,
+            CancellationToken::new(),
+            PipelineRunOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(eof_stats.stop_reason, PipelineStopReason::SourceEof);
@@ -309,7 +349,12 @@ async fn transient_retry_and_fatal_target_fencing_preserve_checkpoint() {
     let cols = vec![PgRelColSpec::key("id", 23), PgRelColSpec::col("v", 25)];
     let make_frames = |start_id: i64, count: i64, lsn: u64| {
         let mut f = vec![
-            wrap_xlog_data(lsn, lsn, 100, &pgoutput_relation(1, "public", "t", b'd', &cols)),
+            wrap_xlog_data(
+                lsn,
+                lsn,
+                100,
+                &pgoutput_relation(1, "public", "t", b'd', &cols),
+            ),
             wrap_xlog_data(lsn, lsn, 100, &pgoutput_begin(lsn, 100, 1)),
         ];
         for i in start_id..(start_id + count) {
@@ -317,28 +362,54 @@ async fn transient_retry_and_fatal_target_fencing_preserve_checkpoint() {
                 lsn,
                 lsn,
                 100,
-                &pgoutput_insert(1, &[PgColVal::Text(i.to_string()), PgColVal::Text("ok".into())]),
+                &pgoutput_insert(
+                    1,
+                    &[PgColVal::Text(i.to_string()), PgColVal::Text("ok".into())],
+                ),
             ));
         }
-        f.push(wrap_xlog_data(lsn, lsn, 100, &pgoutput_commit(0, lsn, lsn + 10, 100)));
+        f.push(wrap_xlog_data(
+            lsn,
+            lsn,
+            100,
+            &pgoutput_commit(0, lsn, lsn + 10, 100),
+        ));
         f
     };
 
     // Phase 1: 2 transient failures before batch 1 succeeds, then batch 2 tail succeeds
-    let target = RecordingTargetWriter::new(EngineKind::Postgres).with_timeline(Arc::clone(&timeline));
+    let target =
+        RecordingTargetWriter::new(EngineKind::Postgres).with_timeline(Arc::clone(&timeline));
     target.inject_transient_failures(2);
     let mut src1 = make_pg_source(make_frames(1, 3, 100), Arc::clone(&mapper));
-    let runner = PipelineRunner::new(engine_cfg(2), "fence-pipe", Arc::clone(&mapper), Arc::clone(&store));
+    let runner = PipelineRunner::new(
+        engine_cfg(2),
+        "fence-pipe",
+        Arc::clone(&mapper),
+        Arc::clone(&store),
+    );
 
     let stats = runner
-        .run(&mut src1, &target, CancellationToken::new(), PipelineRunOptions::default())
+        .run(
+            &mut src1,
+            &target,
+            CancellationToken::new(),
+            PipelineRunOptions::default(),
+        )
         .await
         .unwrap();
     assert_eq!(stats.batches_committed, 2);
     assert_eq!(stats.events_applied, 3);
     assert_eq!(
         *timeline.lock().unwrap(),
-        vec!["apply", "apply", "apply", "checkpoint", "apply", "checkpoint"]
+        vec![
+            "apply",
+            "apply",
+            "apply",
+            "checkpoint",
+            "apply",
+            "checkpoint"
+        ]
     );
     let cp_after_ok = file_store.load().await.unwrap().unwrap();
     assert_eq!(cp_after_ok.batch_seq, 2);
@@ -349,7 +420,12 @@ async fn transient_retry_and_fatal_target_fencing_preserve_checkpoint() {
     target.set_fail_fatal(true);
     let mut src2 = make_pg_source(make_frames(4, 2, 200), Arc::clone(&mapper));
     let err = runner
-        .run(&mut src2, &target, CancellationToken::new(), PipelineRunOptions::default())
+        .run(
+            &mut src2,
+            &target,
+            CancellationToken::new(),
+            PipelineRunOptions::default(),
+        )
         .await
         .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Fatal);
@@ -369,23 +445,65 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
         use pg_frames::*;
         let cp_store: Arc<dyn CheckpointStore> =
             Arc::new(FileCheckpointStore::new(dir.path().join("pg.json")));
-        let mapper = Arc::new(SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Postgres,
+            EngineKind::Postgres,
+            vec![],
+        ));
         let cols = vec![PgRelColSpec::key("id", 23), PgRelColSpec::col("v", 25)];
         let frames = vec![
-            wrap_xlog_data(100, 100, 100, &pgoutput_relation(1, "public", "t", b'd', &cols)),
+            wrap_xlog_data(
+                100,
+                100,
+                100,
+                &pgoutput_relation(1, "public", "t", b'd', &cols),
+            ),
             wrap_xlog_data(100, 100, 100, &pgoutput_begin(100, 100, 1)),
-            wrap_xlog_data(100, 100, 100, &pgoutput_insert(1, &[PgColVal::Text("1".into()), PgColVal::Text("a".into())])),
-            wrap_xlog_data(100, 100, 100, &pgoutput_insert(1, &[PgColVal::Text("2".into()), PgColVal::Text("b".into())])),
-            wrap_xlog_data(100, 100, 100, &pgoutput_insert(1, &[PgColVal::Text("3".into()), PgColVal::Text("c".into())])),
-            wrap_xlog_data(100, 100, 100, &pgoutput_insert(1, &[PgColVal::Text("4".into()), PgColVal::Text("d".into())])),
+            wrap_xlog_data(
+                100,
+                100,
+                100,
+                &pgoutput_insert(1, &[PgColVal::Text("1".into()), PgColVal::Text("a".into())]),
+            ),
+            wrap_xlog_data(
+                100,
+                100,
+                100,
+                &pgoutput_insert(1, &[PgColVal::Text("2".into()), PgColVal::Text("b".into())]),
+            ),
+            wrap_xlog_data(
+                100,
+                100,
+                100,
+                &pgoutput_insert(1, &[PgColVal::Text("3".into()), PgColVal::Text("c".into())]),
+            ),
+            wrap_xlog_data(
+                100,
+                100,
+                100,
+                &pgoutput_insert(1, &[PgColVal::Text("4".into()), PgColVal::Text("d".into())]),
+            ),
             wrap_xlog_data(100, 100, 100, &pgoutput_commit(0, 100, 110, 100)),
         ];
         let target = RecordingTargetWriter::new(EngineKind::Postgres);
-        let runner = PipelineRunner::new(engine_cfg(2), "resume-pg", Arc::clone(&mapper), Arc::clone(&cp_store));
+        let runner = PipelineRunner::new(
+            engine_cfg(2),
+            "resume-pg",
+            Arc::clone(&mapper),
+            Arc::clone(&cp_store),
+        );
 
         let mut src1 = make_pg_source(frames.clone(), Arc::clone(&mapper));
         let s1 = runner
-            .run(&mut src1, &target, CancellationToken::new(), PipelineRunOptions { max_batches: Some(1), ..Default::default() })
+            .run(
+                &mut src1,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions {
+                    max_batches: Some(1),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         assert_eq!(s1.stop_reason, PipelineStopReason::MaxBatchesReached);
@@ -393,7 +511,12 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
 
         let mut src2 = make_pg_source(frames, Arc::clone(&mapper));
         let s2 = runner
-            .run(&mut src2, &target, CancellationToken::new(), PipelineRunOptions::default())
+            .run(
+                &mut src2,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(s2.stop_reason, PipelineStopReason::SourceEof);
@@ -408,7 +531,11 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
         use mongo_oplogs::*;
         let cp_store: Arc<dyn CheckpointStore> =
             Arc::new(FileCheckpointStore::new(dir.path().join("mongo.json")));
-        let mapper = Arc::new(SchemaMapper::new(EngineKind::MongoDb, EngineKind::MongoDb, vec![]));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::MongoDb,
+            EngineKind::MongoDb,
+            vec![],
+        ));
         let docs = vec![
             apply_ops_oplog(
                 1_700_000_010,
@@ -420,21 +547,50 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
                     doc! { "op": "i", "ns": "app.docs", "o": { "_id": "3", "v": "c" } },
                 ],
             ),
-            insert_oplog(1_700_000_011, 1, 1, "app.docs", doc! { "_id": "4", "v": "d" }),
+            insert_oplog(
+                1_700_000_011,
+                1,
+                1,
+                "app.docs",
+                doc! { "_id": "4", "v": "d" },
+            ),
         ];
         let target = RecordingTargetWriter::new(EngineKind::MongoDb);
-        let runner = PipelineRunner::new(engine_cfg(2), "resume-mongo", Arc::clone(&mapper), Arc::clone(&cp_store));
+        let runner = PipelineRunner::new(
+            engine_cfg(2),
+            "resume-mongo",
+            Arc::clone(&mapper),
+            Arc::clone(&cp_store),
+        );
 
-        let mut src1 = make_mongo_source(docs.clone(), Some("app".into()), vec![], Arc::clone(&mapper));
+        let mut src1 = make_mongo_source(
+            docs.clone(),
+            Some("app".into()),
+            vec![],
+            Arc::clone(&mapper),
+        );
         let s1 = runner
-            .run(&mut src1, &target, CancellationToken::new(), PipelineRunOptions { max_batches: Some(1), ..Default::default() })
+            .run(
+                &mut src1,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions {
+                    max_batches: Some(1),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         assert_eq!(s1.events_applied, 2);
 
         let mut src2 = make_mongo_source(docs, Some("app".into()), vec![], Arc::clone(&mapper));
         let s2 = runner
-            .run(&mut src2, &target, CancellationToken::new(), PipelineRunOptions::default())
+            .run(
+                &mut src2,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(s2.events_applied, 2);
@@ -448,7 +604,11 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
         use mssql_rows::*;
         let cp_store: Arc<dyn CheckpointStore> =
             Arc::new(FileCheckpointStore::new(dir.path().join("mssql.json")));
-        let mapper = Arc::new(SchemaMapper::new(EngineKind::Mssql, EngineKind::Mssql, vec![]));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Mssql,
+            EngineKind::Mssql,
+            vec![],
+        ));
         let lsn = lsn10(1, 1, 1);
         let entity = EntityRef::new(Some("dbo"), "items");
         let rows: Vec<MssqlCdcRow> = (1..=4)
@@ -465,18 +625,40 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
             .collect();
 
         let target = RecordingTargetWriter::new(EngineKind::Mssql);
-        let runner = PipelineRunner::new(engine_cfg(2), "resume-mssql", Arc::clone(&mapper), Arc::clone(&cp_store));
+        let runner = PipelineRunner::new(
+            engine_cfg(2),
+            "resume-mssql",
+            Arc::clone(&mapper),
+            Arc::clone(&cp_store),
+        );
 
-        let mut src1 = make_mssql_source(vec![rows.clone()], vec!["dbo_items".into()], Arc::clone(&mapper));
+        let mut src1 = make_mssql_source(
+            vec![rows.clone()],
+            vec!["dbo_items".into()],
+            Arc::clone(&mapper),
+        );
         let s1 = runner
-            .run(&mut src1, &target, CancellationToken::new(), PipelineRunOptions { max_batches: Some(1), ..Default::default() })
+            .run(
+                &mut src1,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions {
+                    max_batches: Some(1),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         assert_eq!(s1.events_applied, 2);
 
         let mut src2 = make_mssql_source(vec![rows], vec!["dbo_items".into()], Arc::clone(&mapper));
         let s2 = runner
-            .run(&mut src2, &target, CancellationToken::new(), PipelineRunOptions::default())
+            .run(
+                &mut src2,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(s2.events_applied, 2);
@@ -490,7 +672,11 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
         use oracle_rows::*;
         let cp_store: Arc<dyn CheckpointStore> =
             Arc::new(FileCheckpointStore::new(dir.path().join("oracle.json")));
-        let mapper = Arc::new(SchemaMapper::new(EngineKind::Oracle, EngineKind::Oracle, vec![]));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Oracle,
+            EngineKind::Oracle,
+            vec![],
+        ));
 
         // TX_LONG opens at SCN 90 and commits at SCN 120; TX_FAST commits 3 inserts at SCN 110
         let all_rows = vec![
@@ -571,7 +757,12 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
 
         let seen_scns = Arc::new(Mutex::new(Vec::new()));
         let target = RecordingTargetWriter::new(EngineKind::Oracle);
-        let runner = PipelineRunner::new(engine_cfg(2), "resume-oracle", Arc::clone(&mapper), Arc::clone(&cp_store));
+        let runner = PipelineRunner::new(
+            engine_cfg(2),
+            "resume-oracle",
+            Arc::clone(&mapper),
+            Arc::clone(&cp_store),
+        );
 
         let mut src1 = OracleLogMinerSource::from_row_stream(
             default_oracle_source_config(),
@@ -583,7 +774,15 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
             Arc::clone(&mapper),
         );
         let s1 = runner
-            .run(&mut src1, &target, CancellationToken::new(), PipelineRunOptions { max_batches: Some(1), ..Default::default() })
+            .run(
+                &mut src1,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions {
+                    max_batches: Some(1),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         assert_eq!(s1.events_applied, 2);
@@ -610,7 +809,12 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
             Arc::clone(&mapper),
         );
         let s2 = runner
-            .run(&mut src2, &target, CancellationToken::new(), PipelineRunOptions::default())
+            .run(
+                &mut src2,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(s2.events_applied, 2);
@@ -625,15 +829,55 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
         use couchbase_dcp::*;
         let cp_store: Arc<dyn CheckpointStore> =
             Arc::new(FileCheckpointStore::new(dir.path().join("cb.json")));
-        let mapper = Arc::new(SchemaMapper::new(EngineKind::Couchbase, EngineKind::Couchbase, vec![]));
+        let mapper = Arc::new(SchemaMapper::new(
+            EngineKind::Couchbase,
+            EngineKind::Couchbase,
+            vec![],
+        ));
 
         let all_packets = vec![
             snapshot_marker_pkt(0, 1, 10, 1),
             snapshot_marker_pkt(1, 1, 10, 1),
-            json_mutation_pkt(0, 1, 1, None, "vb0-1", &serde_json::json!({"v": 1}), false, false),
-            json_mutation_pkt(1, 1, 1, None, "vb1-1", &serde_json::json!({"v": 2}), false, false),
-            json_mutation_pkt(0, 2, 1, None, "vb0-2", &serde_json::json!({"v": 3}), false, false),
-            json_mutation_pkt(1, 2, 1, None, "vb1-2", &serde_json::json!({"v": 4}), false, false),
+            json_mutation_pkt(
+                0,
+                1,
+                1,
+                None,
+                "vb0-1",
+                &serde_json::json!({"v": 1}),
+                false,
+                false,
+            ),
+            json_mutation_pkt(
+                1,
+                1,
+                1,
+                None,
+                "vb1-1",
+                &serde_json::json!({"v": 2}),
+                false,
+                false,
+            ),
+            json_mutation_pkt(
+                0,
+                2,
+                1,
+                None,
+                "vb0-2",
+                &serde_json::json!({"v": 3}),
+                false,
+                false,
+            ),
+            json_mutation_pkt(
+                1,
+                2,
+                1,
+                None,
+                "vb1-2",
+                &serde_json::json!({"v": 4}),
+                false,
+                false,
+            ),
         ];
 
         struct ResumingDcpStream(VecDeque<DcpRawPacket>);
@@ -645,7 +889,12 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
         }
 
         let target = RecordingTargetWriter::new(EngineKind::Couchbase);
-        let runner = PipelineRunner::new(engine_cfg(2), "resume-cb", Arc::clone(&mapper), Arc::clone(&cp_store));
+        let runner = PipelineRunner::new(
+            engine_cfg(2),
+            "resume-cb",
+            Arc::clone(&mapper),
+            Arc::clone(&cp_store),
+        );
 
         let mut src1 = CouchbaseDcpSource::from_packet_stream(
             default_cb_source_config("b", Some("_default"), vec!["c".into()], false),
@@ -653,7 +902,15 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
             Arc::clone(&mapper),
         );
         let s1 = runner
-            .run(&mut src1, &target, CancellationToken::new(), PipelineRunOptions { max_batches: Some(1), ..Default::default() })
+            .run(
+                &mut src1,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions {
+                    max_batches: Some(1),
+                    ..Default::default()
+                },
+            )
             .await
             .unwrap();
         assert_eq!(s1.events_applied, 2);
@@ -673,7 +930,12 @@ async fn resume_exact_zero_skipped_across_all_five_source_position_types() {
             Arc::clone(&mapper),
         );
         let s2 = runner
-            .run(&mut src2, &target, CancellationToken::new(), PipelineRunOptions::default())
+            .run(
+                &mut src2,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
             .await
             .unwrap();
         assert_eq!(s2.events_applied, 2);
@@ -738,7 +1000,10 @@ async fn file_checkpoint_bak_recovery_reset_cleanup_and_batch_seq_fencing() {
     // Save batch 3 repairs primary cleanly
     let r3 = mk(3, 30);
     FileCheckpointStore::new(&cp_path).save(&r3).await.unwrap();
-    assert_eq!(FileCheckpointStore::new(&cp_path).load().await.unwrap(), Some(r3));
+    assert_eq!(
+        FileCheckpointStore::new(&cp_path).load().await.unwrap(),
+        Some(r3)
+    );
 
     // Corrupt both primary & .bak -> CheckpointCorruption
     let mut bak_os = cp_path.as_os_str().to_os_string();
@@ -770,7 +1035,16 @@ async fn file_checkpoint_bak_recovery_reset_cleanup_and_batch_seq_fencing() {
     store.reset().await.unwrap();
     assert!(!cp_path.exists());
     assert!(!bak_path.exists());
-    assert!(!bak_tmp_path.exists());
+    // A Windows existence probe may transiently report the old name. Require
+    // a real not-found result, not a permission or sharing error.
+    assert_eq!(
+        fs::symlink_metadata(&bak_tmp_path).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+    assert_eq!(
+        fs::File::open(&bak_tmp_path).unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
     assert!(!stray_tmp_path.exists());
     assert!(store.load().await.unwrap().is_none());
 

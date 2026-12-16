@@ -191,6 +191,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn newer_checkpoint_cannot_be_replaced_by_older_backup() {
+        let dir = TempDir::new("version");
+        let path = dir.path().join("orders.json");
+        let store = FileCheckpointStore::new(&path);
+        store.save(&make_checkpoint(1, 100, 1)).await.unwrap();
+        store.save(&make_checkpoint(2, 200, 2)).await.unwrap();
+        let newer = br#"{"schema_version":2,"position":{"engine":"FutureCursor"}}"#;
+        fs::write(&path, newer).unwrap();
+        let reopened = FileCheckpointStore::new(&path);
+        assert!(reopened.load().await.is_err());
+        assert!(reopened.save(&make_checkpoint(3, 300, 3)).await.is_err());
+        assert_eq!(fs::read(path).unwrap(), newer);
+    }
+
+    #[tokio::test]
     async fn file_checkpoint_store_atomic_bak_recovery_reset_and_fencing() {
         let dir = TempDir::new("cp_test");
         let cp_path = dir.path().join("state").join("checkpoint.json");
@@ -261,7 +276,10 @@ mod tests {
         store.reset().await.unwrap();
         assert!(!cp_path.exists());
         assert!(!bak_path.exists());
-        assert!(!bak_tmp_path.exists());
+        assert_eq!(
+            fs::symlink_metadata(&bak_tmp_path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
         assert!(!stray_tmp_path.exists());
         assert!(store.load().await.unwrap().is_none());
     }
