@@ -994,6 +994,7 @@ async function handleAction(action, i, button) {
       initMapping($('mappings').lastElementChild);
       return $('mappings').lastElementChild.querySelector('input').focus();
     case 'removeMap':
+      dialogState.maps.get(button.closest('fieldset')).dispose();
       return button.closest('fieldset').remove();
     case 'reset': {
       const id = workspace.jobs[dialogState.i].job_id;

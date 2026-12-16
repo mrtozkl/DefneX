@@ -86,6 +86,117 @@ async function testAccess(browser, role) {
     app.kill();
   }
 }
+async function testWideMapping(page, n) {
+  const click = (selector) => page.locator(selector).first().click();
+  const search = page.locator('.map-search input');
+  const filter = page.locator('.column-filter');
+  const end = 'field_' + n;
+  const names = Array.from({ length: n }, (_, i) =>
+    i === 0 ? 'id' : i === 1 ? 'region' : i >= 2 && i < 102 ? 'email_' + (i + 1) : 'field_' + (i + 1),
+  );
+  const handler = (route) => {
+    const { database_id, schema, table } = route.request().postDataJSON();
+    const src = database_id === 'billing-erp';
+    const items = table
+      ? names.map((name, i) => ({
+          name: src ? name.toUpperCase() : i === n - 2 ? 'legacy_name' : name,
+          data_type: i === 0 ? 'integer' : i === n - 3 && !src ? 'date' : 'varchar',
+          key_position: i < 2 ? 2 - i : null,
+        }))
+      : [{ name: schema ? 'orders' : src ? 'BILLING' : 'public' }];
+    return route.fulfill({ json: { items } });
+  };
+  await page.route('**/api/catalog', handler);
+  await page.reload();
+  await page.locator('.state.running').first().waitFor();
+  const start = Date.now();
+  await click('[data-action=edit]:enabled');
+  await page.waitForFunction(
+    (n) =>
+      document.querySelector('.column-count')?.textContent === String(n) &&
+      document.querySelector('.column-filter option[value=warning]')?.textContent.includes('(1)'),
+    n,
+  );
+  const duration = Date.now() - start;
+  await click('.expand-map');
+  await page.waitForSelector('.expanded');
+  assert((await page.locator('.column-row').count()) < 30);
+  await click('.map-stats [data-filter=unmatched]');
+  assert.equal(await page.locator('.column-row').count(), 1);
+  await filter.selectOption('warning');
+  assert.equal(await page.locator('.type-warning').count(), 1);
+  await filter.selectOption('all');
+  await search.fill('email_');
+  await click('.bulk-mode');
+  await click('.select-results');
+  await page.selectOption('.bulk-tools select', 'email');
+  await click('.apply-mask');
+  await search.fill('');
+  await filter.selectOption('masked');
+  assert.equal(await page.locator('.column-count').textContent(), '100 / ' + n);
+  await filter.selectOption('key');
+  assert.equal(await page.locator('.column-row').count(), 2);
+  await filter.selectOption('edited');
+  assert.equal(await page.locator('.column-count').textContent(), '100 / ' + n);
+  await filter.selectOption('all');
+  await page.locator('.column-rows').evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await page.waitForFunction(
+    (end) => Array.from(document.querySelectorAll('[name=target_column]')).some((i) => i.value === end),
+    end,
+  );
+  const last = page.locator('[name=target_column]').last();
+  await last.click();
+  assert((await page.locator('#catalog-choices [role=option]').count()) < 25);
+  await last.press('ArrowUp');
+  await last.press('Enter');
+  assert.equal(await last.inputValue(), end);
+  await last.fill('id');
+  await search.fill('region');
+  await click('#buttons .primary');
+  await page.locator('[aria-invalid=true]').waitFor();
+  await page.locator('[aria-invalid=true]').fill('legacy_reference');
+  assert.equal(await page.locator('#formError').textContent(), '');
+  await click('.auto-map');
+  await search.fill('legacy_reference');
+  assert.equal(await page.locator('[name=target_column]').inputValue(), 'legacy_reference');
+  await search.fill('');
+  if (n === 2000) {
+    await search.blur();
+    await page.screenshot({ path: out + '/wide-mapping.png' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await search.fill('email_');
+    assert(
+      await page.evaluate(
+        () => document.querySelector('#fields').scrollWidth <= document.querySelector('#fields').clientWidth,
+      ),
+    );
+    assert(
+      await page.evaluate(
+        () =>
+          document.querySelector('.auto-map').offsetTop === document.querySelector('.expand-map').offsetTop,
+      ),
+    );
+    await page.screenshot({ path: out + '/wide-mobile.png' });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+  }
+  await search.fill('');
+  await page.keyboard.press('Escape');
+  await page.locator('.expanded').waitFor({ state: 'hidden' });
+  await click('#buttons .primary');
+  const sent = page.waitForRequest((r) => r.method() === 'PUT');
+  await click('#save');
+  const mapping = (await sent).postDataJSON().jobs.find((j) => j.job_id === 'payments-sync').mappings[0];
+  assert.equal(mapping.mapped_columns.length, n);
+  assert.equal(mapping.column_renames[end.toUpperCase()], 'legacy_reference');
+  assert.deepEqual(mapping.key_columns, ['region', 'id']);
+  assert.equal(mapping.masking_rules.length, 100);
+  assert(
+    mapping.masking_rules.every((rule) => rule.strategy === 'email' && rule.column.startsWith('email_')),
+  );
+  console.log('Wide mapping', n, 'columns, open including browser automation (ms)', duration);
+  await page.unroute('**/api/catalog', handler);
+}
+
 const engines = {
   'orders-prod': 'postgres',
   'customer-hub': 'mongodb',
@@ -273,7 +384,7 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     }
     await page.fill('[name=source_namespace]', 'BILLING');
     await page.locator('[name=source_namespace]').blur();
-    await page.waitForFunction(() => document.querySelector('datalist[id$="-source-tables"]').options.length);
+    await page.waitForFunction(() => document.querySelector('datalist[id$="-source-tables"]').items?.length);
     await page.fill('[name=source_name]', 'ord');
     await page.locator('[name=source_name]').press('ArrowDown');
     await page.locator('[name=source_name]').press('Enter');
@@ -344,6 +455,10 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     });
     assert(contrast.length && Math.min(...contrast) >= 4.5, 'Map label contrast ' + contrast);
     await shot('dark');
+    jobs.find((job) => job.job_id === 'payments-sync').mappings[0].key_columns = ['region', 'id'];
+    for (const n of [1000, 2000]) await testWideMapping(page, n);
+    await page.reload();
+    await page.locator('.state.running').first().waitFor();
     await page.setViewportSize({ width: 390, height: 844 });
     await shot('mobile');
     await click('#menu');
