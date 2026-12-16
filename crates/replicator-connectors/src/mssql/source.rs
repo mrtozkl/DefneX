@@ -13,13 +13,15 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace};
 
 use replicator_core::{
-    AckHandle, CdcSourceReader, EngineKind, EntityRef, ErrorKind, MssqlSourceConfig,
-    NoopAckHandle, ReplicatorError, Result, SchemaMapper, SourcePosition, SourceStream,
+    AckHandle, CdcSourceReader, EngineKind, EntityRef, ErrorKind, MssqlSourceConfig, NoopAckHandle,
+    ReplicatorError, Result, SchemaMapper, SourcePosition, SourceStream,
 };
 
 use super::cdc::{
     compare_lsn, tiberius_row_to_cdc_row, MssqlCdcDecoder, MssqlCdcRow, MssqlCdcRowStream,
 };
+
+mod snapshot;
 
 /// MSSQL CDC source reader (`cdc.fn_cdc_get_all_changes_*`).
 pub struct MssqlCdcSource {
@@ -56,6 +58,21 @@ impl CdcSourceReader for MssqlCdcSource {
         EngineKind::Mssql
     }
 
+    async fn open_snapshot(
+        &mut self,
+        _mode: replicator_core::SnapshotMode,
+        _mappings: &[replicator_core::TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<(SourceStream, Option<SourcePosition>)>> {
+        if self.injected_stream.is_some() {
+            return Ok(None);
+        }
+        snapshot::open(self.config.clone(), capacity, cancel)
+            .await
+            .map(Some)
+    }
+
     async fn start(
         &mut self,
         resume_from: Option<SourcePosition>,
@@ -72,13 +89,12 @@ impl CdcSourceReader for MssqlCdcSource {
             }
         }
 
-        let mut stream: Box<dyn MssqlCdcRowStream> = if let Some(injected) =
-            self.injected_stream.take()
-        {
-            injected
-        } else {
-            Box::new(LiveMssqlCdcStream::connect(self.config.clone()).await?)
-        };
+        let mut stream: Box<dyn MssqlCdcRowStream> =
+            if let Some(injected) = self.injected_stream.take() {
+                injected
+            } else {
+                Box::new(LiveMssqlCdcStream::connect(self.config.clone()).await?)
+            };
 
         let (tx, rx) = mpsc::channel(channel_capacity.max(1));
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(10));
@@ -219,27 +235,20 @@ impl MssqlCdcRowStream for LiveMssqlCdcStream {
         };
 
         // Single shared @to_lsn across all capture instances for consistent merge-sorting
-        let Some(to_lsn) = query_lsn(&mut self.client, "SELECT sys.fn_cdc_get_max_lsn() AS lsn", None).await? else {
+        let Some(to_lsn) = query_lsn(
+            &mut self.client,
+            "SELECT sys.fn_cdc_get_max_lsn() AS lsn",
+            None,
+        )
+        .await?
+        else {
             return Ok(Some(Vec::new()));
         };
 
         let mut all_rows = Vec::new();
         for cap in &self.config.capture_instances {
-            let Some(min_lsn) = query_lsn(
-                &mut self.client,
-                "SELECT sys.fn_cdc_get_min_lsn(@P1) AS lsn",
-                Some(cap.as_str()),
-            )
-            .await?
-            else {
-                continue;
-            };
-
-            // Clamp @from_lsn = max(checkpoint.start_lsn, min_lsn) without incrementing start_lsn
-            let from_lsn = match cp_start_lsn {
-                Some(cp) if compare_lsn(cp, &min_lsn) == Ordering::Greater => cp.to_vec(),
-                _ => min_lsn,
-            };
+            let min_lsn = snapshot::retained(&mut self.client, cap, cp_start_lsn).await?;
+            let from_lsn = cp_start_lsn.map_or(min_lsn, <[u8]>::to_vec);
 
             // Short-circuit when @from_lsn > @to_lsn to avoid MSSQL invalid LSN range errors
             if compare_lsn(&from_lsn, &to_lsn) == Ordering::Greater {
@@ -305,9 +314,7 @@ async fn query_lsn(
     let Some(row) = row_opt else {
         return Ok(None);
     };
-    let data = row
-        .get_column_data(0)
-        .map_err(classify_tiberius_error)?;
+    let data = row.get_column_data(0).map_err(classify_tiberius_error)?;
     match data {
         ColumnData::Binary(Some(b)) => Ok(Some(b.to_vec())),
         _ => Ok(None),
@@ -375,11 +382,7 @@ fn fallback_capture_meta(capture_instance: &str) -> CaptureInstanceMeta {
 }
 
 fn validate_capture_instance_name(cap: &str) -> Result<()> {
-    if cap.is_empty()
-        || !cap
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_')
-    {
+    if cap.is_empty() || !cap.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return Err(ReplicatorError::config(format!(
             "invalid MSSQL CDC capture instance name '{cap}'"
         )));

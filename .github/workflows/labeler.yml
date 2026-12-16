@@ -1,11 +1,14 @@
 name: Label pull requests
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened]
+  workflow_run:
+    workflows: ["Pull request"]
+    types: [completed]
+  # Backfill open PRs after installation or a label configuration change.
+  workflow_dispatch:
 
-# Only read the base branch configuration and GitHub file metadata.
-# Never check out or execute the pull request in this workflow.
+# No checkout, PR artifacts or caches. Read file paths and the default branch
+# configuration through GitHub's API, even when labeling a fork.
 permissions:
   contents: read
   pull-requests: write
@@ -13,9 +16,50 @@ permissions:
 
 jobs:
   label:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.path == '.github/workflows/pr.yml')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/labeler@b8dd2d9be0f68b860e7dae5dae7d772984eacd6d # v6
+      - name: Match current open PRs by repository, branch and commit
+        id: select
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import json
+          import os
+          import subprocess
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+              run = json.load(f).get("workflow_run")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          pages = json.loads(subprocess.check_output([
+              "gh", "api", "--paginate", "--slurp",
+              f"repos/{repo}/pulls?state=open&base=main&per_page=100",
+          ]))
+          # workflow_run.pull_requests can be empty for forks.
+          numbers = []
+          for page in pages:
+              for pr in page:
+                  head = pr["head"]
+                  if run is not None and (
+                      not run.get("head_repository") or not head.get("repo")
+                      or head["repo"]["id"] != run["head_repository"]["id"]
+                      or head["ref"] != run["head_branch"]
+                      or head["sha"] != run["head_sha"]
+                  ):
+                      continue
+                  numbers.append(str(int(pr["number"])))
+          print("Open PRs selected:", numbers)
+          if numbers:
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+                  print("numbers<<END", *numbers, "END", sep="\n", file=f)
+
+      - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
+        if: steps.select.outputs.numbers != ''
         with:
+          pr-number: ${{ steps.select.outputs.numbers }}
           sync-labels: true

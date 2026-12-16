@@ -3,23 +3,22 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::auth::{
+    login_handler, logout_handler, require_auth_middleware, session_handler, AuthConfig,
+};
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
-use crate::auth::{
-    login_handler, logout_handler, require_auth_middleware, session_handler, AuthConfig,
-};
 use replicator_connectors::ConnectorRegistry;
 use replicator_core::{
-    format_env_file, parse_env_file, CheckpointStore, DatabaseDefinition, EngineConfig,
-    EngineKind, JobDefinition, JobSourceOptions, JobTargetOptions, MappingDirection,
-    ReplicatorError, Result, SchemaMapper, SourcePosition, TableMappingConfig, TargetConfig,
-    WorkspaceConfig,
+    format_env_file, parse_env_file, CheckpointStore, DatabaseDefinition, EngineConfig, EngineKind,
+    JobDefinition, JobSourceOptions, JobTargetOptions, MappingDirection, ReplicatorError, Result,
+    SchemaMapper, SourcePosition, TableMappingConfig, TargetConfig, WorkspaceConfig,
 };
 use replicator_engine::{
-    FileCheckpointStore, MetricsRegistry, PipelineRunOptions, PipelineRunner,
+    FileCheckpointStore, MetricsRegistry, PipelineMetrics, PipelineRunOptions, PipelineRunner,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -32,6 +31,9 @@ pub struct JobRuntimeStatus {
     pub state: String,
     pub batches_committed: u64,
     pub events_applied: u64,
+    pub batch_errors: u64,
+    pub dlq_records: u64,
+    pub last_batch_ms: Option<f64>,
     pub last_position: Option<SourcePosition>,
     pub last_error: Option<String>,
 }
@@ -43,9 +45,65 @@ impl JobRuntimeStatus {
             state: "idle".to_string(),
             batches_committed: 0,
             events_applied: 0,
+            batch_errors: 0,
+            dlq_records: 0,
+            last_batch_ms: None,
             last_position: None,
             last_error: None,
         }
+    }
+}
+
+struct Worker {
+    status: JobRuntimeStatus,
+    cancel: Option<CancellationToken>,
+    metrics: Arc<PipelineMetrics>,
+    baseline: [u64; 4],
+}
+
+impl Worker {
+    fn counters(m: &PipelineMetrics) -> [u64; 4] {
+        use std::sync::atomic::Ordering::Relaxed;
+        [
+            m.batches_committed.load(Relaxed),
+            m.events_applied.load(Relaxed),
+            m.batch_errors.load(Relaxed),
+            m.dlq_records.load(Relaxed),
+        ]
+    }
+
+    fn new(id: &str, cancel: CancellationToken, metrics: Arc<PipelineMetrics>) -> Self {
+        let mut status = JobRuntimeStatus::idle(id);
+        status.state = "starting".into();
+        Self {
+            status,
+            cancel: Some(cancel),
+            baseline: Self::counters(&metrics),
+            metrics,
+        }
+    }
+
+    fn snapshot(&self) -> JobRuntimeStatus {
+        let mut status = self.status.clone();
+        let mut counts = Self::counters(&self.metrics);
+        for (current, base) in counts.iter_mut().zip(self.baseline) {
+            *current = current.saturating_sub(base);
+        }
+        [
+            status.batches_committed,
+            status.events_applied,
+            status.batch_errors,
+            status.dlq_records,
+        ] = counts;
+        if status.batches_committed > 0 {
+            status.last_batch_ms = Some(
+                self.metrics
+                    .last_batch_duration_ns
+                    .load(std::sync::atomic::Ordering::Relaxed) as f64
+                    / 1e6,
+            );
+        }
+        status
     }
 }
 
@@ -56,8 +114,7 @@ pub struct UiState {
     pub k8s_image: String,
     pub metrics_port: u16,
     pub metrics: Arc<MetricsRegistry>,
-    pub job_statuses: Arc<RwLock<HashMap<String, JobRuntimeStatus>>>,
-    pub job_cancels: Arc<Mutex<HashMap<String, CancellationToken>>>,
+    workers: Mutex<HashMap<String, Worker>>,
     pub config_lock: Arc<RwLock<()>>,
     pub auth: Arc<AuthConfig>,
 }
@@ -96,8 +153,7 @@ impl UiState {
             k8s_image,
             metrics_port,
             metrics: Arc::new(MetricsRegistry::new()),
-            job_statuses: Arc::new(RwLock::new(HashMap::new())),
-            job_cancels: Arc::new(Mutex::new(HashMap::new())),
+            workers: Mutex::new(HashMap::new()),
             config_lock: Arc::new(RwLock::new(())),
             auth: Arc::new(auth),
         }
@@ -111,8 +167,14 @@ pub fn build_router(state: Arc<UiState>) -> Router {
         .route("/healthz", get(healthz_handler))
         .route("/readyz", get(readyz_handler))
         .route("/metrics", get(metrics_handler))
-        .route("/api/auth/session", get(session_handler).with_state(Arc::clone(&auth)))
-        .route("/api/auth/login", post(login_handler).with_state(Arc::clone(&auth)))
+        .route(
+            "/api/auth/session",
+            get(session_handler).with_state(Arc::clone(&auth)),
+        )
+        .route(
+            "/api/auth/login",
+            post(login_handler).with_state(Arc::clone(&auth)),
+        )
         .route("/api/auth/logout", post(logout_handler))
         .route(
             "/api/workspace",
@@ -122,7 +184,10 @@ pub fn build_router(state: Arc<UiState>) -> Router {
         .route("/api/status", get(status_handler))
         .route("/api/jobs/:id/start", post(job_start_handler))
         .route("/api/jobs/:id/stop", post(job_stop_handler))
-        .route("/api/jobs/:id/checkpoint", get(job_checkpoint_inspect_handler))
+        .route(
+            "/api/jobs/:id/checkpoint",
+            get(job_checkpoint_inspect_handler),
+        )
         .route(
             "/api/jobs/:id/checkpoint/reset",
             post(job_checkpoint_reset_handler),
@@ -159,9 +224,11 @@ pub async fn serve_metrics_only(
             }),
         );
 
-    let listener = tokio::net::TcpListener::bind(bind_addr).await.map_err(|e| {
-        ReplicatorError::config(format!("failed to bind metrics server to {bind_addr}: {e}"))
-    })?;
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await
+        .map_err(|e| {
+            ReplicatorError::config(format!("failed to bind metrics server to {bind_addr}: {e}"))
+        })?;
     tracing::info!(%bind_addr, "Defnex Prometheus /metrics server listening");
     axum::serve(listener, app)
         .await
@@ -169,11 +236,7 @@ pub async fn serve_metrics_only(
     Ok(())
 }
 
-pub async fn serve_ui(
-    state: Arc<UiState>,
-    bind_addr: SocketAddr,
-    auto_start: bool,
-) -> Result<()> {
+pub async fn serve_ui(state: Arc<UiState>, bind_addr: SocketAddr, auto_start: bool) -> Result<()> {
     if auto_start && state.config_path.exists() {
         if let Ok(ws) = load_resolved_workspace(&state.config_path, &state.secrets_path) {
             for job in ws.jobs.iter().filter(|j| j.enabled) {
@@ -185,9 +248,11 @@ pub async fn serve_ui(
     }
 
     let app = build_router(state);
-    let listener = tokio::net::TcpListener::bind(bind_addr).await.map_err(|e| {
-        ReplicatorError::config(format!("failed to bind UI server to {bind_addr}: {e}"))
-    })?;
+    let listener = tokio::net::TcpListener::bind(bind_addr)
+        .await
+        .map_err(|e| {
+            ReplicatorError::config(format!("failed to bind UI server to {bind_addr}: {e}"))
+        })?;
     tracing::info!(%bind_addr, "Defnex Control UI & /metrics listening");
     axum::serve(listener, app)
         .await
@@ -196,7 +261,15 @@ pub async fn serve_ui(
 }
 
 async fn index_handler() -> Html<&'static str> {
-    Html(include_str!("ui.html"))
+    static PAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    Html(
+        PAGE.get_or_init(|| {
+            include_str!("ui.html")
+                .replace("/* styles */", include_str!("ui.css"))
+                .replace("/* console */", include_str!("ui.js"))
+        })
+        .as_str(),
+    )
 }
 
 async fn healthz_handler() -> Json<serde_json::Value> {
@@ -318,14 +391,35 @@ fn load_resolved_workspace(config_path: &Path, secrets_path: &Path) -> Result<Wo
     WorkspaceConfig::from_toml_file_with_lookup(config_path, &|k| lookup_secret(&secrets, k))
 }
 
-async fn get_workspace_handler(State(state): State<Arc<UiState>>) -> Response {
+async fn get_workspace_handler(
+    State(state): State<Arc<UiState>>,
+    axum::Extension(role): axum::Extension<crate::access::Role>,
+) -> Response {
     let _guard = state.config_lock.read().await;
     match load_workspace_for_edit(&state.config_path, &state.secrets_path) {
         Ok(ws) => {
-            let secret_keys: Vec<String> =
-                load_secrets_map(&state.secrets_path).keys().cloned().collect();
+            if role != crate::access::Role::Admin {
+                let databases: std::collections::BTreeMap<_, _> = ws
+                    .databases
+                    .iter()
+                    .map(|(id, db)| (id, json!({"engine":db.engine})))
+                    .collect();
+                let jobs:Vec<_>=ws.jobs.iter().map(|job|{
+                    let mappings:Vec<_>=job.mappings.iter().map(|m|json!({
+                        "source_namespace":m.source_namespace,"source_name":m.source_name,
+                        "target_namespace":m.target_namespace,"target_name":m.target_name
+                    })).collect();
+                    json!({"job_id":job.job_id,"source_db_id":job.source_db_id,"target_db_id":job.target_db_id,"mappings":mappings})
+                }).collect();
+                return Json(json!({"workspace":{"databases":databases,"jobs":jobs},"saved":state.config_path.exists()})).into_response();
+            }
+            let secret_keys: Vec<String> = load_secrets_map(&state.secrets_path)
+                .keys()
+                .cloned()
+                .collect();
             Json(json!({
                 "workspace": ws.masked(),
+                "saved": state.config_path.exists(),
                 "config_path": state.config_path,
                 "secrets_path": state.secrets_path,
                 "secret_keys": secret_keys,
@@ -342,8 +436,28 @@ async fn put_workspace_handler(
 ) -> Response {
     let _guard = state.config_lock.write().await;
 
-    if let Ok(existing) = load_workspace_for_edit(&state.config_path, &state.secrets_path) {
+    let existing = match load_workspace_for_edit(&state.config_path, &state.secrets_path) {
+        Ok(ws) => ws,
+        Err(err) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, err.to_string()),
+    };
+    {
         incoming.merge_masked_secrets(&existing);
+        let workers = state.workers.lock().await;
+        for (id, worker) in workers.iter().filter(|(_, w)| w.cancel.is_some()) {
+            let config = |ws: &WorkspaceConfig| {
+                serde_json::to_value(ws.build_pipeline_config(id).ok()?).ok()
+            };
+            let before = config(&existing);
+            if before.is_none() || before != config(&incoming) {
+                return api_error(
+                    StatusCode::CONFLICT,
+                    format!(
+                        "Stop '{}' before changing its configuration",
+                        worker.status.job_id
+                    ),
+                );
+            }
+        }
     }
 
     if let Err(e) = incoming.validate() {
@@ -396,6 +510,11 @@ async fn put_workspace_handler(
         );
     }
 
+    state
+        .workers
+        .lock()
+        .await
+        .retain(|id, _| incoming.jobs.iter().any(|j| &j.job_id == id));
     Json(json!({
         "saved": true,
         "workspace": incoming.masked(),
@@ -440,24 +559,24 @@ async fn validate_workspace_handler(
     .into_response()
 }
 
-async fn status_handler(State(state): State<Arc<UiState>>) -> Json<serde_json::Value> {
-    let ws = load_workspace_for_edit(&state.config_path, &state.secrets_path).ok();
-    let statuses = state.job_statuses.read().await;
-    let mut jobs_out = Vec::new();
-    if let Some(ws) = ws {
-        for job in &ws.jobs {
-            let st = statuses
+async fn status_handler(State(state): State<Arc<UiState>>) -> Response {
+    let _guard = state.config_lock.read().await;
+    let ws = match load_workspace_for_edit(&state.config_path, &state.secrets_path) {
+        Ok(ws) => ws,
+        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let workers = state.workers.lock().await;
+    let jobs: Vec<_> = ws
+        .jobs
+        .iter()
+        .map(|job| {
+            workers
                 .get(&job.job_id)
-                .cloned()
-                .unwrap_or_else(|| JobRuntimeStatus::idle(&job.job_id));
-            jobs_out.push(st);
-        }
-    } else {
-        for st in statuses.values() {
-            jobs_out.push(st.clone());
-        }
-    }
-    Json(json!({ "jobs": jobs_out }))
+                .map(Worker::snapshot)
+                .unwrap_or_else(|| JobRuntimeStatus::idle(&job.job_id))
+        })
+        .collect();
+    Json(json!({ "jobs": jobs })).into_response()
 }
 
 async fn job_checkpoint_inspect_handler(
@@ -483,6 +602,19 @@ async fn job_checkpoint_reset_handler(
     State(state): State<Arc<UiState>>,
     AxumPath(job_id): AxumPath<String>,
 ) -> Response {
+    let _guard = state.config_lock.write().await;
+    if state
+        .workers
+        .lock()
+        .await
+        .get(&job_id)
+        .is_some_and(|w| w.cancel.is_some())
+    {
+        return api_error(
+            StatusCode::CONFLICT,
+            "Stop the pipeline before resetting its checkpoint",
+        );
+    }
     let ws = match load_workspace_for_edit(&state.config_path, &state.secrets_path) {
         Ok(w) => w,
         Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -491,6 +623,16 @@ async fn job_checkpoint_reset_handler(
         return api_error(StatusCode::NOT_FOUND, format!("unknown job '{job_id}'"));
     };
     let store = FileCheckpointStore::new(&job.checkpoint_path);
+    match store.load().await {
+        Ok(Some(record)) if record.pipeline_id != job_id => {
+            return api_error(
+                StatusCode::CONFLICT,
+                "Checkpoint belongs to a different pipeline",
+            );
+        }
+        Err(err) => return api_error(StatusCode::CONFLICT, err.to_string()),
+        _ => {}
+    }
     match store.reset().await {
         Ok(()) => Json(json!({ "reset": true, "path": job.checkpoint_path })).into_response(),
         Err(e) => api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -511,10 +653,13 @@ async fn job_stop_handler(
     State(state): State<Arc<UiState>>,
     AxumPath(job_id): AxumPath<String>,
 ) -> Response {
-    let mut guard = state.job_cancels.lock().await;
-    if let Some(tok) = guard.remove(&job_id) {
-        tok.cancel();
-        Json(json!({ "stopped": true, "job_id": job_id })).into_response()
+    let mut workers = state.workers.lock().await;
+    if let Some(worker) = workers.get_mut(&job_id).filter(|w| w.cancel.is_some()) {
+        worker.status.state = "stopping".into();
+        if let Some(token) = &worker.cancel {
+            token.cancel();
+        }
+        Json(json!({ "stopping": true, "job_id": job_id })).into_response()
     } else {
         api_error(
             StatusCode::CONFLICT,
@@ -545,8 +690,9 @@ async fn export_k8s_handler(State(state): State<Arc<UiState>>) -> Response {
 }
 
 async fn spawn_job(state: Arc<UiState>, job_id: &str) -> Result<()> {
-    let mut cancels = state.job_cancels.lock().await;
-    if cancels.contains_key(job_id) {
+    let guard = state.config_lock.read().await;
+    let mut workers = state.workers.lock().await;
+    if workers.get(job_id).is_some_and(|w| w.cancel.is_some()) {
         return Err(ReplicatorError::config(format!(
             "job '{job_id}' is already running"
         )));
@@ -564,7 +710,6 @@ async fn spawn_job(state: Arc<UiState>, job_id: &str) -> Result<()> {
         Arc::new(FileCheckpointStore::new(&cfg.checkpoint.path));
 
     let mut source = ConnectorRegistry::create_source(&cfg.source, Arc::clone(&mapper))?;
-    let target = ConnectorRegistry::create_target(&cfg.target).await?;
 
     let job_metrics = state.metrics.register(
         cfg.pipeline_id.clone(),
@@ -578,20 +723,15 @@ async fn spawn_job(state: Arc<UiState>, job_id: &str) -> Result<()> {
         mapper,
         checkpoint_store,
     )
-    .with_metrics(job_metrics);
+    .with_metrics(job_metrics.clone());
 
     let cancel = CancellationToken::new();
-    cancels.insert(job_id.to_string(), cancel.clone());
-    drop(cancels);
-
-    {
-        let mut statuses = state.job_statuses.write().await;
-        let entry = statuses
-            .entry(job_id.to_string())
-            .or_insert_with(|| JobRuntimeStatus::idle(job_id));
-        entry.state = "running".to_string();
-        entry.last_error = None;
-    }
+    workers.insert(
+        job_id.to_string(),
+        Worker::new(job_id, cancel.clone(), job_metrics),
+    );
+    drop(workers);
+    drop(guard);
 
     let target_auto = match &cfg.target {
         TargetConfig::Postgres(c) => c.auto_create_target,
@@ -609,20 +749,24 @@ async fn spawn_job(state: Arc<UiState>, job_id: &str) -> Result<()> {
 
     let job_id_owned = job_id.to_string();
     tokio::spawn(async move {
-        let res = runner
-            .run(source.as_mut(), target.as_ref(), cancel, options)
-            .await;
-
-        {
-            let mut guard = state.job_cancels.lock().await;
-            guard.remove(&job_id_owned);
-        }
-
-        let mut statuses = state.job_statuses.write().await;
-        let entry = statuses
-            .entry(job_id_owned.clone())
-            .or_insert_with(|| JobRuntimeStatus::idle(&job_id_owned));
-        match res {
+        let result = async {
+            let target = tokio::select! {
+                _ = cancel.cancelled() => return Err(ReplicatorError::cancelled("startup cancelled")),
+                target = ConnectorRegistry::create_target(&cfg.target) => target?,
+            };
+            if let Some(worker) = state.workers.lock().await.get_mut(&job_id_owned) {
+                if !cancel.is_cancelled() { worker.status.state = "running".into(); }
+            }
+            runner.run(source.as_mut(), target.as_ref(), cancel, options).await
+        }.await;
+        let mut workers = state.workers.lock().await;
+        let Some(worker) = workers.get_mut(&job_id_owned) else {
+            return;
+        };
+        worker.cancel = None;
+        let entry = &mut worker.status;
+        match result {
+            Err(err) if err.is_cancelled() => entry.state = "stopped".into(),
             Ok(stats) => {
                 entry.state = "stopped".to_string();
                 entry.batches_committed = stats.batches_committed;
@@ -652,9 +796,69 @@ mod tests {
     fn temp_dir(prefix: &str) -> PathBuf {
         static COUNTER: AtomicU64 = AtomicU64::new(1);
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("defnex_ui_{prefix}_{}_{n}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("defnex_ui_{prefix}_{}_{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn worker_status_is_live_and_stop_keeps_ownership_until_exit() {
+        let dir = temp_dir("live");
+        let state = Arc::new(UiState::new(
+            dir.join("ws.toml"),
+            dir.join("s.env"),
+            "test".into(),
+            "test".into(),
+            9090,
+        ));
+        let id = "orders-sync";
+        let metrics = state.metrics.register(id, "oracle", "postgres");
+        metrics.record_batch_success(20, 20, 0, std::time::Duration::from_millis(1));
+        let token = CancellationToken::new();
+        state
+            .workers
+            .lock()
+            .await
+            .insert(id.into(), Worker::new(id, token.clone(), metrics.clone()));
+        metrics.record_batch_success(5, 5, 0, std::time::Duration::from_millis(7));
+        metrics.record_batch_error();
+        metrics.record_dlq(2);
+        let resp = status_handler(State(state.clone())).await;
+        let data: serde_json::Value =
+            serde_json::from_slice(&to_bytes(resp.into_body(), 4096).await.unwrap()).unwrap();
+        let job = &data["jobs"][0];
+        assert_eq!(job["events_applied"], 5);
+        assert_eq!(job["batches_committed"], 1);
+        assert_eq!(job["last_batch_ms"], 7.0);
+        assert_eq!(job["dlq_records"], 2);
+        assert_eq!(job["batch_errors"], 1);
+        assert_eq!(
+            job_stop_handler(State(state.clone()), AxumPath(id.into()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert!(token.is_cancelled());
+        assert_eq!(state.workers.lock().await[id].status.state, "stopping");
+        assert!(spawn_job(state.clone(), id)
+            .await
+            .unwrap_err()
+            .message
+            .contains("already running"));
+        assert_eq!(
+            job_checkpoint_reset_handler(State(state.clone()), AxumPath(id.into()))
+                .await
+                .status(),
+            StatusCode::CONFLICT
+        );
+        let mut ws = default_workspace_config();
+        ws.jobs.clear();
+        assert_eq!(
+            put_workspace_handler(State(state), Json(ws)).await.status(),
+            StatusCode::CONFLICT
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -718,10 +922,15 @@ mod tests {
         let sec_disk = std::fs::read_to_string(&sec_path).unwrap();
         assert!(sec_disk.contains("DEFNEX_DB_ORACLE_PROD_PASSWORD=\"ora-pw-123\""));
         assert!(sec_disk.contains("DEFNEX_DB_PG_ANALYTICS_PASSWORD=\"pg-pw-456\""));
-        assert!(sec_disk.contains("DEFNEX_DB_MONGO_ARCHIVE_URI=\"mongodb://app:mongo-pw-789@mongo:27017\""));
+        assert!(sec_disk
+            .contains("DEFNEX_DB_MONGO_ARCHIVE_URI=\"mongodb://app:mongo-pw-789@mongo:27017\""));
 
         // GET /api/workspace masks passwords
-        let get_resp = get_workspace_handler(State(Arc::clone(&state))).await;
+        let get_resp = get_workspace_handler(
+            State(Arc::clone(&state)),
+            axum::Extension(crate::access::Role::Admin),
+        )
+        .await;
         let bytes = to_bytes(get_resp.into_body(), 1024 * 1024).await.unwrap();
         let json_val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(

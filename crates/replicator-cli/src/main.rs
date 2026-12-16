@@ -1,3 +1,4 @@
+mod access;
 mod auth;
 mod ui;
 
@@ -155,6 +156,17 @@ enum CheckpointAction {
     Inspect(CheckpointInspectArgs),
     /// Delete a checkpoint file and all associated backup/temp files.
     Reset(CheckpointResetArgs),
+    /// Schedule a full replay of the last S3 object. Stop the worker first.
+    ReplayS3Object {
+        #[arg(long)]
+        path: PathBuf,
+        /// Exact object key from checkpoint inspect.
+        #[arg(long)]
+        key: String,
+        /// Confirm that the destination can tolerate duplicate writes.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -210,7 +222,21 @@ async fn dispatch(cli: Cli) -> Result<()> {
             let auth_enabled = args.auth_enabled
                 || std::env::var("DEFNEX_AUTH_ENABLED")
                     .is_ok_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            let session_secret = match args
+                .session_secret
+                .or_else(|| std::env::var("DEFNEX_SESSION_SECRET").ok())
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(s) => s.into_bytes(),
+                None => {
+                    let mut bytes = vec![0; 32];
+                    getrandom::fill(&mut bytes)
+                        .map_err(|_| ReplicatorError::config("cannot initialize session key"))?;
+                    bytes
+                }
+            };
             let auth_cfg = auth::AuthConfig {
+                access: access::Access::from_env(auth_enabled)?,
                 enabled: auth_enabled,
                 local_user: Some(
                     args.auth_user
@@ -226,11 +252,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 ldap_bind_dn_template: args
                     .ldap_bind_dn_template
                     .or_else(|| std::env::var("DEFNEX_LDAP_BIND_DN_TEMPLATE").ok()),
-                session_secret: args
-                    .session_secret
-                    .or_else(|| std::env::var("DEFNEX_SESSION_SECRET").ok())
-                    .unwrap_or_else(|| "defnex-default-session-secret".to_string())
-                    .into_bytes(),
+                session_secret,
                 session_ttl_secs: 86_400,
             };
             let state = Arc::new(ui::UiState::with_auth(
@@ -249,6 +271,11 @@ async fn dispatch(cli: Cli) -> Result<()> {
             Ok(())
         }
         Commands::Checkpoint { action } => match action {
+            CheckpointAction::ReplayS3Object { path, key, yes } => {
+                replay_s3_object(path, &key, yes).await?;
+                println!("The next run will replay '{key}' from the first row.");
+                Ok(())
+            }
             CheckpointAction::Inspect(args) => {
                 let output = execute_checkpoint_inspect(&args).await?;
                 println!("{output}");
@@ -460,6 +487,38 @@ async fn execute_checkpoint_inspect(args: &CheckpointInspectArgs) -> Result<Stri
         Some(record) => Ok(serde_json::to_string_pretty(&record)?),
         None => Ok("No checkpoint found".to_string()),
     }
+}
+
+async fn replay_s3_object(path: PathBuf, expected: &str, yes: bool) -> Result<()> {
+    if !yes || expected.is_empty() {
+        return Err(ReplicatorError::config("replay requires --key and --yes"));
+    }
+    let store = FileCheckpointStore::new(path);
+    let mut record = store
+        .load()
+        .await?
+        .ok_or_else(|| ReplicatorError::checkpoint("no checkpoint found"))?;
+    match &mut record.position {
+        replicator_core::SourcePosition::S3Object {
+            last_key,
+            record_offset,
+            ..
+        } if last_key == expected && record_offset.is_none() => *record_offset = Some(0),
+        _ => {
+            return Err(ReplicatorError::checkpoint(
+                "expected an S3 object boundary with the specified key",
+            ))
+        }
+    }
+    record.batch_seq = record
+        .batch_seq
+        .checked_add(1)
+        .ok_or_else(|| ReplicatorError::checkpoint("batch sequence exhausted"))?;
+    record.updated_at_epoch_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| ReplicatorError::checkpoint(e.to_string()))?
+        .as_millis() as i64;
+    store.save(&record).await
 }
 
 async fn execute_checkpoint_reset(args: &CheckpointResetArgs) -> Result<()> {
@@ -735,6 +794,43 @@ target_name = "orders"
         })
         .unwrap_err();
         assert_eq!(missing_err.kind(), ErrorKind::Config);
+    }
+
+    #[tokio::test]
+    async fn replay_requires_an_exact_s3_boundary_and_retains_backup() {
+        let dir = TempDir::new("replay");
+        let path = dir.path().join("cp.json");
+        let store = FileCheckpointStore::new(&path);
+        let mut old = sample_checkpoint_record(4);
+        old.position = SourcePosition::S3Object {
+            bucket: "lake".into(),
+            last_key: "orders".into(),
+            last_seq: 23,
+            record_offset: None,
+        };
+        store.save(&old).await.unwrap();
+        assert!(replay_s3_object(path.clone(), "orders", false)
+            .await
+            .is_err());
+        assert!(replay_s3_object(path.clone(), "other", true).await.is_err());
+        replay_s3_object(path.clone(), "orders", true)
+            .await
+            .unwrap();
+        assert!(replay_s3_object(path.clone(), "orders", true)
+            .await
+            .is_err());
+        let saved = store.load().await.unwrap().unwrap();
+        assert_eq!(saved.batch_seq, 5);
+        assert!(matches!(
+            saved.position,
+            SourcePosition::S3Object {
+                record_offset: Some(0),
+                last_seq: 23,
+                ..
+            }
+        ));
+        let backup = FileCheckpointStore::new(dir.path().join("cp.json.bak"));
+        assert_eq!(backup.load().await.unwrap().unwrap().position, old.position);
     }
 
     #[tokio::test]

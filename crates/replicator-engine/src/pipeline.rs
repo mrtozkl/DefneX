@@ -143,9 +143,9 @@ impl PipelineRunner {
         let capacity = self.config.channel_capacity;
         let timeout = Duration::from_millis(self.config.batch_timeout_ms);
         loop {
-            let mut stream = if snapshot {
+            let (mut stream, mut snapshot_boundary) = if snapshot {
                 source
-                    .start_snapshot(&options.mappings_for_schema, capacity, cancel.clone())
+                    .open_snapshot(mode, &options.mappings_for_schema, capacity, cancel.clone())
                     .await?
                     .ok_or_else(|| {
                         ReplicatorError::config(format!(
@@ -154,10 +154,15 @@ impl PipelineRunner {
                         ))
                     })?
             } else {
-                source
-                    .start(stats.last_position.clone(), capacity, cancel.clone())
-                    .await?
+                (
+                    source
+                        .start(stats.last_position.clone(), capacity, cancel.clone())
+                        .await?,
+                    None,
+                )
             };
+            // Some readers supply the complete cut, including partitions without events.
+            let mut last_snapshot_position = None;
             let mut acc = BatchAccumulator::new(
                 self.config.batch_size,
                 self.config.max_batch_bytes,
@@ -165,7 +170,6 @@ impl PipelineRunner {
             )
             .with_start_batch_seq(batch_seq.saturating_add(1));
             let mut deadline = None;
-            let mut last_snapshot_position = None;
 
             loop {
                 let mut eof = false;
@@ -253,7 +257,15 @@ impl PipelineRunner {
                     return Ok(stats);
                 }
                 if eof {
-                    if let Some(position) = last_snapshot_position.take() {
+                    if let Some(position) = snapshot_boundary
+                        .take()
+                        .or_else(|| last_snapshot_position.take())
+                    {
+                        if position.engine() != source.engine() {
+                            return Err(ReplicatorError::protocol(
+                                "snapshot boundary belongs to another source",
+                            ));
+                        }
                         self.save_and_ack(
                             batch_seq,
                             &position,

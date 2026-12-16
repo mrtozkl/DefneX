@@ -1,0 +1,56 @@
+rule_files:
+  - rules.yml
+evaluation_interval: 1m
+tests:
+  - name: Missing worker fires after the grace period despite another healthy namespace
+    interval: 1m
+    input_series:
+      - series: 'defnex_pipeline_up{namespace="other",service="defnex-job-orders-sync"}'
+        values: '1+0x6'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DefnexWorkerUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexWorkerUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: default
+              service: defnex-job-orders-sync
+            exp_annotations:
+              summary: "Continuous worker has no running pipeline. Check pod health and scrape discovery."
+  - name: Running worker records errors and dead letters
+    interval: 1m
+    input_series:
+      - series: 'defnex_pipeline_up{namespace="default",service="defnex-job-orders-sync"}'
+        values: '1+0x7'
+      - series: 'defnex_batch_errors_total{namespace="default",service="defnex-job-orders-sync"}'
+        values: '0 0 0 0 0 0 1'
+      - series: 'defnex_dlq_records_total{namespace="default",service="defnex-job-orders-sync"}'
+        values: '1 1 1 1 1 1 3'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: DefnexWorkerUnavailable
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexBatchErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-job-orders-sync
+            exp_annotations:
+              summary: "Worker reported batch errors. Inspect retry and target logs."
+      - eval_time: 5m
+        alertname: DefnexDeadLetterRecords
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexDeadLetterRecords
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: default
+              service: defnex-job-orders-sync
+            exp_annotations:
+              summary: "New records entered the dead letter queue. Reconcile the target before replay."

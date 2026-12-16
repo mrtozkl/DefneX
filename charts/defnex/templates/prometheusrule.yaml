@@ -1,0 +1,59 @@
+{{- $alerts := .Values.prometheus.alerts -}}
+{{- if $alerts.enabled -}}
+{{- $jobs := list -}}
+{{- range $job := .Values.workspace.jobs -}}
+{{- if (dig "enabled" true $job) -}}
+{{- $jobs = append $jobs $job -}}
+{{- end -}}
+{{- end -}}
+{{- if $jobs }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "defnex.fullname" . }}
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+    {{- with $alerts.additionalLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  groups:
+    - name: {{ include "defnex.fullname" . }}.replication
+      rules:
+        {{- range $job := $jobs }}
+        {{- $slug := $job.job_id | lower | replace "_" "-" | trunc 48 | trimSuffix "-" }}
+        {{- $service := printf "%s-job-%s" (include "defnex.fullname" $) $slug }}
+        {{- $scope := printf "namespace=%q,service=%q" $.Release.Namespace $service }}
+        {{- if ne (dig "engine" "snapshot_mode" "cdc_only" $job) "initial_only" }}
+        - alert: DefnexWorkerUnavailable
+          expr: >-
+            (max(defnex_pipeline_up{ {{ $scope }} }) or vector(0)) == 0
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: critical
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+          annotations:
+            summary: "Continuous worker has no running pipeline. Check pod health and scrape discovery."
+        {{- end }}
+        - alert: DefnexBatchErrors
+          expr: >-
+            sum(increase(defnex_batch_errors_total{ {{ $scope }} }[{{ $alerts.window }}])) > 0
+          labels:
+            severity: warning
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+          annotations:
+            summary: "Worker reported batch errors. Inspect retry and target logs."
+        - alert: DefnexDeadLetterRecords
+          expr: >-
+            sum(increase(defnex_dlq_records_total{ {{ $scope }} }[{{ $alerts.window }}])) > 0
+          labels:
+            severity: critical
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+          annotations:
+            summary: "New records entered the dead letter queue. Reconcile the target before replay."
+        {{- end }}
+{{- end }}
+{{- end }}

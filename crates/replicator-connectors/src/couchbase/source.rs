@@ -24,6 +24,8 @@ use super::dcp::{
     HELLO_FEATURE_SNAPPY, HELLO_FEATURE_XATTR, HELLO_FEATURE_XERROR, MAGIC_RESPONSE, STATUS_OK,
 };
 
+mod snapshot;
+
 /// Native Couchbase DCP CDC source reader.
 ///
 /// Supports both live Couchbase KV/DCP binary protocol connections (multi-node vBucket routing,
@@ -61,6 +63,21 @@ impl CouchbaseDcpSource {
 impl CdcSourceReader for CouchbaseDcpSource {
     fn engine(&self) -> EngineKind {
         EngineKind::Couchbase
+    }
+
+    async fn open_snapshot(
+        &mut self,
+        _mode: replicator_core::SnapshotMode,
+        _mappings: &[replicator_core::TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<(SourceStream, Option<SourcePosition>)>> {
+        if self.injected_stream.lock().await.is_some() {
+            return Ok(None);
+        }
+        snapshot::open(self.config.clone(), capacity, cancel)
+            .await
+            .map(Some)
     }
 
     async fn start(
@@ -143,25 +160,7 @@ impl CdcSourceReader for CouchbaseDcpSource {
 
         // Live Couchbase DCP multi-node bootstrap
         let cfg = self.config.clone();
-        let default_port = if cfg.tls.enabled { 11207 } else { 11210 };
-        let bootstrap_endpoint = normalize_endpoint(&cfg.hosts[0], default_port);
-
-        let mut bootstrap = DcpTransport::connect(&bootstrap_endpoint, &cfg.tls).await?;
-        let mut opaque_counter = 1u32;
-        bootstrap_handshake(&mut bootstrap, &cfg, &mut opaque_counter).await?;
-
-        let cluster_config_pkt = build_get_cluster_config_packet(next_opaque(&mut opaque_counter))?;
-        bootstrap.write_packet(&cluster_config_pkt).await?;
-        let config_resp = bootstrap.read_packet().await?;
-        if config_resp.header.vbucket_or_status != STATUS_OK {
-            return Err(ReplicatorError::protocol(format!(
-                "GET_CLUSTER_CONFIG failed with status 0x{:04x}",
-                config_resp.header.vbucket_or_status
-            )));
-        }
-        let vb_map = VBucketMap::from_cluster_config_json(config_resp.value()?)?;
-        drop(bootstrap);
-
+        let vb_map = topology(&cfg).await?;
         let seq_counter = Arc::new(AtomicU64::new(1));
         for node_idx in 0..vb_map.server_list.len() {
             let vbuckets = vb_map.vbuckets_for_node(node_idx);
@@ -217,18 +216,39 @@ struct NodeLoopCtx<'a> {
     ack_threshold: u32,
 }
 
-async fn run_node_dcp_loop(
-    endpoint: &str,
-    vbuckets: Vec<u16>,
-    cfg: CouchbaseSourceConfig,
-    initial_cursors: BTreeMap<u16, VBucketCursor>,
-    seq_counter: Arc<AtomicU64>,
-    tx: mpsc::Sender<Result<CdcEvent>>,
-    cancel: CancellationToken,
-) -> Result<()> {
+async fn topology(cfg: &CouchbaseSourceConfig) -> Result<VBucketMap> {
+    cfg.validate()?;
+    let default_port = if cfg.tls.enabled { 11207 } else { 11210 };
+    let bootstrap_endpoint = normalize_endpoint(&cfg.hosts[0], default_port);
+
+    let mut bootstrap = DcpTransport::connect(&bootstrap_endpoint, &cfg.tls).await?;
+    let mut opaque_counter = 1u32;
+    bootstrap_handshake(&mut bootstrap, cfg, &mut opaque_counter).await?;
+
+    let cluster_config_pkt = build_get_cluster_config_packet(next_opaque(&mut opaque_counter))?;
+    bootstrap.write_packet(&cluster_config_pkt).await?;
+    let config_resp = bootstrap.read_packet().await?;
+    if config_resp.header.vbucket_or_status != STATUS_OK {
+        return Err(ReplicatorError::protocol(format!(
+            "GET_CLUSTER_CONFIG failed with status 0x{:04x}",
+            config_resp.header.vbucket_or_status
+        )));
+    }
+    let host = bootstrap_endpoint
+        .rsplit_once(':')
+        .map_or(bootstrap_endpoint.as_str(), |(h, _)| h);
+    let config = std::str::from_utf8(config_resp.value()?)
+        .map_err(|_| ReplicatorError::protocol("invalid cluster configuration encoding"))?;
+    let vb_map = VBucketMap::from_cluster_config_json(config.replace("$HOST", host).as_bytes())?;
+    drop(bootstrap);
+
+    Ok(vb_map)
+}
+
+async fn open_dcp(endpoint: &str, cfg: &CouchbaseSourceConfig) -> Result<(DcpTransport, u32)> {
     let mut conn = DcpTransport::connect(endpoint, &cfg.tls).await?;
     let mut opaque_counter = 1u32;
-    bootstrap_handshake(&mut conn, &cfg, &mut opaque_counter).await?;
+    bootstrap_handshake(&mut conn, cfg, &mut opaque_counter).await?;
 
     let dcp_name = cfg
         .dcp_connection_name
@@ -271,6 +291,19 @@ async fn run_node_dcp_loop(
         }
     }
 
+    Ok((conn, opaque_counter))
+}
+
+async fn run_node_dcp_loop(
+    endpoint: &str,
+    vbuckets: Vec<u16>,
+    cfg: CouchbaseSourceConfig,
+    initial_cursors: BTreeMap<u16, VBucketCursor>,
+    seq_counter: Arc<AtomicU64>,
+    tx: mpsc::Sender<Result<CdcEvent>>,
+    cancel: CancellationToken,
+) -> Result<()> {
+    let (mut conn, mut opaque_counter) = open_dcp(endpoint, &cfg).await?;
     let mut decoder = DcpStreamDecoder::new(
         &cfg.bucket,
         cfg.scope.clone(),
@@ -434,7 +467,9 @@ async fn await_failover_log<T: DcpPacketIo>(
         )
         .await?;
         if !keep_running {
-            return Err(ReplicatorError::cancelled("DCP channel closed while awaiting failover log"));
+            return Err(ReplicatorError::cancelled(
+                "DCP channel closed while awaiting failover log",
+            ));
         }
     }
 }
@@ -448,6 +483,18 @@ async fn handle_incoming_packet<T: DcpPacketIo>(
     unacked_bytes: &mut u32,
     pending_rollbacks: &mut VecDeque<(u16, u64)>,
 ) -> Result<bool> {
+    if packet.header.magic == MAGIC_RESPONSE
+        && packet.header.opcode == DcpOpcode::DCP_STREAM_REQ
+        && !matches!(
+            packet.header.vbucket_or_status,
+            STATUS_OK | super::dcp::STATUS_NOT_MY_VBUCKET | super::dcp::STATUS_ROLLBACK
+        )
+    {
+        return Err(ReplicatorError::checkpoint(format!(
+            "DCP stream rejected, status {:#x}",
+            packet.header.vbucket_or_status
+        )));
+    }
     let pkt_bytes = (DcpHeader::LEN + packet.body.len()) as u32;
     match decoder.decode_packet(packet)? {
         DcpAction::Event(mut ev) => {
@@ -492,14 +539,16 @@ async fn handle_incoming_packet<T: DcpPacketIo>(
                 ctx.endpoint
             )));
         }
-        DcpAction::FailoverLog { .. }
-        | DcpAction::StreamEnd { .. }
-        | DcpAction::Ignored => {}
+        DcpAction::StreamEnd { vbucket, flags } => {
+            return Err(ReplicatorError::transient(format!(
+                "DCP stream ended for vBucket {vbucket} (flags {flags})"
+            )))
+        }
+        DcpAction::FailoverLog { .. } | DcpAction::Ignored => {}
     }
 
     if *unacked_bytes >= ctx.ack_threshold {
-        let ack_pkt =
-            build_dcp_buffer_ack_packet(next_opaque(opaque_counter), *unacked_bytes)?;
+        let ack_pkt = build_dcp_buffer_ack_packet(next_opaque(opaque_counter), *unacked_bytes)?;
         conn.write_packet(&ack_pkt).await?;
         *unacked_bytes = 0;
     }
@@ -562,11 +611,8 @@ async fn bootstrap_handshake<T: DcpPacketIo>(
     conn.write_packet(&mechs_pkt).await?;
     let _mechs_resp = conn.read_packet().await?;
 
-    let auth_pkt = build_sasl_plain_auth_packet(
-        next_opaque(opaque_counter),
-        &cfg.username,
-        &cfg.password,
-    )?;
+    let auth_pkt =
+        build_sasl_plain_auth_packet(next_opaque(opaque_counter), &cfg.username, &cfg.password)?;
     conn.write_packet(&auth_pkt).await?;
     let auth_resp = conn.read_packet().await?;
     if auth_resp.header.vbucket_or_status != STATUS_OK {
