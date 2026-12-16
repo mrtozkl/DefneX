@@ -196,7 +196,7 @@ pub async fn require_auth_middleware(
     };
     let role = auth.access.role(&provider, &user);
     let (required, action) = policy(req.method().as_str(), &route);
-    let id = if route.contains("/:id/") {
+    let id = if route.starts_with("/api/jobs/") {
         req.extract_parts::<Path<String>>().await.ok().map(|v| v.0)
     } else {
         None

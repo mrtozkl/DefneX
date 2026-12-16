@@ -53,6 +53,7 @@ async function testAccess(browser, role) {
     assert.equal(await page.locator('[data-page=deploy]').count(),role==='admin'?1:0);
     assert.equal(await page.locator('[data-action=start]').first().isVisible(),role!=='viewer');
     if(role==='operator') await page.screenshot({path:out+'/operator.png'});
+    assert.equal((await api.get(root+'/api/jobs/'+id+'/checkpoint')).status(),200);
     const stop=await api.post(root+'/api/jobs/'+id+'/stop');
     assert.equal(stop.status(),role==='viewer'?403:409);
     const exportResult=await api.get(root+'/api/export/k8s');
@@ -63,6 +64,7 @@ async function testAccess(browser, role) {
     const lines=fs.readFileSync(work+'/audit.jsonl','utf8');
     assert(!lines.includes('fixture-only')&&!lines.includes('test-data-not-for-audit'));
     const events=lines.trim().split('\n').map(JSON.parse);
+    assert.equal(events[0].action,'job.stop');
     assert.equal(events[0].job_id,id);
     assert.equal(events[0].actor,'tester');
     assert.equal(events[0].outcome,role==='viewer'?'denied':'failed');
