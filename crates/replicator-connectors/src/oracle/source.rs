@@ -504,7 +504,7 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
 }
 
 // LogMiner must be drained before END_LOGMNR closes its cursor.
-async fn query_all(
+pub(crate) async fn query_all(
     conn: &Connection,
     sql: &str,
     binds: &[Value],

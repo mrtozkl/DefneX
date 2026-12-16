@@ -20,11 +20,16 @@ async function server(role) {
     bin,
     ['ui', '--bind', address, '--config', work + '/cfg.toml', '--secrets', work + '/test.env'],
     {
-      windowsHide: true, stdio: 'inherit',
-      env: { ...process.env, DEFNEX_AUTH_ENABLED: role ? 'true' : 'false',
-        DEFNEX_UI_USER: 'tester', DEFNEX_UI_PASSWORD: 'fixture-only',
-        DEFNEX_UI_ROLES: role ? JSON.stringify({'local:tester': role}) : '',
-        DEFNEX_AUDIT_PATH: work + '/audit.jsonl' },
+      windowsHide: true,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        DEFNEX_AUTH_ENABLED: role ? 'true' : 'false',
+        DEFNEX_UI_USER: 'tester',
+        DEFNEX_UI_PASSWORD: 'fixture-only',
+        DEFNEX_UI_ROLES: role ? JSON.stringify({ 'local:tester': role }) : '',
+        DEFNEX_AUDIT_PATH: work + '/audit.jsonl',
+      },
     },
   );
   await once(app, 'spawn');
@@ -32,45 +37,50 @@ async function server(role) {
 }
 async function testAccess(browser, role) {
   const { app, root, work } = await server(role);
-  const page = await browser.newPage({viewport:{width:1440,height:940}});
+  const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
   try {
-    for(let n=0;n<60;n++) {
-      if((await fetch(root+'/healthz').catch(()=>null))?.ok) break;
+    for (let n = 0; n < 60; n++) {
+      if ((await fetch(root + '/healthz').catch(() => null))?.ok) break;
       await delay(100);
     }
-    const api=page.request;
-    assert.equal((await api.get(root+'/api/status')).status(),401);
-    const res=await api.post(root+'/api/auth/login',{data:{username:'tester',provider:'local',password:'fixture-only'}});
-    assert.equal(res.status(),200);
-    const session=await (await api.get(root+'/api/auth/session')).json();
-    assert.equal(session.role,role);
-    const data=await (await api.get(root+'/api/workspace')).json();
-    assert.equal('secret_keys' in data,role==='admin');
-    const id=data.workspace.jobs[0].job_id;
+    const api = page.request;
+    assert.equal((await api.get(root + '/api/status')).status(), 401);
+    const res = await api.post(root + '/api/auth/login', {
+      data: { username: 'tester', provider: 'local', password: 'fixture-only' },
+    });
+    assert.equal(res.status(), 200);
+    const session = await (await api.get(root + '/api/auth/session')).json();
+    assert.equal(session.role, role);
+    const data = await (await api.get(root + '/api/workspace')).json();
+    assert.equal('secret_keys' in data, role === 'admin');
+    const id = data.workspace.jobs[0].job_id;
     await page.goto(root);
     await page.locator('#rows tbody tr').first().waitFor();
-    assert.equal(await page.locator('#save').isVisible(),role==='admin');
-    assert.equal(await page.locator('[data-page=deploy]').count(),role==='admin'?1:0);
-    assert.equal(await page.locator('[data-action=start]').first().isVisible(),role!=='viewer');
-    if(role==='operator') await page.screenshot({path:out+'/operator.png'});
-    assert.equal((await api.get(root+'/api/jobs/'+id+'/checkpoint')).status(),200);
-    const stop=await api.post(root+'/api/jobs/'+id+'/stop');
-    assert.equal(stop.status(),role==='viewer'?403:409);
-    const exportResult=await api.get(root+'/api/export/k8s');
-    assert.equal(exportResult.status(),role==='admin'?200:403);
-    const save=await api.put(root+'/api/workspace',{data:{jobs:'test-data-not-for-audit'}});
-    assert.equal(save.status(),role==='admin'?422:403);
-    if(role!=='admin') assert.equal((await api.post(root+'/api/jobs/'+id+'/checkpoint/reset')).status(),403);
-    const lines=fs.readFileSync(work+'/audit.jsonl','utf8');
-    assert(!lines.includes('fixture-only')&&!lines.includes('test-data-not-for-audit'));
-    const events=lines.trim().split('\n').map(JSON.parse);
-    assert.equal(events[0].action,'job.stop');
-    assert.equal(events[0].job_id,id);
-    assert.equal(events[0].actor,'tester');
-    assert.equal(events[0].outcome,role==='viewer'?'denied':'failed');
-    assert.equal(events[1].outcome,role==='admin'?'success':'denied');
-    assert.equal(events[2].action,'workspace.save');
-    if(role!=='admin') assert.equal(events[3].action,'checkpoint.reset');
+    assert.equal(await page.locator('#save').isVisible(), role === 'admin');
+    assert.equal(await page.locator('[data-page=deploy]').count(), role === 'admin' ? 1 : 0);
+    assert.equal(await page.locator('[data-action=start]').first().isVisible(), role !== 'viewer');
+    if (role === 'operator') await page.screenshot({ path: out + '/operator.png' });
+    assert.equal((await api.get(root + '/api/jobs/' + id + '/checkpoint')).status(), 200);
+    const catalog = await api.post(root + '/api/catalog', { data: { database_id: 'not-saved' } });
+    assert.equal(catalog.status(), role === 'admin' ? 404 : 403);
+    const stop = await api.post(root + '/api/jobs/' + id + '/stop');
+    assert.equal(stop.status(), role === 'viewer' ? 403 : 409);
+    const exportResult = await api.get(root + '/api/export/k8s');
+    assert.equal(exportResult.status(), role === 'admin' ? 200 : 403);
+    const save = await api.put(root + '/api/workspace', { data: { jobs: 'test-data-not-for-audit' } });
+    assert.equal(save.status(), role === 'admin' ? 422 : 403);
+    if (role !== 'admin')
+      assert.equal((await api.post(root + '/api/jobs/' + id + '/checkpoint/reset')).status(), 403);
+    const lines = fs.readFileSync(work + '/audit.jsonl', 'utf8');
+    assert(!lines.includes('fixture-only') && !lines.includes('test-data-not-for-audit'));
+    const events = lines.trim().split('\n').map(JSON.parse);
+    assert.equal(events[0].action, 'job.stop');
+    assert.equal(events[0].job_id, id);
+    assert.equal(events[0].actor, 'tester');
+    assert.equal(events[0].outcome, role === 'viewer' ? 'denied' : 'failed');
+    assert.equal(events[1].outcome, role === 'admin' ? 'success' : 'denied');
+    assert.equal(events[2].action, 'workspace.save');
+    if (role !== 'admin') assert.equal(events[3].action, 'checkpoint.reset');
   } finally {
     await page.close();
     app.kill();
@@ -143,7 +153,9 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.locator('[name=identifier]').fill('test-stream');
     await page.locator('[name=source_name]').fill('orders');
     await page.locator('[name=target_name]').fill('orders');
-    await page.locator('[name=key_columns]').fill('id');
+    await click('.add-column');
+    await page.fill('[name=source_column]', 'id');
+    await page.check('[name=key]');
     await page.locator('[name=size]').fill('627');
     await shot('editor');
     await page.waitForResponse((r) => r.url().endsWith('/api/status'));
@@ -163,7 +175,9 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.selectOption('[name=source]', 'test-bus');
     await page.locator('[name=source_name]').fill('events');
     await page.locator('[name=target_name]').fill('events');
-    await page.locator('[name=key_columns]').fill('id');
+    await click('.add-column');
+    await page.fill('[name=source_column]', 'id');
+    await page.check('[name=key]');
     await page.selectOption('[name=mode]', 'initial_and_cdc');
     await page.fill('[name=opt_partitions]', '0, 0');
     await click('#buttons .primary');
@@ -175,7 +189,10 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     const v = await submitted;
     assert.equal(v.status(), 200, await v.text());
     assert.deepEqual(v.request().postDataJSON().databases['test-bus'].hosts, ['k1:9092', 'k2:9092']);
-    const kafka = v.request().postDataJSON().jobs.find((job) => job.job_id === 'events-copy');
+    const kafka = v
+      .request()
+      .postDataJSON()
+      .jobs.find((job) => job.job_id === 'events-copy');
     assert.deepEqual(kafka.source_options.partitions, [0, 1, 3]);
     const save = page.waitForResponse((r) => r.request().method() === 'PUT');
     await click('#save');
@@ -192,6 +209,11 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.fill('#search', 'test-stream');
     assert.equal(await page.locator('#rows tbody tr').count(), 1);
     await click('[data-action=edit]');
+    await page
+      .getByText(/Manual entry is available/)
+      .first()
+      .waitFor();
+    assert(await page.locator('[name=key]').first().isChecked());
     assert.equal(await page.locator('[name=size]').inputValue(), '627');
     await click('#close');
     await click('[data-action=details]');
@@ -205,6 +227,23 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     let login = false;
     await page.route('**/api/**', (route) => {
       const path = new URL(route.request().url()).pathname;
+      if (path === '/api/catalog') {
+        const { database_id, schema, table } = route.request().postDataJSON();
+        const source = database_id === 'billing-erp';
+        const names = !schema
+          ? [source ? 'BILLING' : 'public']
+          : !table
+            ? [source ? 'ORDERS' : 'orders']
+            : source
+              ? ['ID', 'EMAIL', 'ACCOUNT_NO', 'AMOUNT', 'ORDER_DATE']
+              : ['id', 'contact', 'account_no', 'amount', 'order_date'];
+        const items = names.map((name, i) => ({
+          name,
+          data_type: table ? ['integer', 'varchar', 'varchar', 'numeric', 'date'][i] : null,
+          key_position: table && i === 0 ? 1 : null,
+        }));
+        return route.fulfill({ json: { items } });
+      }
       const json = {
         '/api/auth/session': {
           auth_enabled: true,
@@ -222,6 +261,8 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.locator('.state.running').first().waitFor();
     await shot('overview');
     await click('[data-action=edit]:enabled');
+    await page.waitForFunction(() => document.querySelectorAll('.column-row').length === 5);
+    assert.equal(await page.locator('[name=key]:checked').count(), 1);
     assert.equal(await page.locator('[name=mode]').inputValue(), 'cdc_only');
     for (const source of ['finance-db', 'catalog-bucket', 'billing-erp']) {
       await page.selectOption('[name=source]', source);
@@ -230,10 +271,54 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
         await page.selectOption('[name=mode]', mode);
       }
     }
-    await page.fill('[name=opt_schemas]', 'BILLING');
-    await page.fill('[name=opt_tables]', 'ORDERS');
+    await page.fill('[name=source_namespace]', 'BILLING');
+    await page.locator('[name=source_namespace]').blur();
+    await page.waitForFunction(() => document.querySelector('datalist[id$="-source-tables"]').options.length);
+    await page.fill('[name=source_name]', 'ord');
+    await page.locator('[name=source_name]').press('ArrowDown');
+    await page.locator('[name=source_name]').press('Enter');
+    assert.equal(await page.locator('[name=source_name]').inputValue(), 'ORDERS');
+    await page.fill('[name=target_namespace]', 'public');
+    await page.locator('[name=target_namespace]').blur();
+    await page.fill('[name=target_name]', 'orders');
+    await page.locator('[name=target_name]').blur();
+    await page.waitForFunction(
+      () =>
+        document.querySelectorAll('.column-row').length === 5 &&
+        document.querySelector('[name=target_column]').value === 'id',
+    );
+    assert(await page.locator('[name=key]').first().isChecked());
+    await page.locator('[name=target_column]').nth(1).click();
+    await click('#catalog-choices [data-value="contact"]');
+    await page.locator('[name=mask]').nth(1).selectOption('email');
+    await page.locator('[name=mask]').nth(2).selectOption('partial');
+    await click('.auto-map');
+    assert.equal(await page.locator('[name=target_column]').nth(1).inputValue(), 'contact');
+    await page.evaluate(() => (document.querySelector('#fields').scrollTop = 0));
     await shot('initial-copy');
+    await page.evaluate(() => (document.querySelector('#fields').scrollTop = 10000));
+    await shot('mapping');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.evaluate(() => document.querySelector('.column-row').scrollIntoView({ block: 'center' }));
+    assert(
+      await page.evaluate(
+        () => document.querySelector('#fields').scrollWidth <= document.querySelector('#fields').clientWidth,
+      ),
+    );
+    await page.screenshot({ path: 'target/ui-check/mapping-mobile.png' });
+    await page.setViewportSize({ width: 1440, height: 1100 });
+    await click('#buttons .primary');
+    await page.locator('#drawer').waitFor({ state: 'hidden' });
+    await click('[data-action=edit]:enabled');
+    await page.waitForFunction(() => document.querySelectorAll('.column-row').length === 5);
+    const email = page
+      .locator('.column-row')
+      .filter({ has: page.locator('[name=source_column][value=EMAIL]') });
+    assert.equal(await email.locator('[name=target_column]').inputValue(), 'contact');
+    assert.equal(await email.locator('[name=mask]').inputValue(), 'email');
     await click('#close');
+    await page.reload();
+    await page.locator('.state.running').first().waitFor();
     await page.selectOption('#route', 'customer-sync');
     assert.equal(await page.locator('.node').count(), 2);
     await page.selectOption('#filter', 'error');
@@ -241,6 +326,23 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.selectOption('#route', '');
     await page.selectOption('#filter', '');
     await click('#theme');
+    const contrast = await page.locator('.node').evaluateAll((cards) => {
+      const luminance = (rgb) =>
+        rgb
+          .match(/\d+/g)
+          .slice(0, 3)
+          .map((v) => v / 255)
+          .map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+          .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      return cards.flatMap((card) =>
+        ['strong', 'small'].map((tag) => {
+          const bg = luminance(getComputedStyle(card).backgroundColor),
+            fg = luminance(getComputedStyle(card.querySelector(tag)).color);
+          return (Math.max(bg, fg) + 0.05) / (Math.min(bg, fg) + 0.05);
+        }),
+      );
+    });
+    assert(contrast.length && Math.min(...contrast) >= 4.5, 'Map label contrast ' + contrast);
     await shot('dark');
     await page.setViewportSize({ width: 390, height: 844 });
     await shot('mobile');
@@ -253,7 +355,7 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.reload();
     await page.locator('#login').waitFor();
     await shot('login');
-    for (const role of ['viewer','operator','admin']) await testAccess(browser, role);
+    for (const role of ['viewer', 'operator', 'admin']) await testAccess(browser, role);
     assert.deepEqual(errors, []);
     console.log('UI checks passed');
   } finally {
