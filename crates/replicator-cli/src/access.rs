@@ -146,14 +146,18 @@ impl Access {
     }
 }
 
+// Axum's MatchedPath returns the registered pattern. Keep routing and authorization in sync.
+pub const JOB_START: &str = "/api/jobs/{id}/start";
+pub const JOB_STOP: &str = "/api/jobs/{id}/stop";
+pub const JOB_CHECKPOINT: &str = "/api/jobs/{id}/checkpoint";
+pub const JOB_RESET: &str = "/api/jobs/{id}/checkpoint/reset";
+
 pub fn policy(method: &str, route: &str) -> (Role, Option<&'static str>) {
     match (method, route) {
-        ("GET" | "HEAD", "/api/status" | "/api/workspace" | "/api/jobs/:id/checkpoint") => {
-            (Role::Viewer, None)
-        }
-        ("POST", "/api/jobs/:id/start") => (Role::Operator, Some("job.start")),
-        ("POST", "/api/jobs/:id/stop") => (Role::Operator, Some("job.stop")),
-        ("POST", "/api/jobs/:id/checkpoint/reset") => (Role::Admin, Some("checkpoint.reset")),
+        ("GET" | "HEAD", "/api/status" | "/api/workspace" | JOB_CHECKPOINT) => (Role::Viewer, None),
+        ("POST", JOB_START) => (Role::Operator, Some("job.start")),
+        ("POST", JOB_STOP) => (Role::Operator, Some("job.stop")),
+        ("POST", JOB_RESET) => (Role::Admin, Some("checkpoint.reset")),
         ("PUT", "/api/workspace") => (Role::Admin, Some("workspace.save")),
         ("GET" | "HEAD", "/api/export/k8s") => (Role::Admin, Some("deployment.export")),
         _ => (Role::Admin, None),
@@ -176,10 +180,10 @@ mod tests {
         for (method, route, level) in [
             ("GET", "/api/status", Role::Viewer),
             ("GET", "/api/workspace", Role::Viewer),
-            ("GET", "/api/jobs/:id/checkpoint", Role::Viewer),
-            ("POST", "/api/jobs/:id/start", Role::Operator),
-            ("POST", "/api/jobs/:id/stop", Role::Operator),
-            ("POST", "/api/jobs/:id/checkpoint/reset", Role::Admin),
+            ("GET", "/api/jobs/{id}/checkpoint", Role::Viewer),
+            ("POST", "/api/jobs/{id}/start", Role::Operator),
+            ("POST", "/api/jobs/{id}/stop", Role::Operator),
+            ("POST", "/api/jobs/{id}/checkpoint/reset", Role::Admin),
             ("PUT", "/api/workspace", Role::Admin),
             ("GET", "/api/export/k8s", Role::Admin),
             ("POST", "/api/validate", Role::Admin),

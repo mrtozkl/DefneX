@@ -3,6 +3,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::access::{JOB_CHECKPOINT, JOB_RESET, JOB_START, JOB_STOP};
 use crate::auth::{
     login_handler, logout_handler, require_auth_middleware, session_handler, AuthConfig,
 };
@@ -182,16 +183,10 @@ pub fn build_router(state: Arc<UiState>) -> Router {
         )
         .route("/api/validate", post(validate_workspace_handler))
         .route("/api/status", get(status_handler))
-        .route("/api/jobs/:id/start", post(job_start_handler))
-        .route("/api/jobs/:id/stop", post(job_stop_handler))
-        .route(
-            "/api/jobs/:id/checkpoint",
-            get(job_checkpoint_inspect_handler),
-        )
-        .route(
-            "/api/jobs/:id/checkpoint/reset",
-            post(job_checkpoint_reset_handler),
-        )
+        .route(JOB_START, post(job_start_handler))
+        .route(JOB_STOP, post(job_stop_handler))
+        .route(JOB_CHECKPOINT, get(job_checkpoint_inspect_handler))
+        .route(JOB_RESET, post(job_checkpoint_reset_handler))
         .route("/api/export/k8s", get(export_k8s_handler))
         .with_state(state)
         .layer(middleware::from_fn_with_state(
@@ -800,6 +795,19 @@ mod tests {
             std::env::temp_dir().join(format!("defnex_ui_{prefix}_{}_{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn console_router_registers_all_routes_at_startup() {
+        // Axum validates route syntax when the router is constructed.
+        let state = UiState::new(
+            "workspace.toml".into(),
+            "test.env".into(),
+            "test".into(),
+            "test".into(),
+            9090,
+        );
+        let _router = build_router(Arc::new(state));
     }
 
     #[tokio::test]
