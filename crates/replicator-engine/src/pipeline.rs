@@ -143,7 +143,7 @@ impl PipelineRunner {
         let capacity = self.config.channel_capacity;
         let timeout = Duration::from_millis(self.config.batch_timeout_ms);
         loop {
-            let (mut stream, mut last_snapshot_position) = if snapshot {
+            let (mut stream, mut snapshot_boundary) = if snapshot {
                 source
                     .open_snapshot(mode, &options.mappings_for_schema, capacity, cancel.clone())
                     .await?
@@ -161,6 +161,8 @@ impl PipelineRunner {
                     None,
                 )
             };
+            // Some readers supply the complete cut, including partitions without events.
+            let mut last_snapshot_position = None;
             let mut acc = BatchAccumulator::new(
                 self.config.batch_size,
                 self.config.max_batch_bytes,
@@ -255,7 +257,10 @@ impl PipelineRunner {
                     return Ok(stats);
                 }
                 if eof {
-                    if let Some(position) = last_snapshot_position.take() {
+                    if let Some(position) = snapshot_boundary
+                        .take()
+                        .or_else(|| last_snapshot_position.take())
+                    {
                         if position.engine() != source.engine() {
                             return Err(ReplicatorError::protocol(
                                 "snapshot boundary belongs to another source",

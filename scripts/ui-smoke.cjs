@@ -31,6 +31,8 @@ const engines = {
   'events-bus': 'kafka',
   'analytics-db': 'postgres',
   'archive-lake': 's3',
+  'finance-db': 'mssql',
+  'catalog-bucket': 'couchbase',
 };
 const databases = Object.fromEntries(Object.entries(engines).map(([id, engine]) => [id, { engine }]));
 const pipelines = [
@@ -166,6 +168,19 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.reload();
     await page.locator('.state.running').first().waitFor();
     await shot('overview');
+    await click('[data-action=edit]:enabled');
+    assert.equal(await page.locator('[name=mode]').inputValue(), 'cdc_only');
+    for (const source of ['finance-db', 'catalog-bucket', 'billing-erp']) {
+      await page.selectOption('[name=source]', source);
+      for (const mode of ['initial_only', 'initial_and_cdc']) {
+        assert(await page.locator('[name=mode] option[value=' + mode + ']').isEnabled());
+        await page.selectOption('[name=mode]', mode);
+      }
+    }
+    await page.fill('[name=opt_schemas]', 'BILLING');
+    await page.fill('[name=opt_tables]', 'ORDERS');
+    await shot('initial-copy');
+    await click('#close');
     await page.selectOption('#route', 'customer-sync');
     assert.equal(await page.locator('.node').count(), 2);
     await page.selectOption('#filter', 'error');
