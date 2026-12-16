@@ -13,6 +13,24 @@ Launch `defnex ui --auth-enabled` with local credentials (`DEFNEX_UI_USER` / `DE
 
 ![Defnex Login UI](docs/ui-login.png)
 
+#### Console roles and audit
+
+Set `DEFNEX_UI_ROLES` to a JSON object keyed by the exact provider and login name. For example, `{"local:admin":"admin","ldap:deniz":"operator","ldap:ada":"viewer"}`. Restart the UI after changing assignments. Only the configured local login and identities authenticated by the configured directory can sign in.
+
+| Role | Access |
+| --- | --- |
+| viewer | Read pipeline status, connection names and engines, mapping names, metrics and checkpoints |
+| operator | Viewer permissions plus start and stop |
+| admin | Operator permissions plus configuration, validation, checkpoint reset and Kubernetes export |
+
+The configured local account remains an administrator by default. **LDAP users now default to viewer.** Assign any LDAP operators and administrators before rolling out the upgrade. Authentication disabled retains anonymous administrator access for local use. Role mappings require authentication. With no `DEFNEX_SESSION_SECRET`, the UI generates a temporary key at startup, so restarting requires signing in again. Configure a stable private value to retain sessions across restarts. Downgrading restores the former uniform permissions.
+
+[Operator view](docs/ui-operator.png)
+
+The UI records authenticated and anonymous-mode attempts to save the workspace, control a worker, reset a checkpoint or export a deployment. JSON lines include epoch milliseconds, actor, provider, role, action, optional job ID, HTTP status and outcome. A successful start or stop means the request was accepted. Inspect worker status for its eventual result.
+
+By default, look for `defnex.audit` in stderr. To keep a local journal, set `DEFNEX_AUDIT_PATH` to a dedicated file in an existing writable directory, separate from workspace, secret and checkpoint files. Use one file per process. `DEFNEX_AUDIT_MAX_BYTES` defaults to 10485760. One previous file with suffix `.1` is retained. Forward logs for longer retention. Startup fails if the file cannot be opened. Runtime write errors fall back to stderr. To inspect recent entries on Windows use `Get-Content $env:DEFNEX_AUDIT_PATH -Tail 20 | ConvertFrom-Json`.
+
 ---
 
 ## Supported Engines
@@ -145,6 +163,16 @@ Use a separate checkpoint path for each pipeline. A restart checks the pipeline 
 - **Dead letter queue** files contain original events. When enabled, the engine syncs a failed batch to disk before advancing the checkpoint. Track these events with `defnex_dlq_records_total`. Applied-event counters reflect the target writer's result.
 
 ### Initial copy and recovery
+
+Use the [Start mode selector](docs/ui-initial-copy.png) on a stopped or new pipeline. Keep `cdc_only` for existing CDC jobs. For a new copy use a fresh checkpoint and an empty or reconciled target that can safely replay writes by key. Changing the mode with an existing checkpoint resumes that checkpoint. Keep mappings and source schemas stable through the handoff.
+
+**Oracle** reads all mapped tables in primary key order at one flashback SCN. Use ordinary unquoted names and supply a source schema per mapping or one entry in `schemas`. Match the CDC schema and table filters to the mappings. Grant access to table data, primary key metadata, flashback queries, `V$DATABASE`, [GV$TRANSACTION](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-TRANSACTION.html) and LogMiner. Enable supplemental logging. Retain undo for the scan and redo from the oldest open transaction through restart. Resumed mining buffers open transactions and emits committed changes only. Verify capacity for long-running transactions. An unavailable SCN or a reported gap stops replication.
+
+**SQL Server** requires CDC, a working capture job, `ALLOW_SNAPSHOT_ISOLATION ON`, and read access to the source tables and CDC metadata. Select one capture instance per table with all key columns captured. The scan samples the [captured high LSN](https://learn.microsoft.com/en-us/sql/relational-databases/system-functions/sys-fn-cdc-get-max-lsn-transact-sql?view=sql-server-ver16) before reading the tables in one snapshot transaction. Asynchronous capture can replay changes already visible in that snapshot. Use an idempotent upsert target and allow CDC to catch up before comparing data. Keep CDC history for the full scan and downtime. An expired checkpoint stops the job.
+
+**Couchbase** supports the default scope and collection for initial copy. Leave the filters empty or use `_default`. Provide access to cluster configuration, DCP and `STAT vbucket-seqno` on every active KV node. The backfill uses an independent visible sequence number for each vBucket. There is no global point-in-time view across vBuckets. The checkpoint includes empty vBuckets. Lost history, an incomplete stream or a changed UUID during backfill invalidates the copy. Reconcile the target before starting over after a rollback.
+
+See [disposable live test fixtures](docs/initial-copy-tests.md) to reproduce these three handoffs.
 
 MongoDB requires a replica set (5.0+) with permission to read `local.oplog.rs` and the selected collections. Set `database` on the source and list unique unqualified `collections` (in a workspace use `jobs.source_options.collections`). Choose `initial_and_cdc` to continue after the copy. All selected collections are read in `_id` order at [one snapshot timestamp](https://www.mongodb.com/docs/manual/reference/read-concern-snapshot/). Keep collections stable and retain enough snapshot and oplog history for the scan. If the stored oplog timestamp or term is no longer present, reconcile the destination before using a new checkpoint.
 

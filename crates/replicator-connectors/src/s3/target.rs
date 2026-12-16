@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use chrono::Utc;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use replicator_core::{
     BatchApplyOutcome, CanonicalValue, EngineKind, MappedBatch, MappedChangeOp, ReplicatorError,
     Result, S3TargetConfig, TargetWriter,
@@ -570,6 +570,8 @@ mod tests {
         assert!(auth.starts_with(
             "AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261215/eu-central-1/s3/aws4_request"
         ));
-        assert!(auth.contains("Signature="));
+        assert!(auth.ends_with(
+            "Signature=96bbffab223001c3d910bbb4cb61afe6105e952a436d7889619569fcb5818694"
+        ));
     }
 }

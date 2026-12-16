@@ -14,9 +14,9 @@ use replicator_core::{
     ReplicatorError, Result, SchemaMapper, SourcePosition, SourceStream,
 };
 
-use super::logminer::{
-    CsfReassembler, LogMinerRow, OracleLogMinerRowStream, XidTransactionBuffer,
-};
+use super::logminer::{CsfReassembler, LogMinerRow, OracleLogMinerRowStream, XidTransactionBuffer};
+
+mod snapshot;
 
 /// Oracle Redo / LogMiner CDC source reader (`V$LOGMNR_CONTENTS`).
 pub struct OracleLogMinerSource {
@@ -53,6 +53,21 @@ impl CdcSourceReader for OracleLogMinerSource {
         EngineKind::Oracle
     }
 
+    async fn open_snapshot(
+        &mut self,
+        _mode: replicator_core::SnapshotMode,
+        mappings: &[replicator_core::TableMappingConfig],
+        capacity: usize,
+        cancel: CancellationToken,
+    ) -> Result<Option<(SourceStream, Option<SourcePosition>)>> {
+        if self.injected_stream.is_some() {
+            return Ok(None);
+        }
+        snapshot::open(&self.config, mappings, capacity, cancel)
+            .await
+            .map(Some)
+    }
+
     async fn start(
         &mut self,
         resume_from: Option<SourcePosition>,
@@ -81,14 +96,22 @@ impl CdcSourceReader for OracleLogMinerSource {
             None => self.config.start_scn.unwrap_or(0),
         };
 
-        let (mut stream, pk_metadata): (Box<dyn OracleLogMinerRowStream>, Vec<(Option<String>, String, Vec<String>)>) =
-            if let Some(injected) = self.injected_stream.take() {
-                (injected, Vec::new())
-            } else {
-                let live = LiveOracleLogMinerStream::connect(self.config.clone()).await?;
-                let pks = live.pk_metadata.clone();
-                (Box::new(live), pks)
-            };
+        let (mut stream, pk_metadata): (
+            Box<dyn OracleLogMinerRowStream>,
+            Vec<(Option<String>, String, Vec<String>)>,
+        ) = if let Some(injected) = self.injected_stream.take() {
+            (injected, Vec::new())
+        } else {
+            let mut config = self.config.clone();
+            // Committed-only mining hides open transactions from the restart floor.
+            // The transaction buffer below still emits only committed operations.
+            if resume_from.is_some() {
+                config.committed_data_only = false;
+            }
+            let live = LiveOracleLogMinerStream::connect(config).await?;
+            let pks = live.pk_metadata.clone();
+            (Box::new(live), pks)
+        };
 
         let (tx, rx) = mpsc::channel(channel_capacity.max(1));
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(10));
@@ -151,18 +174,16 @@ impl CdcSourceReader for OracleLogMinerSource {
 
                             match row.operation_code {
                                 1..=3 => {
-                                    let op_key = (
-                                        row.xid.clone(),
-                                        row.scn,
-                                        row.rs_id.clone(),
-                                        row.ssn,
-                                    );
+                                    let op_key =
+                                        (row.xid.clone(), row.scn, row.rs_id.clone(), row.ssn);
                                     if !seen_open_ops.insert(op_key) {
                                         continue;
                                     }
-                                    if let Err(e) =
-                                        tx_buffer.process_row(row, cursor.as_ref(), &mut seq_in_stream)
-                                    {
+                                    if let Err(e) = tx_buffer.process_row(
+                                        row,
+                                        cursor.as_ref(),
+                                        &mut seq_in_stream,
+                                    ) {
                                         let _ = tx.send(Err(e)).await;
                                         return;
                                     }
@@ -215,10 +236,8 @@ impl CdcSourceReader for OracleLogMinerSource {
                         }
 
                         // Prune finished XIDs strictly older than next_scn so memory stays bounded
-                        let old_scns: Vec<u64> = finished_xids
-                            .range(..next_scn)
-                            .map(|(&k, _)| k)
-                            .collect();
+                        let old_scns: Vec<u64> =
+                            finished_xids.range(..next_scn).map(|(&k, _)| k).collect();
                         for s in old_scns {
                             if let Some(xids) = finished_xids.remove(&s) {
                                 for xid in xids {
@@ -277,7 +296,10 @@ impl LiveOracleLogMinerStream {
                 .await
                 .map_err(classify_oracle_error)?;
             res.first()
-                .and_then(|r| r.get_i64(0))
+                .and_then(|r| {
+                    r.get_i64(0)
+                        .or_else(|| r.get_string(0)?.trim().parse().ok())
+                })
                 .map(|v| v.max(0) as u64)
         } else {
             config.start_scn
@@ -302,42 +324,40 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
         };
 
         // Discover archived + active/current redo log files covering effective_scn
-        let mut log_files: Vec<String> = Vec::new();
-        let arch_res = self
-            .conn
-            .query(
-                "SELECT NAME FROM V$ARCHIVED_LOG WHERE STATUS = 'A' AND NAME IS NOT NULL AND NEXT_CHANGE# >= :1 ORDER BY FIRST_CHANGE#",
-                &[Value::Integer(effective_scn as i64)],
-            )
-            .await
-            .map_err(classify_oracle_error)?;
-        for row in &arch_res.rows {
-            if let Some(name) = row.get_string(0) {
-                if !log_files.iter().any(|f| f == name) {
-                    log_files.push(name.to_string());
-                }
-            }
+        let logs = query_all(
+            &self.conn,
+            "SELECT MIN(path), TO_CHAR(first_scn) FROM (
+                SELECT NAME AS path, FIRST_CHANGE# AS first_scn, THREAD# AS tid, SEQUENCE# AS seq
+                  FROM V$ARCHIVED_LOG WHERE STATUS='A' AND NAME IS NOT NULL AND NEXT_CHANGE# > :1
+                    AND RESETLOGS_CHANGE# = (SELECT RESETLOGS_CHANGE# FROM V$DATABASE)
+                UNION ALL
+                SELECT lf.MEMBER, l.FIRST_CHANGE#, l.THREAD#, l.SEQUENCE#
+                  FROM V$LOGFILE lf JOIN V$LOG l ON l.GROUP#=lf.GROUP#
+                  WHERE l.STATUS <> 'UNUSED' AND l.NEXT_CHANGE# > :2
+             ) GROUP BY tid, seq, first_scn ORDER BY first_scn",
+            &[
+                Value::Integer(effective_scn as i64),
+                Value::Integer(effective_scn as i64),
+            ],
+        )
+        .await?;
+        let first = logs
+            .first()
+            .and_then(|row| row.get_string(1)?.trim().parse::<u64>().ok());
+        if first.is_none_or(|scn| effective_scn != 0 && scn > effective_scn) {
+            return Err(ReplicatorError::checkpoint(
+                "Oracle redo history no longer covers the restart SCN",
+            ));
         }
-
-        let online_res = self
-            .conn
-            .query(
-                "SELECT lf.MEMBER FROM V$LOGFILE lf INNER JOIN V$LOG l ON l.GROUP# = lf.GROUP# WHERE l.STATUS IN ('CURRENT', 'ACTIVE') OR l.NEXT_CHANGE# >= :1",
-                &[Value::Integer(effective_scn as i64)],
-            )
-            .await
-            .map_err(classify_oracle_error)?;
-        for row in &online_res.rows {
-            if let Some(member) = row.get_string(0) {
-                if !log_files.iter().any(|f| f == member) {
-                    log_files.push(member.to_string());
-                }
-            }
-        }
-
-        if log_files.is_empty() {
-            return Ok(Some(Vec::new()));
-        }
+        let log_files = logs
+            .rows
+            .iter()
+            .map(|row| {
+                row.get_string(0)
+                    .map(str::to_owned)
+                    .ok_or_else(|| ReplicatorError::protocol("missing Oracle redo log path"))
+            })
+            .collect::<Result<Vec<_>>>()?;
 
         for (idx, path) in log_files.iter().enumerate() {
             let sql = if idx == 0 {
@@ -351,7 +371,13 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
                 .map_err(classify_oracle_error)?;
         }
 
-        let dict_opt = match self.config.dictionary_mode.trim().to_ascii_uppercase().as_str() {
+        let dict_opt = match self
+            .config
+            .dictionary_mode
+            .trim()
+            .to_ascii_uppercase()
+            .as_str()
+        {
             "DICT_FROM_REDO_LOGS" => "DBMS_LOGMNR.DICT_FROM_REDO_LOGS",
             _ => "DBMS_LOGMNR.DICT_FROM_ONLINE_CATALOG",
         };
@@ -370,7 +396,7 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
 
         let mut where_parts = vec![
             "SCN >= :1".to_string(),
-            "OPERATION_CODE IN (1, 2, 3, 7, 36)".to_string(),
+            "OPERATION_CODE IN (1, 2, 3, 7, 34, 36)".to_string(),
         ];
         let mut binds = vec![Value::Integer(effective_scn as i64)];
 
@@ -381,7 +407,7 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
                 phs.push(format!(":{}", binds.len()));
             }
             where_parts.push(format!(
-                "(OPERATION_CODE IN (7, 36) OR SEG_OWNER IN ({}))",
+                "(OPERATION_CODE IN (7, 34, 36) OR SEG_OWNER IN ({}))",
                 phs.join(", ")
             ));
         }
@@ -393,7 +419,7 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
                 phs.push(format!(":{}", binds.len()));
             }
             where_parts.push(format!(
-                "(OPERATION_CODE IN (7, 36) OR TABLE_NAME IN ({}))",
+                "(OPERATION_CODE IN (7, 34, 36) OR TABLE_NAME IN ({}))",
                 phs.join(", ")
             ));
         }
@@ -405,7 +431,7 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
             where_parts.join(" AND ")
         );
 
-        let query_res = self.conn.query(&query_sql, &binds).await;
+        let query_res = query_all(&self.conn, &query_sql, &binds).await;
 
         // Always attempt END_LOGMNR before propagating query error
         let _ = self
@@ -413,63 +439,46 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
             .execute("BEGIN DBMS_LOGMNR.END_LOGMNR; END;", &[])
             .await;
 
-        let res = query_res.map_err(classify_oracle_error)?;
+        let res = query_res?;
         let mut out = Vec::with_capacity(res.rows.len());
         for row in &res.rows {
             let scn = row
-                .get_by_name("SCN")
-                .and_then(Value::as_i64)
+                .get(0)
+                .and_then(|n| n.as_i64().or_else(|| n.as_str()?.trim().parse().ok()))
                 .unwrap_or(0)
                 .max(0) as u64;
             let commit_scn = row
-                .get_by_name("COMMIT_SCN")
-                .and_then(Value::as_i64)
+                .get(1)
+                .and_then(|n| n.as_i64().or_else(|| n.as_str()?.trim().parse().ok()))
                 .map(|v| v.max(0) as u64);
-            let timestamp_micros = row
-                .get_by_name("TIMESTAMP")
-                .and_then(oracle_value_to_micros);
-            let xid = row
-                .get_by_name("XID")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
+            let timestamp_micros = row.get(2).and_then(oracle_value_to_micros);
+            let xid = row.get(3).and_then(Value::as_str).unwrap_or("").to_string();
             let operation_code = row
-                .get_by_name("OPERATION_CODE")
-                .and_then(Value::as_i64)
+                .get(4)
+                .and_then(|n| n.as_i64().or_else(|| n.as_str()?.trim().parse().ok()))
                 .unwrap_or(0) as i32;
-            let operation = row
-                .get_by_name("OPERATION")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let seg_owner = row
-                .get_by_name("SEG_OWNER")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            let table_name = row
-                .get_by_name("TABLE_NAME")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            let sql_redo = row
-                .get_by_name("SQL_REDO")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
-            let sql_undo = row
-                .get_by_name("SQL_UNDO")
-                .and_then(Value::as_str)
-                .map(ToString::to_string);
+            if operation_code == 34 {
+                return Err(ReplicatorError::checkpoint(
+                    "Oracle LogMiner reports missing redo history",
+                ));
+            }
+            let operation = row.get(5).and_then(Value::as_str).unwrap_or("").to_string();
+            let seg_owner = row.get(6).and_then(Value::as_str).map(ToString::to_string);
+            let table_name = row.get(7).and_then(Value::as_str).map(ToString::to_string);
+            let sql_redo = row.get(8).and_then(Value::as_str).map(ToString::to_string);
+            let sql_undo = row.get(9).and_then(Value::as_str).map(ToString::to_string);
             let csf = row
-                .get_by_name("CSF")
-                .and_then(Value::as_i64)
+                .get(10)
+                .and_then(|n| n.as_i64().or_else(|| n.as_str()?.trim().parse().ok()))
                 .unwrap_or(0) as u8;
             let rs_id = row
-                .get_by_name("RS_ID")
+                .get(11)
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
             let ssn = row
-                .get_by_name("SSN")
-                .and_then(Value::as_i64)
+                .get(12)
+                .and_then(|n| n.as_i64().or_else(|| n.as_str()?.trim().parse().ok()))
                 .unwrap_or(0)
                 .max(0) as u64;
 
@@ -492,6 +501,30 @@ impl OracleLogMinerRowStream for LiveOracleLogMinerStream {
 
         Ok(Some(out))
     }
+}
+
+// LogMiner must be drained before END_LOGMNR closes its cursor.
+async fn query_all(
+    conn: &Connection,
+    sql: &str,
+    binds: &[Value],
+) -> Result<oracle_rs::QueryResult> {
+    let mut result = conn
+        .query(sql, binds)
+        .await
+        .map_err(classify_oracle_error)?;
+    while result.has_more_rows {
+        let page = conn
+            .fetch_more(result.cursor_id, &result.columns, 256)
+            .await
+            .map_err(classify_oracle_error)?;
+        if page.rows.is_empty() && page.has_more_rows {
+            return Err(ReplicatorError::protocol("Oracle query stalled"));
+        }
+        result.has_more_rows = page.has_more_rows;
+        result.rows.extend(page.rows);
+    }
+    Ok(result)
 }
 
 async fn load_oracle_pk_metadata(
@@ -525,7 +558,7 @@ async fn load_oracle_pk_metadata(
          WHERE {} ORDER BY ac.OWNER, ac.TABLE_NAME, acc.POSITION",
         where_parts.join(" AND ")
     );
-    let res = match conn.query(&sql, &binds).await {
+    let res = match query_all(conn, &sql, &binds).await {
         Ok(r) => r,
         Err(_) => return Ok(Vec::new()),
     };
@@ -548,7 +581,8 @@ async fn load_oracle_pk_metadata(
 fn oracle_value_to_micros(val: &Value) -> Option<i64> {
     match val {
         Value::Date(d) => {
-            let date = chrono::NaiveDate::from_ymd_opt(d.year, u32::from(d.month), u32::from(d.day))?;
+            let date =
+                chrono::NaiveDate::from_ymd_opt(d.year, u32::from(d.month), u32::from(d.day))?;
             let time = chrono::NaiveTime::from_hms_opt(
                 u32::from(d.hour),
                 u32::from(d.minute),
@@ -557,7 +591,8 @@ fn oracle_value_to_micros(val: &Value) -> Option<i64> {
             Some(NaiveDateTime::new(date, time).and_utc().timestamp_micros())
         }
         Value::Timestamp(ts) => {
-            let date = chrono::NaiveDate::from_ymd_opt(ts.year, u32::from(ts.month), u32::from(ts.day))?;
+            let date =
+                chrono::NaiveDate::from_ymd_opt(ts.year, u32::from(ts.month), u32::from(ts.day))?;
             let time = chrono::NaiveTime::from_hms_micro_opt(
                 u32::from(ts.hour),
                 u32::from(ts.minute),
