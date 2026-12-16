@@ -21,7 +21,7 @@ use replicator_core::{
 use replicator_engine::{
     FileCheckpointStore, MetricsRegistry, PipelineMetrics, PipelineRunOptions, PipelineRunner,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -181,6 +181,7 @@ pub fn build_router(state: Arc<UiState>) -> Router {
             "/api/workspace",
             get(get_workspace_handler).put(put_workspace_handler),
         )
+        .route("/api/catalog", post(catalog_handler))
         .route("/api/validate", post(validate_workspace_handler))
         .route("/api/status", get(status_handler))
         .route(JOB_START, post(job_start_handler))
@@ -262,6 +263,7 @@ async fn index_handler() -> Html<&'static str> {
             include_str!("ui.html")
                 .replace("/* styles */", include_str!("ui.css"))
                 .replace("/* console */", include_str!("ui.js"))
+                .replace("/* mapping */", include_str!("mapping.js"))
         })
         .as_str(),
     )
@@ -369,21 +371,97 @@ fn load_workspace_for_edit(config_path: &Path, secrets_path: &Path) -> Result<Wo
     if !config_path.exists() {
         return Ok(default_workspace_config());
     }
+    let mut ws = read_workspace(config_path)?;
+    let secrets = load_secrets_map(secrets_path);
+    let _ = ws.resolve_secrets_with(&|k| lookup_secret(&secrets, k));
+    Ok(ws)
+}
+
+fn read_workspace(config_path: &Path) -> Result<WorkspaceConfig> {
     let content = std::fs::read_to_string(config_path).map_err(|e| {
         ReplicatorError::config(format!(
             "failed to read workspace '{}': {e}",
             config_path.display()
         ))
     })?;
-    let secrets = load_secrets_map(secrets_path);
-    let mut ws: WorkspaceConfig = toml::from_str(&content)?;
-    let _ = ws.resolve_secrets_with(&|k| lookup_secret(&secrets, k));
-    Ok(ws)
+    Ok(toml::from_str(&content)?)
 }
 
 fn load_resolved_workspace(config_path: &Path, secrets_path: &Path) -> Result<WorkspaceConfig> {
     let secrets = load_secrets_map(secrets_path);
     WorkspaceConfig::from_toml_file_with_lookup(config_path, &|k| lookup_secret(&secrets, k))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogRequest {
+    database_id: String,
+    schema: Option<String>,
+    table: Option<String>,
+}
+
+async fn catalog_handler(
+    State(state): State<Arc<UiState>>,
+    Json(input): Json<CatalogRequest>,
+) -> Response {
+    if input.table.is_some() && input.schema.is_none() {
+        return api_error(StatusCode::BAD_REQUEST, "Choose a schema first.");
+    }
+    // Only use a persisted connection. Resolve just its placeholders so an unrelated
+    // missing secret cannot block browsing. Release the lock before network I/O.
+    let db = {
+        let _guard = state.config_lock.read().await;
+        if !state.config_path.exists() {
+            return api_error(StatusCode::NOT_FOUND, "Save the connection first.");
+        }
+        let Ok(mut ws) = read_workspace(&state.config_path) else {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot read saved connections.",
+            );
+        };
+        ws.databases.retain(|id, _| id == &input.database_id);
+        let secrets = load_secrets_map(&state.secrets_path);
+        if ws
+            .resolve_secrets_with(&|k| lookup_secret(&secrets, k))
+            .is_err()
+        {
+            return api_error(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Check the saved credentials.",
+            );
+        }
+        let Some(db) = ws.databases.remove(&input.database_id) else {
+            return api_error(StatusCode::NOT_FOUND, "Save the connection first.");
+        };
+        db
+    };
+    if !matches!(
+        db.engine,
+        EngineKind::Postgres | EngineKind::Oracle | EngineKind::Mssql | EngineKind::MongoDb
+    ) {
+        return api_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "Enter names manually for this connection.",
+        );
+    }
+    let lookup = replicator_connectors::catalog::browse(
+        &db,
+        input.schema.as_deref(),
+        input.table.as_deref(),
+    );
+    match tokio::time::timeout(std::time::Duration::from_secs(12), lookup).await {
+        Ok(Ok(items)) => (
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({"items":items})),
+        )
+            .into_response(),
+        Ok(Err(_)) => api_error(
+            StatusCode::BAD_GATEWAY,
+            "Catalog unavailable. Check the connection and metadata permissions.",
+        ),
+        Err(_) => api_error(StatusCode::GATEWAY_TIMEOUT, "Catalog request timed out."),
+    }
 }
 
 async fn get_workspace_handler(
@@ -795,6 +873,49 @@ mod tests {
             std::env::temp_dir().join(format!("defnex_ui_{prefix}_{}_{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn catalog_uses_only_the_selected_saved_connection() {
+        assert!(serde_json::from_value::<CatalogRequest>(json!({
+            "database_id": "pg-analytics", "password": "override"
+        }))
+        .is_err());
+        let dir = temp_dir("catalog");
+        let state = Arc::new(UiState::new(
+            dir.join("ws.toml"),
+            dir.join("s.env"),
+            "test".into(),
+            "test".into(),
+            9090,
+        ));
+        let mut ws = default_workspace_config();
+        ws.databases.get_mut("oracle-prod").unwrap().password =
+            Some("${DEFNEX_MISSING_CATALOG_TEST_PASSWORD}".into());
+        std::fs::write(&state.config_path, toml::to_string(&ws).unwrap()).unwrap();
+        let request = |id: &str, table| {
+            catalog_handler(
+                State(state.clone()),
+                Json(CatalogRequest {
+                    database_id: id.to_owned(),
+                    schema: None,
+                    table,
+                }),
+            )
+        };
+        assert_eq!(
+            request("missing", None).await.status(),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            request("oracle-prod", Some("ORDERS".into())).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let response = request("oracle-prod", None).await;
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        assert!(!String::from_utf8_lossy(&body).contains("DEFNEX_MISSING"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

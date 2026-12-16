@@ -181,7 +181,10 @@ impl SchemaMapper {
             .map(ToString::to_string);
 
         // 1. Exact (namespace, name)
-        if let Some(rule) = self.exact_rules.get(&(ns_norm.clone(), entity.name.clone())) {
+        if let Some(rule) = self
+            .exact_rules
+            .get(&(ns_norm.clone(), entity.name.clone()))
+        {
             return Some(rule);
         }
         // 2. Case-insensitive relational fallback for (namespace, name)
@@ -247,7 +250,7 @@ impl SchemaMapper {
         }
 
         let key_columns = if !rule.key_columns.is_empty() {
-            rule.key_columns.clone()
+            rule.target_key_columns()
         } else {
             key_fields.keys().cloned().collect()
         };
@@ -350,7 +353,9 @@ impl SchemaMapper {
             RecordKey::new(event.key.fields.clone(), Some(doc_id.clone()))
         };
 
-        let map_doc = |doc: &BTreeMap<String, CanonicalValue>, include_meta: bool| -> BTreeMap<String, CanonicalValue> {
+        let map_doc = |doc: &BTreeMap<String, CanonicalValue>,
+                       include_meta: bool|
+         -> BTreeMap<String, CanonicalValue> {
             let mut out = BTreeMap::new();
             for (k, v) in doc {
                 let target_k = resolve_column_rename(&rule.column_renames, k, false);
@@ -421,7 +426,9 @@ impl SchemaMapper {
             .filter(|s| !s.is_empty())
             .unwrap_or(".");
 
-        let build_doc = |row: &BTreeMap<String, CanonicalValue>, include_key_and_meta: bool| -> BTreeMap<String, CanonicalValue> {
+        let build_doc = |row: &BTreeMap<String, CanonicalValue>,
+                         include_key_and_meta: bool|
+         -> BTreeMap<String, CanonicalValue> {
             let mut out = BTreeMap::new();
             for (col, val) in row {
                 let mapped_name = resolve_column_rename(&rule.column_renames, col, true);
@@ -539,7 +546,9 @@ impl SchemaMapper {
             )
         };
 
-        let flatten_doc = |doc: &BTreeMap<String, CanonicalValue>, include_pk: bool| -> BTreeMap<String, CanonicalValue> {
+        let flatten_doc = |doc: &BTreeMap<String, CanonicalValue>,
+                           include_pk: bool|
+         -> BTreeMap<String, CanonicalValue> {
             let mut flat = BTreeMap::new();
             let mut overflow = BTreeMap::new();
 
@@ -576,7 +585,9 @@ impl SchemaMapper {
                     let json_val = CanonicalValue::Document(overflow).to_json_value();
                     out.insert(
                         overflow_col.clone(),
-                        CanonicalValue::String(serde_json::to_string(&json_val).unwrap_or_default()),
+                        CanonicalValue::String(
+                            serde_json::to_string(&json_val).unwrap_or_default(),
+                        ),
                     );
                 }
             }
@@ -701,10 +712,7 @@ fn resolve_column_rename_opt(
         return Some(mapped.clone());
     }
     if case_insensitive {
-        if let Some((_, mapped)) = renames
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(col))
-        {
+        if let Some((_, mapped)) = renames.iter().find(|(k, _)| k.eq_ignore_ascii_case(col)) {
             return Some(mapped.clone());
         }
     }
@@ -717,6 +725,16 @@ fn resolve_column_rename(
     case_insensitive: bool,
 ) -> String {
     resolve_column_rename_opt(renames, col, case_insensitive).unwrap_or_else(|| col.to_string())
+}
+
+impl TableMappingConfig {
+    /// Snapshots use source key names. Target DDL and upserts need their mapped names.
+    pub fn target_key_columns(&self) -> Vec<String> {
+        self.key_columns
+            .iter()
+            .map(|key| resolve_column_rename(&self.column_renames, key, true))
+            .collect()
+    }
 }
 
 fn resolve_relational_target_col(
@@ -910,6 +928,12 @@ fn apply_masking_to_record(record: &mut MappedRecord, rules: &[MaskingRuleConfig
 
 fn apply_masking_to_map(map: &mut BTreeMap<String, CanonicalValue>, rules: &[MaskingRuleConfig]) {
     for rule in rules {
+        // A SQL column or flattened field may contain a literal dot.
+        if rule.column.contains('.') {
+            if let Some(value) = map.get_mut(&rule.column) {
+                *value = mask_value(value, rule);
+            }
+        }
         let segments: Vec<&str> = rule
             .column
             .split('.')
@@ -1029,6 +1053,63 @@ fn canonical_to_mask_str(val: &CanonicalValue) -> String {
 #[cfg(test)]
 mod masking_tests {
     use super::*;
+
+    #[test]
+    fn literal_dotted_column_is_masked() {
+        let mut row = BTreeMap::from([(
+            "user.email".to_owned(),
+            CanonicalValue::String("a@b".to_owned()),
+        )]);
+        let rule = serde_json::from_str(r#"{"column":"user.email","strategy":"null"}"#).unwrap();
+        apply_masking_to_map(&mut row, &[rule]);
+        assert_eq!(row["user.email"], CanonicalValue::Null);
+    }
+
+    #[test]
+    fn renamed_source_key_is_used_for_target_writes_and_masking_follows_rename() {
+        let mapping = TableMappingConfig {
+            source_name: "orders".into(),
+            target_name: "orders".into(),
+            key_columns: vec!["ID".into()],
+            column_renames: BTreeMap::from([
+                ("ID".into(), "order_id".into()),
+                ("MAIL".into(), "contact".into()),
+            ]),
+            masking_rules: vec![
+                serde_json::from_str(r#"{"column":"contact","strategy":"null"}"#).unwrap(),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(mapping.target_key_columns(), ["order_id"]);
+        let mapper = SchemaMapper::new(EngineKind::Oracle, EngineKind::Postgres, vec![mapping]);
+        let ev = CdcEvent {
+            seq_in_stream: 1,
+            engine: EngineKind::Oracle,
+            entity: EntityRef::new(Some("APP"), "ORDERS"),
+            position: SourcePosition::OracleScn {
+                commit_scn: 2,
+                min_active_scn: 1,
+                rs_id: "a".into(),
+                ssn: 1,
+            },
+            key: RecordKey::from_fields(BTreeMap::from([("ID".into(), CanonicalValue::Int64(42))])),
+            op: ChangeOp::Insert {
+                after: BTreeMap::from([
+                    ("ID".into(), CanonicalValue::Int64(42)),
+                    ("MAIL".into(), CanonicalValue::String("test".into())),
+                ]),
+            },
+            event_time_micros: None,
+            approx_bytes: 0,
+        };
+        let record = mapper.map_event(&ev).unwrap();
+        assert_eq!(record.key_columns, ["order_id"]);
+        assert_eq!(record.key.fields["order_id"], CanonicalValue::Int64(42));
+        let MappedChangeOp::Insert { after } = record.op else {
+            panic!("expected insert")
+        };
+        assert_eq!(after["contact"], CanonicalValue::Null);
+    }
 
     #[test]
     fn on_the_fly_masking_applies_all_strategies_and_nested_paths() {

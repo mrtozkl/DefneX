@@ -51,7 +51,11 @@ const engines = {
     '#336aa1',
     'M9 16c-2 4-4 1-5-3C2 8 2 3 7 3c2 0 3 1 5 1 4-2 10-1 9 4l-3 8 3 1q-3 3-6 1l-1 3q-3 2-3-2v-4q-2 3-5 3M8 13Q6 4 12 4q6 0 5 8l-2 2v4M9 9h1m4 0h1',
   ],
-  oracle: ['Oracle', '#db442f', 'M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6ZM8 8h8a4 4 0 0 1 0 8H8A4 4 0 0 1 8 8Z'],
+  oracle: [
+    'Oracle',
+    '#db442f',
+    'M8 6h8a6 6 0 0 1 0 12H8A6 6 0 0 1 8 6ZM8 8h8a4 4 0 0 1 0 8H8A4 4 0 0 1 8 8Z',
+  ],
   mssql: ['SQL Server', '#c64460', 'M6 2l13 5-14 12 13 3L6 2M4 12l15-5-1 15-14-10Z'],
   mongodb: ['MongoDB', '#14975b', 'M12 2C5 10 7 16 12 20c5-4 7-10 0-18Zm0 8v12'],
   couchbase: ['Couchbase', '#da384e', 'M4 8h3v5h10V8h3v9H4zM7 8V6h10v2'],
@@ -137,7 +141,8 @@ async function request(path, method = 'GET', body, raw = false) {
 function options(items, current) {
   return items
     .map(
-      ([id, label]) => `<option value="${safe(id)}" ${id === current ? 'selected' : ''}>${safe(label)}</option>`,
+      ([id, label]) =>
+        `<option value="${safe(id)}" ${id === current ? 'selected' : ''}>${safe(label)}</option>`,
     )
     .join('');
 }
@@ -172,9 +177,10 @@ function navigate(next) {
   $('raw').textContent = page === 'deploy' ? 'Generate YAML to preview the saved configuration.' : '';
   $('generate').textContent = page === 'deploy' ? 'Generate YAML' : 'Refresh';
   $('copy').disabled = true;
-  $('actions').innerHTML = !admin() || ['deploy', 'metrics'].includes(page)
-    ? ''
-    : `<button class="primary" data-action="add">${icon('plus')}New ${page === 'dbs' ? 'connection' : 'pipeline'}</button>`;
+  $('actions').innerHTML =
+    !admin() || ['deploy', 'metrics'].includes(page)
+      ? ''
+      : `<button class="primary" data-action="add">${icon('plus')}New ${page === 'dbs' ? 'connection' : 'pipeline'}</button>`;
   render();
   if (page === 'metrics') loadOutput();
 }
@@ -204,7 +210,10 @@ function render() {
   $('generate').disabled = page === 'deploy' && (dirty || !saved);
   if (page === 'home') {
     if (!jobs.some((j) => j.job_id === routeId)) routeId = '';
-    $('route').innerHTML = options([['', 'All pipelines'], ...jobs.map((j) => [j.job_id, j.job_id])], routeId);
+    $('route').innerHTML = options(
+      [['', 'All pipelines'], ...jobs.map((j) => [j.job_id, j.job_id])],
+      routeId,
+    );
   }
   liveView();
 }
@@ -379,7 +388,11 @@ function list() {
             cells
               .map(
                 (v, i) =>
-                  '<td' + (i && head[i] !== 'Actions' ? ' data-label="' + head[i] + '"' : '') + '>' + v + '</td>',
+                  '<td' +
+                  (i && head[i] !== 'Actions' ? ' data-label="' + head[i] + '"' : '') +
+                  '>' +
+                  v +
+                  '</td>',
               )
               .join('') +
             '</tr>',
@@ -443,6 +456,7 @@ function check(label, name, value) {
 }
 function openEditor(title, kind, i, content, submit, remove) {
   dialogState = { kind, i };
+  $('drawer').classList.toggle('job-editor', kind === 'job');
   $('drawerTitle').textContent = title;
   $('formError').textContent = '';
   $('fields').innerHTML = content;
@@ -472,9 +486,13 @@ function dbInputs(db) {
     dbFields[db.engine]
       .split(' ')
       .map((k) => {
-        const secret = ['password', 'access_key_id', 'secret_access_key', 'polaris_client_secret', 'uri'].includes(
-          k,
-        );
+        const secret = [
+          'password',
+          'access_key_id',
+          'secret_access_key',
+          'polaris_client_secret',
+          'uri',
+        ].includes(k);
         let v = db[k] ?? (k === 'port' ? defaults[db.engine] : k === 's3_region' ? 'us-east-1' : '');
         if (k === 'hosts') v = db.hosts?.join(', ') || db.host || '';
         const label =
@@ -522,26 +540,40 @@ function openDb(i) {
     $('dbInputs').innerHTML = dbInputs(e.target.value === db.engine ? db : { engine: e.target.value });
   };
 }
-function mappingFields(m = {}) {
-  const rules = (m.masking_rules || []).map((r) => r.column + ':' + r.strategy).join(', ');
-  return (
-    '<fieldset><legend>Table mapping</legend><div class="fieldset">' +
-    field('Source schema', 'source_namespace', m.source_namespace) +
-    field('Source table / collection', 'source_name', m.source_name, 'text', 'required') +
-    field('Target schema', 'target_namespace', m.target_namespace) +
-    field('Target table / collection', 'target_name', m.target_name, 'text', 'required') +
-    field('Key columns', 'key_columns', m.key_columns?.join(', ')) +
-    field('Masking rules', 'masking_rules', rules, 'text', 'placeholder="email:email, ssn:hash_sha256"') +
-    check('Schema evolution', 'evolve', m.schema_evolution) +
-    '<button type="button" data-action="removeMap">Remove mapping</button></div></fieldset>'
-  );
+/* mapping */
+function mappingFilters(mappings, key) {
+  const names = mappings.map((m) => (key === 'schemas' ? m.source_namespace : m.source_name));
+  return names.some((name) => !name || name.includes('*')) ? [] : [...new Set(names)];
 }
-function sourceFields(engine, options = {}) {
+function sourceFields(engine, options = {}, mappings = []) {
+  if (engine === 'oracle' || engine === 'mongodb') {
+    const savedFilters = engine === 'oracle' ? ['schemas', 'tables'] : ['collections'];
+    const linked =
+      (!mappings.length && savedFilters.every((key) => !options[key]?.length)) ||
+      savedFilters.every((key) => {
+        const values = mappingFilters(mappings, key);
+        return (
+          (options[key] || []).length === values.length &&
+          values.every((name) => options[key]?.includes(name))
+        );
+      });
+    return (
+      '<h3>Source filters</h3>' +
+      check(
+        'Use mapped ' + (engine === 'oracle' ? 'schemas and tables' : 'collections'),
+        'linked_filters',
+        linked,
+      ) +
+      '<div class="fieldset custom-filters">' +
+      savedFilters
+        .map((key) => field(key[0].toUpperCase() + key.slice(1), 'opt_' + key, options[key]?.join(', ')))
+        .join('') +
+      '</div>'
+    );
+  }
   const fields = {
     postgres: ['slot_name', 'publication_name'],
-    oracle: ['schemas', 'tables'],
     mssql: ['capture_instances'],
-    mongodb: ['collections'],
     kafka: ['partitions'],
     couchbase: ['scope', 'collections'],
     iceberg: ['schemas', 'tables'],
@@ -588,7 +620,7 @@ function openJob(i) {
       field('Target', 'target', job.target_db_id, choices) +
       '</div>' +
       '<div id="sourceFields">' +
-      sourceFields(source, job.source_options) +
+      sourceFields(source, job.source_options, job.job_id ? job.mappings : []) +
       '</div>' +
       '<h3>Replication settings</h3><div class="fieldset">' +
       field('Batch size', 'size', cfg.batch_size ?? 500, 'number', 'required min="1"') +
@@ -598,55 +630,51 @@ function openJob(i) {
         ['initial_and_cdc', 'Initial copy + CDC'],
         ['initial_only', 'Initial copy only'],
       ]) +
-      field('Checkpoint path', 'path', job.checkpoint_path, 'text', 'placeholder="Generated from identifier"') +
+      field(
+        'Checkpoint path',
+        'path',
+        job.checkpoint_path,
+        'text',
+        'placeholder="Generated from identifier"',
+      ) +
       check('Enable dead letter queue', 'dlq', cfg.dlq?.enabled) +
       field('DLQ file (optional)', 'dlq_path', cfg.dlq?.path) +
       '</div><div class="bar"><h3>Mappings</h3><div class="grow"></div><button type="button" data-action="addMap">+ Add mapping</button></div>' +
-      '<p>Separate keys with commas. Masking uses column:strategy, e.g. email:email or phone:partial.</p>' +
+      '<p>Select a table to match columns by name. Edit targets, keys and masking below.</p>' +
       '<div id="mappings">' +
       job.mappings.map(mappingFields).join('') +
       '</div>',
     'Apply changes',
     !!job.job_id,
   );
-  dialogState.originals = new Map(Array.from($('mappings').children, (el, k) => [el, job.mappings[k]]));
+  initCatalogPicker();
+  dialogState.maps = new WeakMap();
+  dialogState.catalog = new Map();
+  Array.from($('mappings').children).forEach((el, k) => initMapping(el, job.mappings[k]));
+  const reloadMappings = (side) => {
+    for (const el of $('mappings').children) dialogState.maps.get(el).reload(side);
+  };
   const fields = $('editor').elements;
   function modes() {
     const eng = workspace.databases[fields.source.value]?.engine;
     for (const opt of fields.mode.options)
-      opt.disabled = opt.value !== 'cdc_only' && !['postgres', 'mongodb', 'oracle', 'mssql', 'couchbase', 'kafka', 's3', 'iceberg'].includes(eng);
+      opt.disabled =
+        opt.value !== 'cdc_only' &&
+        !['postgres', 'mongodb', 'oracle', 'mssql', 'couchbase', 'kafka', 's3', 'iceberg'].includes(eng);
   }
   fields.source.onchange = () => {
     const eng = workspace.databases[fields.source.value].engine;
-    $('sourceFields').innerHTML = sourceFields(eng, eng === source ? job.source_options : {});
+    $('sourceFields').innerHTML = sourceFields(
+      eng,
+      eng === source ? job.source_options : {},
+      eng === source && job.job_id ? job.mappings : [],
+    );
     modes();
     if (fields.mode.selectedOptions[0]?.disabled) fields.mode.value = 'cdc_only';
+    reloadMappings('source');
   };
+  fields.target.onchange = () => reloadMappings('target');
   modes();
-}
-function readMapping(el) {
-  const old = dialogState.originals.get(el) || {};
-  const val = (name) => el.querySelector('[name="' + name + '"]').value.trim();
-  const rules = csv(val('masking_rules')).map((s) => {
-    const [column, strategy = 'redact', extra] = s.split(':').map((v) => v.trim());
-    if (
-      !column ||
-      extra !== undefined ||
-      !['redact', 'email', 'hash_sha256', 'partial', 'null'].includes(strategy)
-    )
-      throw Error('Masking strategies are redact, email, hash_sha256, partial and null.');
-    return { ...old.masking_rules?.find((r) => r.column === column && r.strategy === strategy), column, strategy };
-  });
-  return {
-    ...old,
-    source_namespace: val('source_namespace') || null,
-    source_name: val('source_name'),
-    target_namespace: val('target_namespace') || null,
-    target_name: val('target_name'),
-    key_columns: csv(val('key_columns')),
-    schema_evolution: el.querySelector('[name=evolve]').checked,
-    masking_rules: rules,
-  };
 }
 function applyEdit(event) {
   event.preventDefault();
@@ -681,7 +709,13 @@ function applyEdit(event) {
         workspace.databases[old.source_db_id]?.engine === workspace.databases[f.source.value].engine
           ? { ...old.source_options }
           : {};
-      for (const el of $('sourceFields').querySelectorAll('input')) {
+      const mappings = Array.from($('mappings').children, readMapping);
+      if (f.linked_filters?.checked) {
+        const filters = dbEngine('source') === 'oracle' ? ['schemas', 'tables'] : ['collections'];
+        for (const key of filters) source_options[key] = mappingFilters(mappings, key);
+      }
+      for (const el of $('sourceFields').querySelectorAll('input[name^=opt_]')) {
+        if (f.linked_filters?.checked) continue;
         const key = el.name.slice(4);
         if (key === 'partitions') {
           const ids = el.value.trim() ? el.value.split(',').map((v) => v.trim()) : [];
@@ -712,7 +746,7 @@ function applyEdit(event) {
           snapshot_mode: f.mode.value,
           dlq: { enabled: f.dlq.checked, path: f.dlq_path.value || null },
         },
-        mappings: Array.from($('mappings').children, readMapping),
+        mappings,
       };
       if (i < 0) workspace.jobs.push(job);
       else workspace.jobs[i] = job;
@@ -782,7 +816,9 @@ async function details(i) {
   try {
     const data = await request(jobUrl(j.job_id, 'checkpoint'));
     if (!box.isConnected) return;
-    box.textContent = data.found ? JSON.stringify(data.checkpoint, null, 2) : 'No checkpoint yet.\n' + data.path;
+    box.textContent = data.found
+      ? JSON.stringify(data.checkpoint, null, 2)
+      : 'No checkpoint yet.\n' + data.path;
     $('fields').querySelector('[data-action=reset]').disabled =
       !data.found || active(s.state) || data.checkpoint?.pipeline_id !== j.job_id;
   } catch (err) {
@@ -889,13 +925,20 @@ async function save(validate) {
   $('validate').disabled = true;
   const body = structuredClone(workspace);
   try {
-    const result = await request(validate ? '/api/validate' : '/api/workspace', validate ? 'POST' : 'PUT', body);
+    const result = await request(
+      validate ? '/api/validate' : '/api/workspace',
+      validate ? 'POST' : 'PUT',
+      body,
+    );
     if (validate)
-      toast('Configuration valid · ' + result.databases + ' connections · ' + result.jobs.length + ' pipelines');
+      toast(
+        'Configuration valid · ' + result.databases + ' connections · ' + result.jobs.length + ' pipelines',
+      );
     else {
       saved = true;
       if (JSON.stringify(body) === JSON.stringify(workspace)) {
         workspace = result.workspace;
+        savedConnections = new WeakSet(Object.values(workspace.databases));
         dirty = false;
       }
       $('raw').textContent = '';
@@ -948,8 +991,10 @@ async function handleAction(action, i, button) {
       return removeItem();
     case 'addMap':
       $('mappings').insertAdjacentHTML('beforeend', mappingFields());
+      initMapping($('mappings').lastElementChild);
       return $('mappings').lastElementChild.querySelector('input').focus();
     case 'removeMap':
+      dialogState.maps.get(button.closest('fieldset')).dispose();
       return button.closest('fieldset').remove();
     case 'reset': {
       const id = workspace.jobs[dialogState.i].job_id;
@@ -1070,10 +1115,17 @@ async function init() {
       $('login').hidden = false;
       return;
     }
-    if (!workspace || !dirty || previous?.username !== session.username || previous?.role !== session.role || previous?.provider !== session.provider) {
+    if (
+      !workspace ||
+      !dirty ||
+      previous?.username !== session.username ||
+      previous?.role !== session.role ||
+      previous?.provider !== session.provider
+    ) {
       const data = await request('/api/workspace');
       workspace = data.workspace;
       saved = data.saved !== false;
+      savedConnections = new WeakSet(saved ? Object.values(workspace.databases) : []);
       dirty = false;
       measuredAt = 0;
       historySamples.length = 0;

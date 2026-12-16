@@ -155,6 +155,7 @@ pub const JOB_RESET: &str = "/api/jobs/{id}/checkpoint/reset";
 pub fn policy(method: &str, route: &str) -> (Role, Option<&'static str>) {
     match (method, route) {
         ("GET" | "HEAD", "/api/status" | "/api/workspace" | JOB_CHECKPOINT) => (Role::Viewer, None),
+        ("POST", "/api/catalog") => (Role::Admin, None),
         ("POST", JOB_START) => (Role::Operator, Some("job.start")),
         ("POST", JOB_STOP) => (Role::Operator, Some("job.stop")),
         ("POST", JOB_RESET) => (Role::Admin, Some("checkpoint.reset")),
@@ -186,6 +187,7 @@ mod tests {
             ("POST", "/api/jobs/{id}/checkpoint/reset", Role::Admin),
             ("PUT", "/api/workspace", Role::Admin),
             ("GET", "/api/export/k8s", Role::Admin),
+            ("POST", "/api/catalog", Role::Admin),
             ("POST", "/api/validate", Role::Admin),
             ("POST", "/api/future", Role::Admin),
         ] {

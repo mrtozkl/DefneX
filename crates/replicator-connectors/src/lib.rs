@@ -1,3 +1,4 @@
+pub mod catalog;
 pub mod couchbase;
 pub mod iceberg;
 pub mod kafka;
@@ -60,13 +61,9 @@ impl ConnectorRegistry {
             TargetConfig::Postgres(cfg) => {
                 Box::new(PostgresTargetWriter::connect(cfg.clone()).await?)
             }
-            TargetConfig::MongoDb(cfg) => {
-                Box::new(MongoTargetWriter::connect(cfg.clone()).await?)
-            }
+            TargetConfig::MongoDb(cfg) => Box::new(MongoTargetWriter::connect(cfg.clone()).await?),
             TargetConfig::Mssql(cfg) => Box::new(MssqlTargetWriter::connect(cfg.clone()).await?),
-            TargetConfig::Oracle(cfg) => {
-                Box::new(OracleTargetWriter::connect(cfg.clone()).await?)
-            }
+            TargetConfig::Oracle(cfg) => Box::new(OracleTargetWriter::connect(cfg.clone()).await?),
             TargetConfig::Couchbase(cfg) => {
                 Box::new(CouchbaseTargetWriter::connect(cfg.clone()).await?)
             }
@@ -74,9 +71,7 @@ impl ConnectorRegistry {
             TargetConfig::Iceberg(cfg) => {
                 Box::new(IcebergTargetWriter::connect((**cfg).clone()).await?)
             }
-            TargetConfig::Kafka(cfg) => {
-                Box::new(KafkaTargetWriter::connect(cfg.clone()).await?)
-            }
+            TargetConfig::Kafka(cfg) => Box::new(KafkaTargetWriter::connect(cfg.clone()).await?),
         };
         Ok(writer)
     }

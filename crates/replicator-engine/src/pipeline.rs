@@ -127,7 +127,15 @@ impl PipelineRunner {
         }
         if options.ensure_target_schema {
             for mapping in &options.mappings_for_schema {
-                writer.ensure_target_schema(mapping).await?;
+                if self.mapper.direction() == replicator_core::MappingDirection::R2R
+                    && !mapping.column_renames.is_empty()
+                {
+                    let mut target = mapping.clone();
+                    target.key_columns = mapping.target_key_columns();
+                    writer.ensure_target_schema(&target).await?;
+                } else {
+                    writer.ensure_target_schema(mapping).await?;
+                }
             }
         }
 

@@ -162,6 +162,19 @@ Use a separate checkpoint path for each pipeline. A restart checks the pipeline 
 - **Initial scans** are available for the sources listed in [Initial copy and recovery](#initial-copy-and-recovery). Set `snapshot_mode = "initial_and_cdc"` or `"initial_only"` under `[engine]` (or `[jobs.engine]` in a workspace). Other sources use the default `"cdc_only"`. A scan publishes a checkpoint only at clean completion. Interrupted or batch-limited scans can replay from the beginning. A completed `initial_only` job with a checkpoint exits on restart.
 - **Dead letter queue** files contain original events. When enabled, the engine syncs a failed batch to disk before advancing the checkpoint. Track these events with `defnex_dlq_records_total`. Applied-event counters reflect the target writer's result.
 
+### Visual column mapping
+
+1. Save the source and target connections. As an administrator, open a new or stopped pipeline and scroll to [Mappings](docs/ui-mapping.png).
+2. Choose a source schema and table. DefneX loads the columns and primary key, suggests a target with the same name and matches columns by name. Exact matches take precedence over unique case-insensitive matches.
+3. Pick another target table or edit individual rows. Click a field to browse, type to filter or enter a new target name. Review the key checkboxes and choose a mask per target column. **Auto-map** fills missing rows and keeps manual target choices and masks.
+4. For a relational target, enable **Only copy listed columns** to restrict the copy. Select **Apply changes**, then **Save changes**.
+
+For [wide tables](docs/ui-wide-mapping.png), select **Full screen** to keep the table names and controls above a scrolling list. Search matches source and target names. Filter by unmatched columns, type warnings, edits, masks or primary keys. Type warnings flag conversions between known type families. Check precision, length and database-specific conversions separately.
+
+Use **Bulk mask** to select individual rows or **Select results** to include every filtered match, including rows outside the viewport. Review the count before applying a strategy. Changing the filter or search clears the selection. **Apply changes** validates the entire mapping and brings a conflicting row into view.
+
+The console uses the saved account's metadata access for PostgreSQL, SQL Server and Oracle. MongoDB lists collections in the configured database and exposes `_id` and top-level fields declared in the collection's JSON schema. DefneX does not sample documents. Enter names manually for other connectors or when catalog access is unavailable.
+
 ### Initial copy and recovery
 
 Use the [Start mode selector](docs/ui-initial-copy.png) on a stopped or new pipeline. Keep `cdc_only` for existing CDC jobs. For a new copy use a fresh checkpoint and an empty or reconciled target that can safely replay writes by key. Changing the mode with an existing checkpoint resumes that checkpoint. Keep mappings and source schemas stable through the handoff.

@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use bytes::{BufMut, BytesMut};
 use chrono::{NaiveDate, NaiveDateTime};
 use postgres_protocol::types as pg_types;
-use postgres_types::{Format, IsNull, ToSql, Type, to_sql_checked};
+use postgres_types::{to_sql_checked, Format, IsNull, ToSql, Type};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::Mutex;
 use tokio_postgres::tls::{ChannelBinding, MakeTlsConnect, TlsConnect, TlsStream};
@@ -35,32 +35,8 @@ impl PostgresTargetWriter {
     pub async fn connect(config: PostgresTargetConfig) -> Result<Self> {
         let conn_str = config.effective_connection_string()?;
 
-        let client = if config.tls.enabled {
-            let connector = build_native_tls_connector(&config.tls)?;
-            let make_tls = NativeMakeTlsConnect { connector };
-            let (client, connection) =
-                tokio_postgres::connect(&conn_str, make_tls)
-                    .await
-                    .map_err(classify_pg_error)?;
-            tokio::spawn(async move {
-                if let Err(e) = connection.await {
-                    warn!("PostgreSQL target connection task terminated: {e}");
-                }
-            });
-            client
-        } else {
-            let (client, connection) =
-                tokio_postgres::connect(&conn_str, NoTls)
-                    .await
-                    .map_err(classify_pg_error)?;
-            tokio::spawn(async move {
-                if let Err(e) = connection.await {
-                    warn!("PostgreSQL target connection task terminated: {e}");
-                }
-            });
-            client
-        };
-
+        let pg = conn_str.parse().map_err(classify_pg_error)?;
+        let client = connect_pg(&pg, &config.tls).await?;
         Ok(Self {
             config,
             client: Arc::new(Mutex::new(client)),
@@ -74,6 +50,33 @@ impl PostgresTargetWriter {
             EntityRef::new(self.config.default_schema.clone(), entity.name.clone())
         }
     }
+}
+
+pub(crate) async fn connect_pg(
+    pg: &tokio_postgres::Config,
+    tls: &replicator_core::TlsConfig,
+) -> Result<Client> {
+    let client = if tls.enabled {
+        let connector = build_native_tls_connector(tls)?;
+        let make_tls = NativeMakeTlsConnect { connector };
+        let (client, connection) = pg.connect(make_tls).await.map_err(classify_pg_error)?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                warn!("PostgreSQL connection task terminated: {e}");
+            }
+        });
+        client
+    } else {
+        let (client, connection) = pg.connect(NoTls).await.map_err(classify_pg_error)?;
+        tokio::spawn(async move {
+            if let Err(e) = connection.await {
+                warn!("PostgreSQL connection task terminated: {e}");
+            }
+        });
+        client
+    };
+
+    Ok(client)
 }
 
 #[async_trait]
@@ -125,8 +128,11 @@ impl TargetWriter for PostgresTargetWriter {
             .map(|c| quote_pg_ident(c))
             .collect::<Vec<_>>()
             .join(", ");
-        let table_ident =
-            quote_qualified_ident(SqlDialect::Postgres, entity.namespace.as_deref(), &entity.name);
+        let table_ident = quote_qualified_ident(
+            SqlDialect::Postgres,
+            entity.namespace.as_deref(),
+            &entity.name,
+        );
 
         let client = self.client.lock().await;
         if let Some(schema) = entity.namespace.as_deref().filter(|s| !s.is_empty()) {
@@ -201,12 +207,20 @@ impl TargetWriter for PostgresTargetWriter {
         let max_params = self.config.max_params_per_stmt.max(1);
 
         // Group full upserts by (entity, pk_cols, column_list) to preserve batching while avoiding 21000
-        let mut upsert_groups: BTreeMap<(EntityRef, Vec<String>, Vec<String>), Vec<BTreeMap<String, CanonicalValue>>> =
-            BTreeMap::new();
-        let mut partial_updates: Vec<(EntityRef, Vec<String>, BTreeMap<String, CanonicalValue>, BTreeMap<String, CanonicalValue>)> =
-            Vec::new();
-        let mut delete_groups: BTreeMap<(EntityRef, Vec<String>), Vec<BTreeMap<String, CanonicalValue>>> =
-            BTreeMap::new();
+        let mut upsert_groups: BTreeMap<
+            (EntityRef, Vec<String>, Vec<String>),
+            Vec<BTreeMap<String, CanonicalValue>>,
+        > = BTreeMap::new();
+        let mut partial_updates: Vec<(
+            EntityRef,
+            Vec<String>,
+            BTreeMap<String, CanonicalValue>,
+            BTreeMap<String, CanonicalValue>,
+        )> = Vec::new();
+        let mut delete_groups: BTreeMap<
+            (EntityRef, Vec<String>),
+            Vec<BTreeMap<String, CanonicalValue>>,
+        > = BTreeMap::new();
 
         for item in coalesced {
             match item.op {
@@ -254,10 +268,16 @@ impl TargetWriter for PostgresTargetWriter {
                     let mut placeholders = Vec::with_capacity(chunk.len());
                     for (i, row) in chunk.iter().enumerate() {
                         placeholders.push(format!("${}", i + 1));
-                        let val = row.get(&pk_cols[0]).cloned().unwrap_or(CanonicalValue::Null);
+                        let val = row
+                            .get(&pk_cols[0])
+                            .cloned()
+                            .unwrap_or(CanonicalValue::Null);
                         params.push(PgParam(val));
                     }
-                    format!("DELETE FROM {table_ident} WHERE {pk_q} IN ({})", placeholders.join(", "))
+                    format!(
+                        "DELETE FROM {table_ident} WHERE {pk_q} IN ({})",
+                        placeholders.join(", ")
+                    )
                 } else {
                     let mut clauses = Vec::with_capacity(chunk.len());
                     let mut idx = 1usize;
@@ -365,8 +385,7 @@ impl TargetWriter for PostgresTargetWriter {
                 entity.namespace.as_deref(),
                 &entity.name,
             );
-            let mut params: Vec<PgParam> =
-                Vec::with_capacity(non_pk_entries.len() + pk_cols.len());
+            let mut params: Vec<PgParam> = Vec::with_capacity(non_pk_entries.len() + pk_cols.len());
             let mut set_clauses = Vec::with_capacity(non_pk_entries.len());
             let mut idx = 1usize;
             for (col, val) in non_pk_entries {
@@ -495,8 +514,7 @@ pub(crate) fn coalesce_sql_ops(
                 } else {
                     match map.get_mut(&map_key) {
                         Some(existing) => match &mut existing.op {
-                            CoalescedOp::FullUpsert(prev)
-                            | CoalescedOp::PartialUpdate(prev) => {
+                            CoalescedOp::FullUpsert(prev) | CoalescedOp::PartialUpdate(prev) => {
                                 for (k, v) in after {
                                     prev.insert(k.clone(), v.clone());
                                 }
@@ -769,7 +787,9 @@ fn canonical_to_pg_text(val: &CanonicalValue) -> String {
     }
 }
 
-fn canonical_to_i64(val: &CanonicalValue) -> std::result::Result<i64, Box<dyn StdError + Sync + Send>> {
+fn canonical_to_i64(
+    val: &CanonicalValue,
+) -> std::result::Result<i64, Box<dyn StdError + Sync + Send>> {
     match val {
         CanonicalValue::Int64(v) => Ok(*v),
         CanonicalValue::UInt64(v) => Ok(i64::try_from(*v)?),
@@ -780,7 +800,9 @@ fn canonical_to_i64(val: &CanonicalValue) -> std::result::Result<i64, Box<dyn St
     }
 }
 
-fn canonical_to_f64(val: &CanonicalValue) -> std::result::Result<f64, Box<dyn StdError + Sync + Send>> {
+fn canonical_to_f64(
+    val: &CanonicalValue,
+) -> std::result::Result<f64, Box<dyn StdError + Sync + Send>> {
     match val {
         CanonicalValue::Float64(f) => Ok(*f),
         CanonicalValue::Int64(i) => Ok(*i as f64),
@@ -821,7 +843,12 @@ fn canonical_to_pg_timestamp_micros(
             if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
                 return Ok(dt.timestamp_micros() - PG_EPOCH_OFFSET_MICROS);
             }
-            for fmt in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S"] {
+            for fmt in [
+                "%Y-%m-%d %H:%M:%S%.f",
+                "%Y-%m-%d %H:%M:%S",
+                "%Y-%m-%dT%H:%M:%S%.f",
+                "%Y-%m-%dT%H:%M:%S",
+            ] {
                 if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
                     return Ok(ndt.and_utc().timestamp_micros() - PG_EPOCH_OFFSET_MICROS);
                 }
@@ -955,11 +982,8 @@ struct NativeTlsConnect {
 impl TlsConnect<Socket> for NativeTlsConnect {
     type Stream = NativePgTlsStream;
     type Error = Box<dyn StdError + Sync + Send>;
-    type Future = Pin<
-        Box<
-            dyn Future<Output = std::result::Result<Self::Stream, Self::Error>> + Send,
-        >,
-    >;
+    type Future =
+        Pin<Box<dyn Future<Output = std::result::Result<Self::Stream, Self::Error>> + Send>>;
 
     fn connect(self, stream: Socket) -> Self::Future {
         Box::pin(async move {
