@@ -1,3 +1,4 @@
+mod access;
 mod auth;
 mod ui;
 
@@ -221,7 +222,21 @@ async fn dispatch(cli: Cli) -> Result<()> {
             let auth_enabled = args.auth_enabled
                 || std::env::var("DEFNEX_AUTH_ENABLED")
                     .is_ok_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            let session_secret = match args
+                .session_secret
+                .or_else(|| std::env::var("DEFNEX_SESSION_SECRET").ok())
+                .filter(|s| !s.trim().is_empty())
+            {
+                Some(s) => s.into_bytes(),
+                None => {
+                    let mut bytes = vec![0; 32];
+                    getrandom::fill(&mut bytes)
+                        .map_err(|_| ReplicatorError::config("cannot initialize session key"))?;
+                    bytes
+                }
+            };
             let auth_cfg = auth::AuthConfig {
+                access: access::Access::from_env(auth_enabled)?,
                 enabled: auth_enabled,
                 local_user: Some(
                     args.auth_user
@@ -237,11 +252,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 ldap_bind_dn_template: args
                     .ldap_bind_dn_template
                     .or_else(|| std::env::var("DEFNEX_LDAP_BIND_DN_TEMPLATE").ok()),
-                session_secret: args
-                    .session_secret
-                    .or_else(|| std::env::var("DEFNEX_SESSION_SECRET").ok())
-                    .unwrap_or_else(|| "defnex-default-session-secret".to_string())
-                    .into_bytes(),
+                session_secret,
                 session_ttl_secs: 86_400,
             };
             let state = Arc::new(ui::UiState::with_auth(

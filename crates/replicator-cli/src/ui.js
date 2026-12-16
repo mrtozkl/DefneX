@@ -97,6 +97,8 @@ let paused = false,
   routeId = '',
   session,
   dialogState;
+const admin = () => !session?.auth_enabled || session.role === 'admin';
+const operator = () => admin() || session.role === 'operator';
 const busy = new Set();
 const active = (state) => ['running', 'starting', 'stopping'].includes(state);
 const status = (id) => statuses.get(id) || { state: 'idle', events_applied: 0, batches_committed: 0 };
@@ -140,6 +142,7 @@ function options(items, current) {
     .join('');
 }
 function navigate(next) {
+  if (next === 'deploy' && !admin()) return;
   page = next;
   document.body.classList.remove('open');
   const [name, , title, subtitle] = pages[page];
@@ -169,7 +172,7 @@ function navigate(next) {
   $('raw').textContent = page === 'deploy' ? 'Generate YAML to preview the saved configuration.' : '';
   $('generate').textContent = page === 'deploy' ? 'Generate YAML' : 'Refresh';
   $('copy').disabled = true;
-  $('actions').innerHTML = ['deploy', 'metrics'].includes(page)
+  $('actions').innerHTML = !admin() || ['deploy', 'metrics'].includes(page)
     ? ''
     : `<button class="primary" data-action="add">${icon('plus')}New ${page === 'dbs' ? 'connection' : 'pipeline'}</button>`;
   render();
@@ -179,12 +182,14 @@ function render() {
   const jobs = workspace.jobs,
     count = Object.keys(workspace.databases).length;
   $('nav').innerHTML = Object.entries(pages)
+    .filter(([id]) => id !== 'deploy' || admin())
     .map(
       ([id, [name, ico]]) =>
         (id === 'home' ? '<h3>Workspace</h3>' : id === 'metrics' ? '<h3>Operations</h3>' : '') +
         `<button data-page="${id}" class="${page === id ? 'active' : ''}" ${page === id ? 'aria-current="page"' : ''}>${icon(ico)}${name}${id === 'jobs' ? '<span>' + jobs.length + '</span>' : id === 'dbs' ? '<span>' + count + '</span>' : ''}</button>`,
     )
     .join('');
+  $('save').hidden = $('validate').hidden = !admin();
   $('save').disabled = (!dirty && saved) || busy.has('save');
   $('save').classList.toggle('primary', dirty || !saved);
   $('notice').hidden = online && saved && !dirty;
@@ -268,7 +273,7 @@ function drawMap() {
               ? `<path class="moving" d="${d}" stroke="${color}" vector-effect="non-scaling-stroke"/>`
               : '');
           const label = group.length > limit && i === limit - 1;
-          return `<button class="node" data-action="${label ? 'all' : 'db'}" data-index="${ids.indexOf(id)}" title="${safe(id)}">
+          return `<button class="node" data-action="${label || !admin() ? 'all' : 'db'}" data-index="${ids.indexOf(id)}" title="${safe(id)}">
         ${label ? icon('more') : badge(eng)}<span class="grow"><strong>${label ? '+' + (group.length - limit + 1) + ' more' : safe(id)}</strong>
         <small>${index ? 'Target' : 'Source'} · ${label ? 'View all' : engines[eng]?.[0] || 'Unknown'}</small></span></button>`;
         })
@@ -285,6 +290,8 @@ function drawMap() {
     `<svg class="wires" viewBox="0 0 400 ${h}" preserveAspectRatio="none" fill="none" stroke-width="2" aria-hidden="true">${paths}</svg>`;
 }
 function tool(action, label, i, disabled = false, ico = action) {
+  if (['db', 'edit'].includes(action) && !admin()) return '';
+  if (['start', 'stop'].includes(action) && !operator()) return '';
   return `<button data-action="${action}" data-index="${i}" class="icon ${action}" aria-label="${label}" title="${label}" ${disabled ? 'disabled' : ''}>${icon(ico)}</button>`;
 }
 function list() {
@@ -309,7 +316,7 @@ function list() {
       if ((filter && eng !== filter) || !(id + ' ' + engines[eng]?.[0]).toLowerCase().includes(query)) return;
       const count = workspace.jobs.filter((j) => [j.source_db_id, j.target_db_id].includes(id)).length;
       rows.push([
-        link('db', id, i),
+        admin() ? link('db', id, i) : safe(id),
         '<span class="engine">' + badge(eng) + safe(engines[eng]?.[0]) + '</span>',
         count + ' pipeline' + (count === 1 ? '' : 's'),
         '<div class="tools">' + tool('db', 'Edit connection', i, false, 'edit') + '</div>',
@@ -762,7 +769,7 @@ async function details(i) {
     <h3>${safe(j.source_db_id)} → ${safe(j.target_db_id)}</h3>
     <p>${num(s.events_applied)} events · ${num(s.batches_committed)} batches · ${num(s.dlq_records)} DLQ records</p>
     <h3>Mappings</h3>${j.mappings.map((m) => '<p>' + safe([m.source_namespace, m.source_name].filter(Boolean).join('.')) + ' → ' + safe([m.target_namespace, m.target_name].filter(Boolean).join('.')) + '</p>').join('') || '<p>No explicit mappings</p>'}
-    <div class="bar"><h3>Checkpoint</h3><div class="grow"></div><button class="danger" type="button" data-action="reset" disabled>Reset checkpoint</button></div>
+    <div class="bar"><h3>Checkpoint</h3><div class="grow"></div><button class="danger" type="button" data-action="reset" ${admin() ? '' : 'hidden'} disabled>Reset checkpoint</button></div>
     <pre id="checkpoint">Reading checkpoint…</pre>`,
     false,
     false,
@@ -919,6 +926,8 @@ async function loadOutput() {
   }
 }
 async function handleAction(action, i, button) {
+  if (!admin() && ['edit', 'db', 'reset', 'add', 'remove'].includes(action)) return;
+  if (!operator() && ['start', 'stop'].includes(action)) return;
   switch (action) {
     case 'add':
       return page === 'dbs' ? openDb(-1) : openJob(-1);
@@ -1061,7 +1070,7 @@ async function init() {
       $('login').hidden = false;
       return;
     }
-    if (!workspace || !dirty || previous?.username !== session.username) {
+    if (!workspace || !dirty || previous?.username !== session.username || previous?.role !== session.role || previous?.provider !== session.provider) {
       const data = await request('/api/workspace');
       workspace = data.workspace;
       saved = data.saved !== false;
@@ -1075,7 +1084,7 @@ async function init() {
     $('user').textContent = session.auth_enabled ? session.username : 'Local workspace';
     $('avatar').innerHTML = icon('user');
     $('provider').textContent = session.auth_enabled
-      ? session.provider.toUpperCase() + ' account'
+      ? session.provider.toUpperCase() + ' · ' + session.role
       : 'Authentication off';
     $('logout').hidden = !session.auth_enabled;
     online = true;

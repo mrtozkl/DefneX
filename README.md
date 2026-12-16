@@ -13,6 +13,24 @@ Launch `defnex ui --auth-enabled` with local credentials (`DEFNEX_UI_USER` / `DE
 
 ![Defnex Login UI](docs/ui-login.png)
 
+#### Console roles and audit
+
+Set `DEFNEX_UI_ROLES` to a JSON object keyed by the exact provider and login name. For example, `{"local:admin":"admin","ldap:deniz":"operator","ldap:ada":"viewer"}`. Restart the UI after changing assignments. Only the configured local login and identities authenticated by the configured directory can sign in.
+
+| Role | Access |
+| --- | --- |
+| viewer | Read pipeline status, connection names and engines, mapping names, metrics and checkpoints |
+| operator | Viewer permissions plus start and stop |
+| admin | Operator permissions plus configuration, validation, checkpoint reset and Kubernetes export |
+
+The configured local account remains an administrator by default. **LDAP users now default to viewer.** Assign any LDAP operators and administrators before rolling out the upgrade. Authentication disabled retains anonymous administrator access for local use. Role mappings require authentication. With no `DEFNEX_SESSION_SECRET`, the UI generates a temporary key at startup, so restarting requires signing in again. Configure a stable private value to retain sessions across restarts. Downgrading restores the former uniform permissions.
+
+[Operator view](docs/ui-operator.png)
+
+The UI records authenticated and anonymous-mode attempts to save the workspace, control a worker, reset a checkpoint or export a deployment. JSON lines include epoch milliseconds, actor, provider, role, action, optional job ID, HTTP status and outcome. A successful start or stop means the request was accepted. Inspect worker status for its eventual result.
+
+By default, look for `defnex.audit` in stderr. To keep a local journal, set `DEFNEX_AUDIT_PATH` to a dedicated file in an existing writable directory, separate from workspace, secret and checkpoint files. Use one file per process. `DEFNEX_AUDIT_MAX_BYTES` defaults to 10485760. One previous file with suffix `.1` is retained. Forward logs for longer retention. Startup fails if the file cannot be opened. Runtime write errors fall back to stderr. To inspect recent entries on Windows use `Get-Content $env:DEFNEX_AUDIT_PATH -Tail 20 | ConvertFrom-Json`.
+
 ---
 
 ## Supported Engines

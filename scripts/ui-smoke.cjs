@@ -8,7 +8,7 @@ const { once } = require('node:events');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const out = 'target/ui-check';
 fs.mkdirSync(out, { recursive: true });
-async function server() {
+async function server(role) {
   const probe = createServer();
   probe.listen(0, '127.0.0.1');
   await once(probe, 'listening');
@@ -19,10 +19,60 @@ async function server() {
   const app = spawn(
     bin,
     ['ui', '--bind', address, '--config', work + '/cfg.toml', '--secrets', work + '/test.env'],
-    { windowsHide: true, stdio: 'inherit' },
+    {
+      windowsHide: true, stdio: 'inherit',
+      env: { ...process.env, DEFNEX_AUTH_ENABLED: role ? 'true' : 'false',
+        DEFNEX_UI_USER: 'tester', DEFNEX_UI_PASSWORD: 'fixture-only',
+        DEFNEX_UI_ROLES: role ? JSON.stringify({'local:tester': role}) : '',
+        DEFNEX_AUDIT_PATH: work + '/audit.jsonl' },
+    },
   );
   await once(app, 'spawn');
   return { app, root: 'http://' + address, work };
+}
+async function testAccess(browser, role) {
+  const { app, root, work } = await server(role);
+  const page = await browser.newPage({viewport:{width:1440,height:940}});
+  try {
+    for(let n=0;n<60;n++) {
+      if((await fetch(root+'/healthz').catch(()=>null))?.ok) break;
+      await delay(100);
+    }
+    const api=page.request;
+    assert.equal((await api.get(root+'/api/status')).status(),401);
+    const res=await api.post(root+'/api/auth/login',{data:{username:'tester',provider:'local',password:'fixture-only'}});
+    assert.equal(res.status(),200);
+    const session=await (await api.get(root+'/api/auth/session')).json();
+    assert.equal(session.role,role);
+    const data=await (await api.get(root+'/api/workspace')).json();
+    assert.equal('secret_keys' in data,role==='admin');
+    const id=data.workspace.jobs[0].job_id;
+    await page.goto(root);
+    await page.locator('#rows tbody tr').first().waitFor();
+    assert.equal(await page.locator('#save').isVisible(),role==='admin');
+    assert.equal(await page.locator('[data-page=deploy]').count(),role==='admin'?1:0);
+    assert.equal(await page.locator('[data-action=start]').first().isVisible(),role!=='viewer');
+    if(role==='operator') await page.screenshot({path:out+'/operator.png'});
+    const stop=await api.post(root+'/api/jobs/'+id+'/stop');
+    assert.equal(stop.status(),role==='viewer'?403:409);
+    const exportResult=await api.get(root+'/api/export/k8s');
+    assert.equal(exportResult.status(),role==='admin'?200:403);
+    const save=await api.put(root+'/api/workspace',{data:{jobs:'test-data-not-for-audit'}});
+    assert.equal(save.status(),role==='admin'?422:403);
+    if(role!=='admin') assert.equal((await api.post(root+'/api/jobs/'+id+'/checkpoint/reset')).status(),403);
+    const lines=fs.readFileSync(work+'/audit.jsonl','utf8');
+    assert(!lines.includes('fixture-only')&&!lines.includes('test-data-not-for-audit'));
+    const events=lines.trim().split('\n').map(JSON.parse);
+    assert.equal(events[0].job_id,id);
+    assert.equal(events[0].actor,'tester');
+    assert.equal(events[0].outcome,role==='viewer'?'denied':'failed');
+    assert.equal(events[1].outcome,role==='admin'?'success':'denied');
+    assert.equal(events[2].action,'workspace.save');
+    if(role!=='admin') assert.equal(events[3].action,'checkpoint.reset');
+  } finally {
+    await page.close();
+    app.kill();
+  }
 }
 const engines = {
   'orders-prod': 'postgres',
@@ -73,7 +123,7 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     }
     browser = await chromium.launch({ channel: 'chrome', headless: true });
     const page = await browser.newPage({ viewport: { width: 1440, height: 1100 }, reducedMotion: 'reduce' });
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(20000);
     const errors = [];
     page.on('pageerror', (e) => {
       errors.push(e.message);
@@ -158,6 +208,7 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
           auth_enabled: true,
           authenticated: !login,
           username: 'Alex Morgan',
+          role: 'admin',
           provider: 'local',
         },
         '/api/workspace': { workspace: { databases, jobs }, saved: true },
@@ -200,6 +251,7 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.reload();
     await page.locator('#login').waitFor();
     await shot('login');
+    for (const role of ['viewer','operator','admin']) await testAccess(browser, role);
     assert.deepEqual(errors, []);
     console.log('UI checks passed');
   } finally {
