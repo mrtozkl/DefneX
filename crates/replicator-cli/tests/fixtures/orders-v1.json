@@ -1,0 +1,1 @@
+{"schema_version":1,"pipeline_id":"orders","batch_seq":17,"position":{"engine":"PostgresLsn","commit_lsn":125004,"op_seq_in_tx":0,"slot":"orders_slot"},"events_applied":201,"updated_at_epoch_ms":1700000000000,"crc32":2060496462}

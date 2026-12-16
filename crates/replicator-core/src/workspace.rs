@@ -143,6 +143,10 @@ pub struct JobDefinition {
 }
 
 impl WorkspaceConfig {
+    pub fn from_toml_str_unresolved(input: &str) -> Result<Self> {
+        crate::config::decode_settings(input, true)
+    }
+
     pub fn from_toml_file_with_lookup(
         path: impl AsRef<Path>,
         lookup: &dyn Fn(&str) -> Option<String>,
@@ -153,7 +157,7 @@ impl WorkspaceConfig {
                 path.as_ref().display()
             ))
         })?;
-        let mut ws: Self = toml::from_str(&content)?;
+        let mut ws = Self::from_toml_str_unresolved(&content)?;
         ws.resolve_secrets_with(lookup)?;
         ws.validate()?;
         Ok(ws)
@@ -420,7 +424,7 @@ impl WorkspaceConfig {
     }
 }
 
-fn sanitize_env_key(id: &str) -> String {
+pub fn sanitize_env_key(id: &str) -> String {
     id.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() {

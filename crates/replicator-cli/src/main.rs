@@ -1,6 +1,8 @@
 mod access;
 mod auth;
+mod settings;
 mod ui;
+mod upgrade;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -34,6 +36,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Check installed settings and checkpoints offline, optionally backing up the originals.
+    UpgradeCheck(upgrade::UpgradeArgs),
     /// Run a replication pipeline from a TOML configuration file.
     Run(RunArgs),
     /// Validate a TOML pipeline configuration file and print a summary.
@@ -61,6 +65,9 @@ struct UiArgs {
     /// Socket address to bind the Control UI, Prometheus /metrics, & health probes.
     #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:8080")]
     bind: SocketAddr,
+    /// Require a saved, valid workspace and resolvable credentials before serving.
+    #[arg(long)]
+    require_existing: bool,
     /// Automatically start all enabled replication jobs on boot if config exists.
     #[arg(long)]
     auto_start: bool,
@@ -211,6 +218,10 @@ async fn main() -> ExitCode {
 
 async fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
+        Commands::UpgradeCheck(args) => {
+            println!("{}", upgrade::run(args)?);
+            Ok(())
+        }
         Commands::Run(args) => execute_run(args).await,
         Commands::Validate(args) => {
             let output = execute_validate(&args)?;
@@ -263,7 +274,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 args.metrics_port,
                 auth_cfg,
             ));
-            ui::serve_ui(state, args.bind, args.auto_start).await
+            ui::serve_ui(state, args.bind, args.auto_start, args.require_existing).await
         }
         Commands::ExportK8s(args) => {
             let yaml = execute_export_k8s(&args)?;
@@ -890,7 +901,10 @@ target_name = "orders"
         .unwrap();
         assert!(!cp_path.exists());
         assert!(!bak_path.exists());
-        assert!(!bak_tmp_path.exists());
+        assert_eq!(
+            fs::symlink_metadata(&bak_tmp_path).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
         assert!(!stray_tmp_path.exists());
 
         // Corrupt primary without backup fails inspect with CheckpointCorruption

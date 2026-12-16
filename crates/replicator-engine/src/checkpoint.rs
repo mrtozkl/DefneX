@@ -30,7 +30,8 @@ fn sibling_path(base: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn validate_checkpoint_bytes(bytes: &[u8], source_label: &str) -> Result<CheckpointRecord> {
+/// Validate exactly these bytes, without falling back to a different cursor.
+pub fn validate_checkpoint_bytes(bytes: &[u8], source_label: &str) -> Result<CheckpointRecord> {
     let record: CheckpointRecord = serde_json::from_slice(bytes).map_err(|e| {
         ReplicatorError::checkpoint_corruption(format!(
             "failed to parse {source_label} checkpoint JSON: {e}"
@@ -146,7 +147,19 @@ fn load_from_disk(path: &Path) -> Result<Option<CheckpointRecord>> {
     let primary_err = match fs::read(path) {
         Ok(bytes) => match validate_checkpoint_bytes(&bytes, "primary") {
             Ok(rec) => return Ok(Some(rec)),
-            Err(err) => Some(err),
+            Err(err) => {
+                // A newer writer may also use an unknown position variant. Check
+                // the envelope even when the typed record could not be decoded.
+                if let Ok(doc) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    if doc
+                        .get("schema_version")
+                        .is_some_and(|v| v.as_u64() != Some(CHECKPOINT_SCHEMA_VERSION.into()))
+                    {
+                        return Err(ReplicatorError::checkpoint("unsupported primary checkpoint version; refusing to resume from an older backup"));
+                    }
+                }
+                Some(err)
+            }
         },
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => Some(ReplicatorError::checkpoint_corruption(format!(
@@ -253,12 +266,108 @@ fn remove_if_exists(path: &Path) -> Result<()> {
     }
 }
 
+// The Windows name cache and a directory listing can briefly disagree after
+// rename/delete. Require three clean observations. Never issue another
+// delete here: a new worker may already own a replacement.
+#[cfg(windows)]
+fn wait_for_reset_visibility(path: &Path) -> Result<()> {
+    let dir = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let scratch = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|name| format!("{}.tmp.", name.to_ascii_lowercase()));
+    let names = [
+        path.to_path_buf(),
+        sibling_path(path, ".bak"),
+        sibling_path(path, ".bak.tmp"),
+        // Windows can also briefly show CP.JSON.tmp during replacement.
+        // Observe that name only: it is not one of our own scratch files.
+        sibling_path(path, ".tmp"),
+    ];
+    let mut clear = 0;
+    for attempt in 0..=8 {
+        let mut visible = None;
+        for name in &names {
+            match fs::metadata(name) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                Err(e) if !is_transient_windows_sharing_err(&e) => return Err(e.into()),
+                _ => {
+                    visible = Some(name.clone());
+                    break;
+                }
+            }
+        }
+        let mut listed = None;
+        match fs::read_dir(dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry?;
+                    let file = entry.file_name().to_ascii_lowercase();
+                    if names
+                        .iter()
+                        .any(|p| p.file_name().is_some_and(|v| v.eq_ignore_ascii_case(&file)))
+                        || scratch
+                            .as_ref()
+                            .is_some_and(|prefix| file.to_string_lossy().starts_with(prefix))
+                    {
+                        listed = Some(entry.path());
+                        break;
+                    }
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+        if visible.is_none() && listed.is_none() {
+            clear += 1;
+            if clear == 3 {
+                return Ok(());
+            }
+        } else {
+            clear = 0;
+            tracing::debug!(
+                ?visible,
+                ?listed,
+                attempt,
+                "waiting for Windows checkpoint cleanup"
+            );
+        }
+        if attempt == 8 {
+            return Err(ReplicatorError::checkpoint(format!(
+                "checkpoint reset not stable for '{}': metadata {visible:?}, directory {listed:?}",
+                path.display()
+            )));
+        }
+        std::thread::sleep(Duration::from_millis(5 << attempt.min(4)));
+    }
+    unreachable!()
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn visibility_check_never_deletes_a_replacement() {
+    let path = std::env::temp_dir().join(format!("defnex-replacement-{}.json", std::process::id()));
+    let scratch = sibling_path(&path, ".bak.tmp");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&scratch)
+        .unwrap();
+    file.write_all(b"replacement").unwrap();
+    drop(file);
+    assert!(wait_for_reset_visibility(&path).is_err());
+    assert_eq!(fs::read(&scratch).unwrap(), b"replacement");
+    fs::remove_file(scratch).unwrap();
+}
+
 /// Atomic, durable file-backed `CheckpointStore` using zero-gap `.bak` rotation and CRC32 checks.
 #[derive(Debug)]
 pub struct FileCheckpointStore {
     path: PathBuf,
     committed_batch_seq: Arc<AsyncMutex<Option<Option<u64>>>>,
-    temp_seq: AtomicU64,
 }
 
 impl FileCheckpointStore {
@@ -266,7 +375,6 @@ impl FileCheckpointStore {
         Self {
             path: path.into(),
             committed_batch_seq: Arc::new(AsyncMutex::new(None)),
-            temp_seq: AtomicU64::new(1),
         }
     }
 
@@ -293,6 +401,11 @@ impl CheckpointStore for FileCheckpointStore {
         let mut guard = self.committed_batch_seq.lock().await;
         let path = self.path.clone();
 
+        if record.schema_version != CHECKPOINT_SCHEMA_VERSION {
+            return Err(ReplicatorError::checkpoint(
+                "unsupported checkpoint write version",
+            ));
+        }
         let current_committed = match *guard {
             Some(seq_opt) => seq_opt,
             None => {
@@ -323,7 +436,8 @@ impl CheckpointStore for FileCheckpointStore {
             ReplicatorError::checkpoint(format!("failed to serialize checkpoint record: {e}"))
         })?;
 
-        let temp_counter = self.temp_seq.fetch_add(1, Ordering::Relaxed);
+        static TEMP_SEQ: AtomicU64 = AtomicU64::new(1);
+        let temp_counter = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
         let tmp_suffix = format!(".tmp.{pid}.{temp_counter}");
         let new_batch_seq = to_write.batch_seq;
@@ -333,7 +447,8 @@ impl CheckpointStore for FileCheckpointStore {
 
             let tmp_path = sibling_path(&path, &tmp_suffix);
             let bak_path = sibling_path(&path, ".bak");
-            let bak_tmp_path = sibling_path(&path, ".bak.tmp");
+            // Avoid reusing the same backup scratch name across rapid writes.
+            let bak_tmp_path = sibling_path(&tmp_path, ".bak");
 
             if let Err(err) = write_and_sync(&tmp_path, &payload) {
                 let _ = remove_if_exists(&tmp_path);
@@ -427,6 +542,8 @@ impl CheckpointStore for FileCheckpointStore {
 
             remove_if_exists(&sibling_path(&path, ".bak"))?;
             remove_if_exists(&path)?;
+            #[cfg(windows)]
+            wait_for_reset_visibility(&path)?;
             sync_parent_dir(&path);
             Ok(())
         })

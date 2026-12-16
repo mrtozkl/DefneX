@@ -14,9 +14,9 @@ use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
 use replicator_connectors::ConnectorRegistry;
 use replicator_core::{
-    format_env_file, parse_env_file, CheckpointStore, DatabaseDefinition, EngineConfig, EngineKind,
-    JobDefinition, JobSourceOptions, JobTargetOptions, MappingDirection, ReplicatorError, Result,
-    SchemaMapper, SourcePosition, TableMappingConfig, TargetConfig, WorkspaceConfig,
+    parse_env_file, CheckpointStore, DatabaseDefinition, EngineConfig, EngineKind, JobDefinition,
+    JobSourceOptions, JobTargetOptions, MappingDirection, ReplicatorError, Result, SchemaMapper,
+    SourcePosition, TableMappingConfig, TargetConfig, WorkspaceConfig,
 };
 use replicator_engine::{
     FileCheckpointStore, MetricsRegistry, PipelineMetrics, PipelineRunOptions, PipelineRunner,
@@ -232,14 +232,22 @@ pub async fn serve_metrics_only(
     Ok(())
 }
 
-pub async fn serve_ui(state: Arc<UiState>, bind_addr: SocketAddr, auto_start: bool) -> Result<()> {
-    if auto_start && state.config_path.exists() {
-        if let Ok(ws) = load_resolved_workspace(&state.config_path, &state.secrets_path) {
-            for job in ws.jobs.iter().filter(|j| j.enabled) {
+pub async fn serve_ui(
+    state: Arc<UiState>,
+    bind_addr: SocketAddr,
+    auto_start: bool,
+    require_existing: bool,
+) -> Result<()> {
+    if require_existing || state.config_path.try_exists()? {
+        if auto_start || require_existing {
+            let ws = load_resolved_workspace(&state.config_path, &state.secrets_path)?;
+            for job in ws.jobs.iter().filter(|j| auto_start && j.enabled) {
                 if let Err(err) = spawn_job(Arc::clone(&state), &job.job_id).await {
                     tracing::warn!(job_id = %job.job_id, error = %err, "auto-start job failed");
                 }
             }
+        } else {
+            read_workspace(&state.config_path)?;
         }
     }
 
@@ -293,14 +301,10 @@ fn api_error(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({ "error": msg.into() }))).into_response()
 }
 
-fn load_secrets_map(secrets_path: &Path) -> BTreeMap<String, String> {
-    if !secrets_path.exists() {
-        return BTreeMap::new();
-    }
-    match std::fs::read_to_string(secrets_path) {
-        Ok(content) => parse_env_file(&content),
-        Err(_) => BTreeMap::new(),
-    }
+fn load_secrets_map(secrets_path: &Path) -> Result<BTreeMap<String, String>> {
+    Ok(parse_env_file(
+        &crate::settings::read_optional(secrets_path)?.unwrap_or_default(),
+    ))
 }
 
 fn lookup_secret(secrets_map: &BTreeMap<String, String>, key: &str) -> Option<String> {
@@ -368,11 +372,16 @@ fn default_workspace_config() -> WorkspaceConfig {
 }
 
 fn load_workspace_for_edit(config_path: &Path, secrets_path: &Path) -> Result<WorkspaceConfig> {
-    if !config_path.exists() {
+    if !config_path.try_exists()? {
+        if crate::settings::sibling(config_path, ".defnex.bak").try_exists()? {
+            return Err(ReplicatorError::config(
+                "workspace missing, inspect the .defnex.bak copy before continuing",
+            ));
+        }
         return Ok(default_workspace_config());
     }
     let mut ws = read_workspace(config_path)?;
-    let secrets = load_secrets_map(secrets_path);
+    let secrets = load_secrets_map(secrets_path)?;
     let _ = ws.resolve_secrets_with(&|k| lookup_secret(&secrets, k));
     Ok(ws)
 }
@@ -384,11 +393,11 @@ fn read_workspace(config_path: &Path) -> Result<WorkspaceConfig> {
             config_path.display()
         ))
     })?;
-    Ok(toml::from_str(&content)?)
+    WorkspaceConfig::from_toml_str_unresolved(&content)
 }
 
 fn load_resolved_workspace(config_path: &Path, secrets_path: &Path) -> Result<WorkspaceConfig> {
-    let secrets = load_secrets_map(secrets_path);
+    let secrets = load_secrets_map(secrets_path)?;
     WorkspaceConfig::from_toml_file_with_lookup(config_path, &|k| lookup_secret(&secrets, k))
 }
 
@@ -421,7 +430,12 @@ async fn catalog_handler(
             );
         };
         ws.databases.retain(|id, _| id == &input.database_id);
-        let secrets = load_secrets_map(&state.secrets_path);
+        let Ok(secrets) = load_secrets_map(&state.secrets_path) else {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot read saved secrets.",
+            );
+        };
         if ws
             .resolve_secrets_with(&|k| lookup_secret(&secrets, k))
             .is_err()
@@ -486,10 +500,13 @@ async fn get_workspace_handler(
                 }).collect();
                 return Json(json!({"workspace":{"databases":databases,"jobs":jobs},"saved":state.config_path.exists()})).into_response();
             }
-            let secret_keys: Vec<String> = load_secrets_map(&state.secrets_path)
-                .keys()
-                .cloned()
-                .collect();
+            let Ok(secrets) = load_secrets_map(&state.secrets_path) else {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Cannot read saved secrets.",
+                );
+            };
+            let secret_keys: Vec<String> = secrets.keys().cloned().collect();
             Json(json!({
                 "workspace": ws.masked(),
                 "saved": state.config_path.exists(),
@@ -537,50 +554,13 @@ async fn put_workspace_handler(
         return api_error(StatusCode::BAD_REQUEST, e.to_string());
     }
 
-    let (sanitized, new_secrets) = incoming.split_secrets();
-    let mut merged_secrets = load_secrets_map(&state.secrets_path);
-    for (k, v) in new_secrets {
-        merged_secrets.insert(k, v);
-    }
-
-    if let Some(parent) = state.config_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("failed to create config dir: {e}"),
-                );
-            }
-        }
-    }
-    if let Some(parent) = state.secrets_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                return api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("failed to create secrets dir: {e}"),
-                );
-            }
-        }
-    }
-
-    let toml_text = match toml::to_string_pretty(&sanitized) {
-        Ok(t) => t,
-        Err(e) => return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    };
-
-    if let Err(e) = std::fs::write(&state.config_path, toml_text) {
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to write config file: {e}"),
-        );
-    }
-
-    if let Err(e) = std::fs::write(&state.secrets_path, format_env_file(&merged_secrets)) {
-        return api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to write secrets file: {e}"),
-        );
+    if let Err(e) = crate::settings::save_workspace(
+        &state.config_path,
+        &state.secrets_path,
+        &incoming,
+        &existing,
+    ) {
+        return api_error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
 
     state

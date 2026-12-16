@@ -1,0 +1,72 @@
+[databases.a]
+engine = "postgres"
+database = "a"
+hosts = []
+username = "alice"
+password = "${DEFNEX_DB_A_PASSWORD}"
+
+[databases.a.tls]
+enabled = false
+danger_accept_invalid_certs = false
+
+[databases.b]
+engine = "postgres"
+database = "b"
+hosts = []
+username = "bob"
+password = "${DEFNEX_DB_B_PASSWORD}"
+
+[databases.b.tls]
+enabled = false
+danger_accept_invalid_certs = false
+
+[[jobs]]
+job_id = "orders"
+enabled = true
+source_db_id = "a"
+target_db_id = "b"
+checkpoint_path = "orders.json"
+
+[jobs.engine]
+batch_size = 321
+batch_timeout_ms = 250
+channel_capacity = 4096
+max_batch_bytes = 8388608
+flush_on_shutdown = true
+max_retries = 5
+retry_initial_ms = 100
+retry_max_ms = 10000
+snapshot_mode = "initial_and_cdc"
+
+[jobs.engine.dlq]
+enabled = true
+path = "failed.jsonl"
+
+[[jobs.mappings]]
+source_name = "orders"
+target_name = "sales"
+key_columns = ["id"]
+unflatten_dot_paths = false
+mapped_columns = []
+embed_cdc_meta = false
+drop_unmapped_columns = false
+schema_evolution = false
+
+[jobs.mappings.column_renames]
+mail = "contact"
+
+[[jobs.mappings.masking_rules]]
+column = "contact"
+strategy = "email"
+
+[jobs.source_options]
+slot_name = "orders_slot"
+publication_name = "orders_pub"
+schemas = []
+tables = []
+collections = []
+capture_instances = []
+
+[jobs.target_options]
+auto_create_target = false
+ordered_writes = true

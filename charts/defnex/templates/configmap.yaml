@@ -90,10 +90,10 @@ data:
     {{- with $job.engine.snapshot_mode }}
     snapshot_mode = {{ . | quote }}
     {{- end }}
-    batch_size = {{ default 500 $job.engine.batch_size }}
-    batch_timeout_ms = {{ default 250 $job.engine.batch_timeout_ms }}
-    channel_capacity = {{ default 4096 $job.engine.channel_capacity }}
-    max_batch_bytes = {{ default 8388608 $job.engine.max_batch_bytes }}
+    batch_size = {{ default 500 $job.engine.batch_size | toJson }}
+    batch_timeout_ms = {{ default 250 $job.engine.batch_timeout_ms | toJson }}
+    channel_capacity = {{ default 4096 $job.engine.channel_capacity | toJson }}
+    max_batch_bytes = {{ default 8388608 $job.engine.max_batch_bytes | toJson }}
     {{- with $job.engine.dlq }}
     [jobs.engine.dlq]
     enabled = {{ default false .enabled }}
