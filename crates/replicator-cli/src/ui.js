@@ -614,7 +614,7 @@ function openJob(i) {
   function modes() {
     const eng = workspace.databases[fields.source.value]?.engine;
     for (const opt of fields.mode.options)
-      opt.disabled = opt.value !== 'cdc_only' && !['postgres', 'mongodb', 'kafka', 's3', 'iceberg'].includes(eng);
+      opt.disabled = opt.value !== 'cdc_only' && !['postgres', 'mongodb', 'oracle', 'mssql', 'couchbase', 'kafka', 's3', 'iceberg'].includes(eng);
   }
   fields.source.onchange = () => {
     const eng = workspace.databases[fields.source.value].engine;

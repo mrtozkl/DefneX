@@ -1069,10 +1069,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn empty_snapshot_persists_boundary_and_passes_it_to_cdc() {
-        struct EmptyScan;
+    async fn explicit_snapshot_boundary_survives_empty_or_partial_partition_activity() {
+        struct Scan(bool);
         #[async_trait]
-        impl CdcSourceReader for EmptyScan {
+        impl CdcSourceReader for Scan {
             fn engine(&self) -> EngineKind {
                 EngineKind::Postgres
             }
@@ -1083,9 +1083,15 @@ mod tests {
                 _: usize,
                 _: CancellationToken,
             ) -> Result<Option<(SourceStream, Option<SourcePosition>)>> {
+                let (tx, events) = mpsc::channel(1);
+                if self.0 {
+                    tx.send(Ok(make_pg_event(1, 900, 0, "snapshot")))
+                        .await
+                        .unwrap();
+                }
                 Ok(Some((
                     SourceStream {
-                        events: mpsc::channel(1).1,
+                        events,
                         ack: Arc::new(replicator_core::NoopAckHandle),
                     },
                     Some(make_checkpoint(0, 1000, 0).position),
@@ -1104,32 +1110,34 @@ mod tests {
                 })
             }
         }
-        let store = Arc::new(InMemoryCheckpointStore::new());
-        let mapper = Arc::new(SchemaMapper::new(
-            EngineKind::Postgres,
-            EngineKind::Postgres,
-            vec![],
-        ));
-        let cfg = EngineConfig {
-            snapshot_mode: replicator_core::SnapshotMode::InitialAndCdc,
-            ..Default::default()
-        };
-        let runner = PipelineRunner::new(cfg, "empty", mapper, store.clone());
-        let target = ScriptedTarget::new(Default::default());
-        let stats = runner
-            .run(
-                &mut EmptyScan,
-                &target,
-                CancellationToken::new(),
-                Default::default(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(stats.events_applied, 0);
-        assert_eq!(
-            store.load().await.unwrap().unwrap().position,
-            make_checkpoint(0, 1000, 0).position
-        );
+        for has_row in [false, true] {
+            let store = Arc::new(InMemoryCheckpointStore::new());
+            let mapper = Arc::new(SchemaMapper::new(
+                EngineKind::Postgres,
+                EngineKind::Postgres,
+                vec![],
+            ));
+            let cfg = EngineConfig {
+                snapshot_mode: replicator_core::SnapshotMode::InitialAndCdc,
+                ..Default::default()
+            };
+            let runner = PipelineRunner::new(cfg, "empty", mapper, store.clone());
+            let target = ScriptedTarget::new(Default::default());
+            let stats = runner
+                .run(
+                    &mut Scan(has_row),
+                    &target,
+                    CancellationToken::new(),
+                    Default::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(stats.events_applied, u64::from(has_row));
+            assert_eq!(
+                store.load().await.unwrap().unwrap().position,
+                make_checkpoint(0, 1000, 0).position
+            );
+        }
     }
 
     #[tokio::test]
