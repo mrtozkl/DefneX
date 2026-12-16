@@ -391,10 +391,28 @@ fn load_resolved_workspace(config_path: &Path, secrets_path: &Path) -> Result<Wo
     WorkspaceConfig::from_toml_file_with_lookup(config_path, &|k| lookup_secret(&secrets, k))
 }
 
-async fn get_workspace_handler(State(state): State<Arc<UiState>>) -> Response {
+async fn get_workspace_handler(
+    State(state): State<Arc<UiState>>,
+    axum::Extension(role): axum::Extension<crate::access::Role>,
+) -> Response {
     let _guard = state.config_lock.read().await;
     match load_workspace_for_edit(&state.config_path, &state.secrets_path) {
         Ok(ws) => {
+            if role != crate::access::Role::Admin {
+                let databases: std::collections::BTreeMap<_, _> = ws
+                    .databases
+                    .iter()
+                    .map(|(id, db)| (id, json!({"engine":db.engine})))
+                    .collect();
+                let jobs:Vec<_>=ws.jobs.iter().map(|job|{
+                    let mappings:Vec<_>=job.mappings.iter().map(|m|json!({
+                        "source_namespace":m.source_namespace,"source_name":m.source_name,
+                        "target_namespace":m.target_namespace,"target_name":m.target_name
+                    })).collect();
+                    json!({"job_id":job.job_id,"source_db_id":job.source_db_id,"target_db_id":job.target_db_id,"mappings":mappings})
+                }).collect();
+                return Json(json!({"workspace":{"databases":databases,"jobs":jobs},"saved":state.config_path.exists()})).into_response();
+            }
             let secret_keys: Vec<String> = load_secrets_map(&state.secrets_path)
                 .keys()
                 .cloned()
@@ -908,7 +926,11 @@ mod tests {
             .contains("DEFNEX_DB_MONGO_ARCHIVE_URI=\"mongodb://app:mongo-pw-789@mongo:27017\""));
 
         // GET /api/workspace masks passwords
-        let get_resp = get_workspace_handler(State(Arc::clone(&state))).await;
+        let get_resp = get_workspace_handler(
+            State(Arc::clone(&state)),
+            axum::Extension(crate::access::Role::Admin),
+        )
+        .await;
         let bytes = to_bytes(get_resp.into_body(), 1024 * 1024).await.unwrap();
         let json_val: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(

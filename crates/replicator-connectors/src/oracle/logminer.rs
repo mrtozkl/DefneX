@@ -4,8 +4,8 @@ use async_trait::async_trait;
 use chrono::{NaiveDate, NaiveDateTime};
 
 use replicator_core::{
-    CanonicalValue, CdcEvent, ChangeOp, EngineKind, EntityRef, RecordKey, ReplicatorError,
-    Result, SourcePosition,
+    CanonicalValue, CdcEvent, ChangeOp, EngineKind, EntityRef, RecordKey, ReplicatorError, Result,
+    SourcePosition,
 };
 
 /// A single row from Oracle `V$LOGMNR_CONTENTS`.
@@ -61,9 +61,7 @@ impl CsfReassembler {
 
     pub fn push(&mut self, row: LogMinerRow) -> Option<LogMinerRow> {
         if let Some(acc) = &self.pending {
-            if (row.scn, row.rs_id.as_str(), row.ssn)
-                < (acc.scn, acc.rs_id.as_str(), acc.ssn)
-            {
+            if (row.scn, row.rs_id.as_str(), row.ssn) < (acc.scn, acc.rs_id.as_str(), acc.ssn) {
                 // Re-polled row strictly earlier than the pending CSF=1 fragment; already processed.
                 return None;
             }
@@ -176,7 +174,10 @@ impl SqlRedoParser {
                         map.insert(format!("COL_{idx}"), val);
                     }
                 }
-                Ok(ParsedSqlRedo::Insert { entity, values: map })
+                Ok(ParsedSqlRedo::Insert {
+                    entity,
+                    values: map,
+                })
             }
             "UPDATE" => {
                 let entity = p.read_qualified_ident()?;
@@ -293,7 +294,9 @@ impl XidTransactionBuffer {
                     return Ok(Vec::new());
                 };
                 let commit_scn = row.commit_scn.unwrap_or(row.scn);
-                let min_active = self.min_active_scn(commit_scn);
+                // A batch can checkpoint between two operations of this commit.
+                // Retain its first redo record until a later commit advances the floor.
+                let min_active = self.min_active_scn(commit_scn).min(tx.first_scn);
                 let mut events = Vec::with_capacity(tx.ops.len());
 
                 let cp = match checkpoint {
@@ -329,8 +332,11 @@ impl XidTransactionBuffer {
 
                     let (entity, key, op) = match parsed {
                         ParsedSqlRedo::Insert { entity, values } => {
-                            let resolved_entity =
-                                resolve_oracle_entity(&entity, &dml_row.seg_owner, &dml_row.table_name);
+                            let resolved_entity = resolve_oracle_entity(
+                                &entity,
+                                &dml_row.seg_owner,
+                                &dml_row.table_name,
+                            );
                             let pk_cols = self.lookup_pk(&resolved_entity);
                             let key = extract_oracle_key(pk_cols, &values, None);
                             (resolved_entity, key, ChangeOp::Insert { after: values })
@@ -340,8 +346,11 @@ impl XidTransactionBuffer {
                             set_values,
                             where_values,
                         } => {
-                            let resolved_entity =
-                                resolve_oracle_entity(&entity, &dml_row.seg_owner, &dml_row.table_name);
+                            let resolved_entity = resolve_oracle_entity(
+                                &entity,
+                                &dml_row.seg_owner,
+                                &dml_row.table_name,
+                            );
                             let mut after = where_values.clone();
                             for (k, v) in set_values {
                                 after.insert(k, v);
@@ -363,10 +372,14 @@ impl XidTransactionBuffer {
                             entity,
                             where_values,
                         } => {
-                            let resolved_entity =
-                                resolve_oracle_entity(&entity, &dml_row.seg_owner, &dml_row.table_name);
+                            let resolved_entity = resolve_oracle_entity(
+                                &entity,
+                                &dml_row.seg_owner,
+                                &dml_row.table_name,
+                            );
                             let pk_cols = self.lookup_pk(&resolved_entity);
-                            let key = extract_oracle_key(pk_cols, &where_values, Some(&where_values));
+                            let key =
+                                extract_oracle_key(pk_cols, &where_values, Some(&where_values));
                             (
                                 resolved_entity,
                                 key,
@@ -424,10 +437,7 @@ fn resolve_oracle_entity(
     seg_owner: &Option<String>,
     table_name: &Option<String>,
 ) -> EntityRef {
-    let ns = parsed
-        .namespace
-        .clone()
-        .or_else(|| seg_owner.clone());
+    let ns = parsed.namespace.clone().or_else(|| seg_owner.clone());
     let name = if parsed.name.is_empty() {
         table_name.clone().unwrap_or_default()
     } else {
@@ -570,7 +580,9 @@ impl<'a> RedoScanner<'a> {
                     ident.push(ch);
                 }
             }
-            Err(ReplicatorError::protocol("unterminated quoted identifier in SQL_REDO"))
+            Err(ReplicatorError::protocol(
+                "unterminated quoted identifier in SQL_REDO",
+            ))
         } else {
             let start = self.pos;
             while let Some(ch) = self.peek_char() {
@@ -861,7 +873,11 @@ fn decode_hex(hex: &str) -> Option<Vec<u8>> {
 
 fn parse_oracle_to_date(raw: &str) -> CanonicalValue {
     let trimmed = raw.trim();
-    for fmt in ["%Y-%m-%d %H:%M:%S", "%Y/%m/%d %H:%M:%S", "%d-%b-%Y %H:%M:%S"] {
+    for fmt in [
+        "%Y-%m-%d %H:%M:%S",
+        "%Y/%m/%d %H:%M:%S",
+        "%d-%b-%Y %H:%M:%S",
+    ] {
         if let Ok(ndt) = NaiveDateTime::parse_from_str(trimmed, fmt) {
             if ndt.time() == chrono::NaiveTime::MIN {
                 return CanonicalValue::Date(ndt.date().format("%Y-%m-%d").to_string());
@@ -1011,14 +1027,20 @@ mod tests {
         let full = csf.push(r2).unwrap();
 
         let mut buf = XidTransactionBuffer::new();
-        buf.set_table_keys(Some("HR".to_string()), "EMP".to_string(), vec!["ID".to_string()]);
+        buf.set_table_keys(
+            Some("HR".to_string()),
+            "EMP".to_string(),
+            vec!["ID".to_string()],
+        );
         let mut seq = 0;
 
         // Open TX2 at SCN 90 (will rollback)
         let tx2_ins = LogMinerRow {
             scn: 90,
             xid: "TX2".to_string(),
-            sql_redo: Some("insert into \"HR\".\"EMP\"(\"ID\",\"NAME\") values (2,'Temp');".to_string()),
+            sql_redo: Some(
+                "insert into \"HR\".\"EMP\"(\"ID\",\"NAME\") values (2,'Temp');".to_string(),
+            ),
             ..full.clone()
         };
         assert!(buf.process_row(tx2_ins, None, &mut seq).unwrap().is_empty());

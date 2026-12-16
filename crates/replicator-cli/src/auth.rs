@@ -1,3 +1,8 @@
+use crate::access::{policy, Access, Role};
+use axum::{
+    extract::{MatchedPath, Path},
+    RequestExt,
+};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -17,6 +22,7 @@ type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
+    pub access: Access,
     pub enabled: bool,
     pub local_user: Option<String>,
     pub local_password: Option<String>,
@@ -31,6 +37,7 @@ impl AuthConfig {
     pub fn disabled() -> Self {
         Self {
             enabled: false,
+            access: Access::default(),
             local_user: None,
             local_password: None,
             ldap_url: None,
@@ -124,6 +131,7 @@ fn default_provider() -> String {
 #[derive(Debug, Serialize)]
 pub struct SessionInfo {
     pub auth_enabled: bool,
+    pub role: Option<Role>,
     pub authenticated: bool,
     pub username: Option<String>,
     pub provider: Option<String>,
@@ -154,33 +162,68 @@ pub fn extract_session_token(req: &Request) -> Option<String> {
 
 pub async fn require_auth_middleware(
     State(auth): State<Arc<AuthConfig>>,
-    req: Request,
+    mut req: Request,
     next: Next,
 ) -> Response {
-    if !auth.enabled {
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|p| p.as_str())
+        .unwrap_or("")
+        .to_owned();
+    if matches!(
+        route.as_str(),
+        "/" | "/healthz"
+            | "/readyz"
+            | "/metrics"
+            | "/api/auth/login"
+            | "/api/auth/session"
+            | "/api/auth/logout"
+    ) {
         return next.run(req).await;
     }
-    let path = req.uri().path();
-    let is_public = path == "/"
-        || path == "/healthz"
-        || path == "/readyz"
-        || path == "/metrics"
-        || path.starts_with("/api/auth/");
-    if is_public {
-        return next.run(req).await;
+    let (user, provider) = if auth.enabled {
+        let Some(identity) = extract_session_token(&req).and_then(|t| auth.verify_token(&t)) else {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({"error":"authentication required"})),
+            )
+                .into_response();
+        };
+        identity
+    } else {
+        ("anonymous".into(), "none".into())
+    };
+    let role = auth.access.role(&provider, &user);
+    let (required, action) = policy(req.method().as_str(), &route);
+    let id = if route.contains("/:id/") {
+        req.extract_parts::<Path<String>>().await.ok().map(|v| v.0)
+    } else {
+        None
+    };
+    req.extensions_mut().insert(role);
+    let response = if role < required {
+        (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"insufficient permissions"})),
+        )
+            .into_response()
+    } else {
+        next.run(req).await
+    };
+    if let Some(action) = action {
+        auth.access
+            .record(
+                &user,
+                &provider,
+                role,
+                action,
+                id.as_deref(),
+                response.status(),
+            )
+            .await;
     }
-
-    if let Some(tok) = extract_session_token(&req) {
-        if auth.verify_token(&tok).is_some() {
-            return next.run(req).await;
-        }
-    }
-
-    (
-        StatusCode::UNAUTHORIZED,
-        Json(json!({ "error": "authentication required" })),
-    )
-        .into_response()
+    response
 }
 
 pub async fn session_handler(
@@ -204,6 +247,10 @@ pub async fn session_handler(
 
     Json(SessionInfo {
         auth_enabled: auth.enabled,
+        role: username
+            .as_deref()
+            .zip(provider.as_deref())
+            .map(|(u, p)| auth.access.role(p, u)),
         authenticated,
         username,
         provider,
