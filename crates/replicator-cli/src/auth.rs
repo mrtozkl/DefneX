@@ -6,7 +6,7 @@ use axum::http::{header, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -183,9 +183,16 @@ pub async fn require_auth_middleware(
         .into_response()
 }
 
-pub async fn session_handler(State(auth): State<Arc<AuthConfig>>, req: Request) -> Json<SessionInfo> {
+pub async fn session_handler(
+    State(auth): State<Arc<AuthConfig>>,
+    req: Request,
+) -> Json<SessionInfo> {
     let (authenticated, username, provider) = if !auth.enabled {
-        (true, Some("anonymous".to_string()), Some("none".to_string()))
+        (
+            true,
+            Some("anonymous".to_string()),
+            Some("none".to_string()),
+        )
     } else if let Some(tok) = extract_session_token(&req) {
         match auth.verify_token(&tok) {
             Some((u, p)) => (true, Some(u), Some(p)),
@@ -421,6 +428,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn session_hmac_matches_fixed_sha256_vector() {
+        assert_eq!(
+            sign_hmac(b"test-only", b"fixture"),
+            "5f30b660ecb78b6efe75aee00546f160726c89f202ecd9a5fd270dc2fa80bdca"
+        );
+    }
+
+    #[test]
     fn local_auth_and_session_tokens_work_with_sha256_and_plain() {
         let mut cfg = AuthConfig::disabled();
         cfg.enabled = true;
@@ -446,10 +461,14 @@ mod tests {
         assert!(pkt.windows(5).any(|w| w == b"pw123"));
 
         // Minimal BindResponse: 30 0c 02 01 01 61 07 0a 01 00 04 00 04 00
-        let ok_resp = [0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00];
+        let ok_resp = [
+            0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00,
+        ];
         assert_eq!(parse_ldap_bind_response(&ok_resp), Ok(true));
 
-        let bad_resp = [0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, 49, 0x04, 0x00, 0x04, 0x00];
+        let bad_resp = [
+            0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, 49, 0x04, 0x00, 0x04, 0x00,
+        ];
         assert_eq!(parse_ldap_bind_response(&bad_resp), Ok(false));
     }
 
@@ -464,7 +483,10 @@ mod tests {
                 let n = sock.read(&mut buf).await.unwrap_or(0);
                 let ok = buf[..n].windows(6).any(|w| w == b"ldapPw");
                 let code = if ok { 0x00 } else { 49 };
-                let resp = [0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, code, 0x04, 0x00, 0x04, 0x00];
+                let resp = [
+                    0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, code, 0x04, 0x00, 0x04,
+                    0x00,
+                ];
                 let _ = sock.write_all(&resp).await;
             }
         });
