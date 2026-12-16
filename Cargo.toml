@@ -37,8 +37,8 @@ tokio-native-tls = "0.3"
 native-tls = "0.2"
 axum = "0.7"
 reqwest = { version = "0.13", default-features = false, features = ["json", "form", "native-tls"] }
-sha2 = "0.10"
-hmac = "0.12"
+sha2 = "0.11"
+hmac = "0.13"
 hex = "0.4"
 arrow-array = "54"
 arrow-schema = "54"
@@ -50,8 +50,9 @@ windows-sys = { version = "0.59", features = ["Win32_System_ProcessStatus", "Win
 tokio-postgres = "0.7"
 postgres-protocol = "0.6"
 postgres-types = "0.2"
-mongodb = "3.11"
-bson = "2.15"
+# MongoDB's default compatibility feature selects BSON 2.
+mongodb = { version = "3.11", default-features = false, features = ["compat-3-3-0", "bson-3", "rustls-tls", "dns-resolver"] }
+bson = { version = "3.1", features = ["serde"] }
 tiberius = { version = "0.13", default-features = false, features = ["tds73", "tds80", "native-tls"] }
 oracle-rs = "0.1.7"
 couchbase = { version = "1.1.2", default-features = false, features = ["native-tls", "dns-srv"] }

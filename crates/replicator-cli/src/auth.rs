@@ -11,7 +11,7 @@ use axum::http::{header, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -473,6 +473,14 @@ pub fn parse_ldap_bind_response(bytes: &[u8]) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_hmac_matches_fixed_sha256_vector() {
+        assert_eq!(
+            sign_hmac(b"test-only", b"fixture"),
+            "5f30b660ecb78b6efe75aee00546f160726c89f202ecd9a5fd270dc2fa80bdca"
+        );
+    }
 
     #[test]
     fn local_auth_and_session_tokens_work_with_sha256_and_plain() {
