@@ -6,6 +6,101 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ReplicatorError, Result};
 use crate::model::EngineKind;
 
+/// Unversioned documents use the original v1 format. A binary must understand
+/// every supplied key before using or re-serializing an installation.
+pub const CONFIG_SCHEMA_VERSION: i64 = 1;
+
+pub(crate) fn decode_settings<T: serde::de::DeserializeOwned + Serialize>(
+    input: &str,
+    workspace: bool,
+) -> Result<T> {
+    let mut raw: toml::Value =
+        toml::from_str(input).map_err(|_| ReplicatorError::config("invalid settings TOML"))?;
+    let root = raw
+        .as_table_mut()
+        .ok_or_else(|| ReplicatorError::config("expected TOML document"))?;
+    if let Some(version) = root.remove("schema_version") {
+        if version.as_integer() != Some(CONFIG_SCHEMA_VERSION) {
+            return Err(ReplicatorError::config(
+                "unsupported configuration schema_version (expected 1)",
+            ));
+        }
+    }
+    if workspace && !root.contains_key("databases") && !root.contains_key("jobs") {
+        return Err(ReplicatorError::config(
+            "expected a workspace with databases or jobs, not a single pipeline or empty file",
+        ));
+    }
+    // Older Helm charts rendered large integer limits in scientific notation.
+    // Recover only exact whole numbers from the four affected fields.
+    if workspace {
+        if let Some(jobs) = root.get_mut("jobs").and_then(toml::Value::as_array_mut) {
+            for job in jobs {
+                normalize_helm_limits(job);
+            }
+        }
+    } else {
+        normalize_helm_limits(&mut raw);
+    }
+    let settings: T = raw
+        .clone()
+        .try_into()
+        .map_err(|e: toml::de::Error| ReplicatorError::config(e.message()))?;
+    let known = toml::Value::try_from(&settings)
+        .map_err(|_| ReplicatorError::config("cannot verify settings schema"))?;
+    check_keys(&raw, &known)?;
+    Ok(settings)
+}
+
+fn normalize_helm_limits(job: &mut toml::Value) {
+    let Some(engine) = job.get_mut("engine") else {
+        return;
+    };
+    for key in [
+        "batch_size",
+        "batch_timeout_ms",
+        "channel_capacity",
+        "max_batch_bytes",
+    ] {
+        if let Some(value) = engine.get_mut(key) {
+            if let Some(n) = value.as_float() {
+                if n.fract() == 0.0 && (0.0..=9_007_199_254_740_991.0).contains(&n) {
+                    *value = toml::Value::Integer(n as i64);
+                }
+            }
+        }
+    }
+}
+
+// Serde normally discards unknown fields. Compare keys, not values, so aliases
+// and defaults remain valid and an unsupported nested option cannot disappear.
+fn check_keys(raw: &toml::Value, known: &toml::Value) -> Result<()> {
+    match (raw, known) {
+        (toml::Value::Table(input), toml::Value::Table(fields)) => {
+            for (key, value) in input {
+                // JobSourceOptions omits this one empty list on the wire.
+                if key == "partitions"
+                    && fields.contains_key("capture_instances")
+                    && value.as_array().is_some_and(Vec::is_empty)
+                {
+                    continue;
+                }
+                let field = fields.get(key).ok_or_else(|| {
+                    ReplicatorError::config(format!("unsupported settings field '{key}'"))
+                })?;
+                check_keys(value, field)?;
+            }
+        }
+        (toml::Value::Array(input), toml::Value::Array(fields)) => {
+            for (item, field) in input.iter().zip(fields) {
+                check_keys(item, field)?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
 /// Top-level replication pipeline configuration loaded from TOML.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PipelineConfig {
@@ -28,14 +123,14 @@ impl PipelineConfig {
         input: &str,
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self> {
-        let mut cfg: Self = toml::from_str(input)?;
+        let mut cfg: Self = decode_settings(input, false)?;
         cfg.resolve_secrets_with(lookup)?;
         cfg.validate()?;
         Ok(cfg)
     }
 
     pub fn from_toml_str_unresolved(input: &str) -> Result<Self> {
-        let cfg: Self = toml::from_str(input)?;
+        let cfg: Self = decode_settings(input, false)?;
         cfg.validate()?;
         Ok(cfg)
     }
@@ -80,9 +175,9 @@ impl PipelineConfig {
         self.source.validate()?;
         self.target.validate()?;
         for (idx, mapping) in self.mappings.iter().enumerate() {
-            mapping.validate().map_err(|e| {
-                ReplicatorError::config(format!("mappings[{idx}]: {}", e.message))
-            })?;
+            mapping
+                .validate()
+                .map_err(|e| ReplicatorError::config(format!("mappings[{idx}]: {}", e.message)))?;
         }
         Ok(())
     }
@@ -186,9 +281,7 @@ pub struct CheckpointConfig {
 impl CheckpointConfig {
     pub fn validate(&self) -> Result<()> {
         if self.path.as_os_str().is_empty() {
-            return Err(ReplicatorError::config(
-                "checkpoint.path must not be empty",
-            ));
+            return Err(ReplicatorError::config("checkpoint.path must not be empty"));
         }
         Ok(())
     }
@@ -329,16 +422,25 @@ pub struct PostgresSourceConfig {
 
 impl PostgresSourceConfig {
     pub fn effective_connection_string(&self) -> Result<String> {
-        if let Some(cs) = self.connection_string.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cs) = self
+            .connection_string
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return Ok(cs.to_string());
         }
         let host = self.host.as_deref().unwrap_or("localhost");
         let port = self.port.unwrap_or(5432);
-        let db = self.database.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
-            ReplicatorError::config(
-                "postgres source requires either connection_string or database",
-            )
-        })?;
+        let db = self
+            .database
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ReplicatorError::config(
+                    "postgres source requires either connection_string or database",
+                )
+            })?;
         let user = self.username.as_deref().unwrap_or("postgres");
         let mut cs = format!("host={host} port={port} dbname={db} user={user}");
         if let Some(pw) = &self.password {
@@ -382,16 +484,25 @@ pub struct PostgresTargetConfig {
 
 impl PostgresTargetConfig {
     pub fn effective_connection_string(&self) -> Result<String> {
-        if let Some(cs) = self.connection_string.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(cs) = self
+            .connection_string
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             return Ok(cs.to_string());
         }
         let host = self.host.as_deref().unwrap_or("localhost");
         let port = self.port.unwrap_or(5432);
-        let db = self.database.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
-            ReplicatorError::config(
-                "postgres target requires either connection_string or database",
-            )
-        })?;
+        let db = self
+            .database
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                ReplicatorError::config(
+                    "postgres target requires either connection_string or database",
+                )
+            })?;
         let user = self.username.as_deref().unwrap_or("postgres");
         let mut cs = format!("host={host} port={port} dbname={db} user={user}");
         if let Some(pw) = &self.password {
@@ -427,7 +538,9 @@ pub struct MongoSourceConfig {
 impl MongoSourceConfig {
     pub fn validate(&self) -> Result<()> {
         if self.uri.trim().is_empty() {
-            return Err(ReplicatorError::config("mongodb source uri must not be empty"));
+            return Err(ReplicatorError::config(
+                "mongodb source uri must not be empty",
+            ));
         }
         Ok(())
     }
@@ -448,7 +561,9 @@ pub struct MongoTargetConfig {
 impl MongoTargetConfig {
     pub fn validate(&self) -> Result<()> {
         if self.uri.trim().is_empty() {
-            return Err(ReplicatorError::config("mongodb target uri must not be empty"));
+            return Err(ReplicatorError::config(
+                "mongodb target uri must not be empty",
+            ));
         }
         if self.database.trim().is_empty() {
             return Err(ReplicatorError::config(
@@ -711,10 +826,14 @@ pub struct S3TargetConfig {
 impl S3TargetConfig {
     pub fn validate(&self) -> Result<()> {
         if self.bucket.trim().is_empty() {
-            return Err(ReplicatorError::config("s3 target bucket must not be empty"));
+            return Err(ReplicatorError::config(
+                "s3 target bucket must not be empty",
+            ));
         }
         if self.region.trim().is_empty() {
-            return Err(ReplicatorError::config("s3 target region must not be empty"));
+            return Err(ReplicatorError::config(
+                "s3 target region must not be empty",
+            ));
         }
         if self.access_key_id.trim().is_empty() || self.secret_access_key.trim().is_empty() {
             return Err(ReplicatorError::config(
@@ -751,7 +870,10 @@ impl PolarisCatalogConfig {
                 "iceberg polaris warehouse must not be empty",
             ));
         }
-        let has_oauth = self.client_id.as_deref().is_some_and(|s| !s.trim().is_empty())
+        let has_oauth = self
+            .client_id
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
             && self
                 .client_secret
                 .as_deref()
@@ -810,10 +932,14 @@ pub struct S3SourceConfig {
 impl S3SourceConfig {
     pub fn validate(&self) -> Result<()> {
         if self.bucket.trim().is_empty() {
-            return Err(ReplicatorError::config("s3 source bucket must not be empty"));
+            return Err(ReplicatorError::config(
+                "s3 source bucket must not be empty",
+            ));
         }
         if self.region.trim().is_empty() {
-            return Err(ReplicatorError::config("s3 source region must not be empty"));
+            return Err(ReplicatorError::config(
+                "s3 source region must not be empty",
+            ));
         }
         if self.access_key_id.trim().is_empty() || self.secret_access_key.trim().is_empty() {
             return Err(ReplicatorError::config(
@@ -881,7 +1007,9 @@ impl KafkaSourceConfig {
             ));
         }
         if self.topic.trim().is_empty() {
-            return Err(ReplicatorError::config("kafka source topic must not be empty"));
+            return Err(ReplicatorError::config(
+                "kafka source topic must not be empty",
+            ));
         }
         Ok(())
     }

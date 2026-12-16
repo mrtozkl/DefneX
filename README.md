@@ -102,6 +102,10 @@ By default, look for `defnex.audit` in stderr. To keep a local journal, set `DEF
 
 ---
 
+## Upgrading an existing installation
+
+Run the candidate binary's `upgrade-check` command before changing the service or image. See [compatibility checks, backups and rollback](docs/upgrades.md) for binary, Docker and Helm deployments.
+
 ## Quick Start
 
 ### 1. Build Release Binary
@@ -139,7 +143,7 @@ The UI is bundled into the Rust binary. No JavaScript build step or external ass
 helm install defnex ./charts/defnex --namespace defnex --create-namespace
 ```
 
-Set `workspace.jobs[].enabled: false` to pause a worker. Helm keeps its checkpoint claim while the job remains in the list. Removing a job or uninstalling the release can delete its claim. Back up checkpoints first. The job's `target_options.auto_create_target: false` disables automatic target creation. For Kafka, set `hosts` and `kafka_topic` on the database and `source_options.partitions: [0, 1, 3]` on the job. Omitting partitions selects only partition zero. See the [pipeline editor](docs/ui-partitions.png).
+Set `workspace.jobs[].enabled: false` to pause a worker. Helm keeps its checkpoint claim while the job remains in the list. The chart marks UI and worker checkpoint claims for retention. Deploy the retention annotation before removing jobs and back up checkpoints independently. The job's `target_options.auto_create_target: false` disables automatic target creation. For Kafka, set `hosts` and `kafka_topic` on the database and `source_options.partitions: [0, 1, 3]` on the job. Omitting partitions selects only partition zero. See the [pipeline editor](docs/ui-partitions.png).
 
 #### Worker alerts
 

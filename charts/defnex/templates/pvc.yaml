@@ -2,6 +2,8 @@
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
+  annotations:
+    helm.sh/resource-policy: keep
   name: {{ include "defnex.fullname" . }}-ui-cp
   labels:
     {{- include "defnex.labels" . | nindent 4 }}

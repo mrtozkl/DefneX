@@ -18,7 +18,19 @@ def config(manifests):
 
 
 alerts = "prometheus.alerts.enabled=true"
-assert "kind: PrometheusRule" not in render()
+installed = render()
+assert "kind: PrometheusRule" not in installed
+upgrade = subprocess.check_output(
+    ["helm", "template", "defnex", "charts/defnex", "--is-upgrade", "--set", "image.tag=next"],
+    text=True,
+)
+assert config(installed) == config(upgrade)
+engine = config(upgrade)["jobs"][0]["engine"]
+assert type(engine["max_batch_bytes"]) is int and engine["max_batch_bytes"] == 8388608
+for name in ("defnex-ui-cp", "defnex-job-orders-sync-cp"):
+    claim = next(doc for doc in upgrade.split("\n---") if "kind: PersistentVolumeClaim" in doc and f"name: {name}\n" in doc)
+    assert "helm.sh/resource-policy: keep" in claim
+    assert f"claimName: {name}\n" in upgrade
 paused = render(
     alerts,
     "workspace.jobs[0].job_id=paused",
