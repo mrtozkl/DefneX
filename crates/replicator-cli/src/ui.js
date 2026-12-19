@@ -117,7 +117,10 @@ async function request(path, method = 'GET', body, raw = false) {
   const res = await fetch(path, {
     method,
     cache: 'no-store',
-    headers: body ? { 'Content-Type': 'application/json' } : {},
+    headers: {
+      ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(raw === 'dataset' ? { Accept: 'application/x-ndjson' } : {}),
+    },
     body: body ? JSON.stringify(body) : undefined,
   });
   if (res.status === 401 && !path.startsWith('/api/auth/')) {
@@ -127,6 +130,13 @@ async function request(path, method = 'GET', body, raw = false) {
     $('app').hidden = true;
     $('login').hidden = false;
     $('loginError').textContent = 'Session expired. Sign in again.';
+  }
+  if (raw === 'dataset' && res.ok) {
+    const size = Number(res.headers.get('x-preview-bytes'));
+    if (!Number.isSafeInteger(size) || size < 1) throw Error('Missing synthetic data preview.');
+    const blob = await res.blob();
+    const preview = JSON.parse(await blob.slice(0, size).text());
+    return { preview, download: blob.slice(size, blob.size, 'application/json') };
   }
   const text = await res.text();
   let data;
@@ -181,6 +191,8 @@ function navigate(next) {
     !admin() || ['deploy', 'metrics'].includes(page)
       ? ''
       : `<button class="primary" data-action="add">${icon('plus')}New ${page === 'dbs' ? 'connection' : 'pipeline'}</button>`;
+  if (page === 'dbs' && admin())
+    $('actions').insertAdjacentHTML('beforeend', '<button data-action="synthetic">' + icon('layers') + 'Synthetic data</button>');
   render();
   if (page === 'metrics') loadOutput();
 }
@@ -541,6 +553,7 @@ function openDb(i) {
   };
 }
 /* mapping */
+/* synthetic */
 function mappingFilters(mappings, key) {
   const names = mappings.map((m) => (key === 'schemas' ? m.source_namespace : m.source_name));
   return names.some((name) => !name || name.includes('*')) ? [] : [...new Set(names)];
@@ -678,6 +691,7 @@ function openJob(i) {
 }
 function applyEdit(event) {
   event.preventDefault();
+  if (dialogState.kind === 'synthetic') return generateSynthetic();
   const { kind, i } = dialogState,
     f = $('editor').elements;
   const id = f.identifier.value.trim();
@@ -969,9 +983,11 @@ async function loadOutput() {
   }
 }
 async function handleAction(action, i, button) {
-  if (!admin() && ['edit', 'db', 'reset', 'add', 'remove'].includes(action)) return;
+  if (!admin() && ['edit', 'db', 'reset', 'add', 'remove', 'synthetic'].includes(action)) return;
   if (!operator() && ['start', 'stop'].includes(action)) return;
   switch (action) {
+    case 'synthetic':
+      return openSynthetic();
     case 'add':
       return page === 'dbs' ? openDb(-1) : openJob(-1);
     case 'db':

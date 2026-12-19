@@ -156,6 +156,13 @@ pub fn policy(method: &str, route: &str) -> (Role, Option<&'static str>) {
     match (method, route) {
         ("GET" | "HEAD", "/api/status" | "/api/workspace" | JOB_CHECKPOINT) => (Role::Viewer, None),
         ("POST", "/api/catalog") => (Role::Admin, None),
+        ("POST", "/api/synthetic") => (Role::Admin, Some("synthetic.generate")),
+        ("POST", "/api/synthetic/jobs") => (Role::Admin, Some("synthetic.start")),
+        ("POST", "/api/synthetic/jobs/{id}/{action}") => (Role::Admin, Some("synthetic.control")),
+        ("GET" | "HEAD", "/api/synthetic/jobs" | "/api/synthetic/jobs/{id}") => (Role::Admin, None),
+        ("POST", "/api/synthetic/providers") => (Role::Admin, Some("synthetic.provider.add")),
+        ("POST", "/api/synthetic/providers/test") => (Role::Admin, Some("synthetic.provider.test")),
+        ("GET" | "HEAD", "/api/synthetic/providers") => (Role::Admin, None),
         ("POST", JOB_START) => (Role::Operator, Some("job.start")),
         ("POST", JOB_STOP) => (Role::Operator, Some("job.stop")),
         ("POST", JOB_RESET) => (Role::Admin, Some("checkpoint.reset")),
@@ -188,6 +195,7 @@ mod tests {
             ("PUT", "/api/workspace", Role::Admin),
             ("GET", "/api/export/k8s", Role::Admin),
             ("POST", "/api/catalog", Role::Admin),
+            ("POST", "/api/synthetic", Role::Admin),
             ("POST", "/api/validate", Role::Admin),
             ("POST", "/api/future", Role::Admin),
         ] {

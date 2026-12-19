@@ -24,6 +24,6 @@ tempfile = "3"
 toml.workspace = true
 tokio.workspace = true
 tokio-native-tls.workspace = true
-tokio-util.workspace = true
+tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true

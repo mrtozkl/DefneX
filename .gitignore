@@ -2,6 +2,7 @@
 **/*.rs.bk
 *.env
 secrets.env
+llms.toml
 *.bak
 *.tmp
 checkpoint*.json

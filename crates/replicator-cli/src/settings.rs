@@ -50,6 +50,11 @@ fn publish(temp: NamedTempFile, path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn replace_settings(path: &Path, text: &str) -> Result<()> {
+    writable(path)?;
+    publish(stage(path, text.as_bytes())?, path)
+}
+
 fn writable(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() || meta.permissions().readonly() => {
