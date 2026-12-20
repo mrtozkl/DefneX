@@ -36,6 +36,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Generate synthetic PostgreSQL or Oracle rows and their referenced tables.
+    Synthetic(SyntheticArgs),
     /// Check installed settings and checkpoints offline, optionally backing up the originals.
     UpgradeCheck(upgrade::UpgradeArgs),
     /// Run a replication pipeline from a TOML configuration file.
@@ -52,6 +54,47 @@ enum Commands {
         #[command(subcommand)]
         action: CheckpointAction,
     },
+}
+
+#[derive(Debug, Args)]
+struct SyntheticArgs {
+    #[arg(long, default_value = "defnex.toml")]
+    workspace: PathBuf,
+    #[arg(long, default_value = "secrets.env")]
+    secrets: PathBuf,
+    /// Saved PostgreSQL or Oracle connection ID.
+    #[arg(long)]
+    database: String,
+    /// Source schema. Defaults to public on PostgreSQL or the Oracle login owner.
+    #[arg(long)]
+    schema: Option<String>,
+    #[arg(long)]
+    table: String,
+    #[arg(long, default_value_t = 100)]
+    rows: usize,
+    #[arg(long, default_value_t = 42)]
+    seed: u32,
+    /// External LLM profile from llms.toml beside the workspace (built-ins: ollama, vllm).
+    #[arg(long)]
+    llm: Option<String>,
+    /// Served model name. Overrides the profile default. With no --llm, uses Ollama.
+    #[arg(long)]
+    model: Option<String>,
+    /// Create new tables in a new PostgreSQL schema or a separate existing Oracle owner.
+    #[arg(long)]
+    output_schema: Option<String>,
+    /// Write all rows to the database and return counts, statistics and five rows per table.
+    #[arg(long, requires = "output_schema")]
+    summary_only: bool,
+    /// Maximum joint sample per table, adjusted for the graph memory budget.
+    #[arg(long, default_value_t = 8192)]
+    sample_rows: usize,
+    /// Numeric or temporal comparisons, e.g. --rule "ordered < delivered".
+    #[arg(long = "rule")]
+    rules: Vec<String>,
+    /// Additional sensitive column name, applied across the graph. Repeat as needed.
+    #[arg(long)]
+    sensitive: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -218,6 +261,40 @@ async fn main() -> ExitCode {
 
 async fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
+        Commands::Synthetic(args) => {
+            let db = ui::saved_database(&args.workspace, &args.secrets, &args.database)
+                .map_err(|(_, message)| ReplicatorError::config(message))?;
+            let mut request = replicator_connectors::synthetic::Request {
+                database_id: args.database,
+                schema: args.schema.unwrap_or_else(|| {
+                    if db.engine == replicator_core::EngineKind::Oracle {
+                        db.username
+                            .as_deref()
+                            .unwrap_or_default()
+                            .to_ascii_uppercase()
+                    } else {
+                        "public".into()
+                    }
+                }),
+                table: args.table,
+                rows: args.rows,
+                seed: args.seed,
+                llm: args.llm,
+                model: args.model,
+                output_schema: args.output_schema,
+                summary_only: args.summary_only,
+                sample_rows: args.sample_rows,
+                rules: args.rules,
+                sensitive: args.sensitive,
+            };
+            let provider = ui::selected_llm(&args.workspace, &args.secrets, &mut request)?;
+            let result =
+                replicator_connectors::synthetic::run(&db, request, provider.as_ref()).await?;
+            let mut stdout = tokio::io::stdout();
+            tokio::io::copy(&mut result.into_json()?, &mut stdout).await?;
+            tokio::io::AsyncWriteExt::flush(&mut stdout).await?;
+            Ok(())
+        }
         Commands::UpgradeCheck(args) => {
             println!("{}", upgrade::run(args)?);
             Ok(())

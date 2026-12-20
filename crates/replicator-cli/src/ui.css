@@ -781,6 +781,35 @@ dialog::backdrop {
   width: min(840px, 100vw);
   max-width: 100vw;
 }
+.syntheticOptions, #generationJobs section {
+  margin: 12px 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.syntheticOptions summary {cursor: pointer; font-weight: 600;}
+.syntheticOptions[open] summary, .syntheticOptions > label {margin-bottom: 10px;}
+#generationJobs progress {width: 100%; height: 8px; margin: 5px 0 10px;}
+#generationJobs .bar {flex-wrap: wrap;}
+#providerStatus:empty {display: none;}
+.syntheticNote, #syntheticResult:not(:empty) {
+  margin-top: 12px;
+}
+#syntheticResult .sample {
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  margin-top: 10px;
+}
+#syntheticResult summary {
+  cursor: pointer;
+  margin-top: 12px;
+  color: var(--teal);
+}
+#syntheticResult td, #syntheticResult th {
+  padding: 9px 12px;
+  white-space: nowrap;
+}
 .table-map {
   padding: 18px;
 }

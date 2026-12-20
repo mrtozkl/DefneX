@@ -3,6 +3,8 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[path = "synthetic_jobs.rs"]
+mod synthetic_jobs;
 use crate::access::{JOB_CHECKPOINT, JOB_RESET, JOB_START, JOB_STOP};
 use crate::auth::{
     login_handler, logout_handler, require_auth_middleware, session_handler, AuthConfig,
@@ -12,6 +14,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{middleware, Json, Router};
+use replicator_connectors::synthetic::{Protocol, Provider, Request as SyntheticRequest};
 use replicator_connectors::ConnectorRegistry;
 use replicator_core::{
     parse_env_file, CheckpointStore, DatabaseDefinition, EngineConfig, EngineKind, JobDefinition,
@@ -116,6 +119,7 @@ pub struct UiState {
     pub metrics_port: u16,
     pub metrics: Arc<MetricsRegistry>,
     workers: Mutex<HashMap<String, Worker>>,
+    synthetic_jobs: Mutex<BTreeMap<u64, synthetic_jobs::Job>>,
     pub config_lock: Arc<RwLock<()>>,
     pub auth: Arc<AuthConfig>,
 }
@@ -155,6 +159,7 @@ impl UiState {
             metrics_port,
             metrics: Arc::new(MetricsRegistry::new()),
             workers: Mutex::new(HashMap::new()),
+            synthetic_jobs: Mutex::default(),
             config_lock: Arc::new(RwLock::new(())),
             auth: Arc::new(auth),
         }
@@ -182,6 +187,24 @@ pub fn build_router(state: Arc<UiState>) -> Router {
             get(get_workspace_handler).put(put_workspace_handler),
         )
         .route("/api/catalog", post(catalog_handler))
+        .route("/api/synthetic", post(synthetic_handler))
+        .route(
+            "/api/synthetic/providers",
+            get(llm_providers_handler).post(synthetic_jobs::add_provider),
+        )
+        .route(
+            "/api/synthetic/providers/test",
+            post(synthetic_jobs::test_provider),
+        )
+        .route(
+            "/api/synthetic/jobs",
+            post(synthetic_jobs::start).get(synthetic_jobs::list),
+        )
+        .route("/api/synthetic/jobs/{id}", get(synthetic_jobs::result))
+        .route(
+            "/api/synthetic/jobs/{id}/{action}",
+            post(synthetic_jobs::control),
+        )
         .route("/api/validate", post(validate_workspace_handler))
         .route("/api/status", get(status_handler))
         .route(JOB_START, post(job_start_handler))
@@ -272,6 +295,7 @@ async fn index_handler() -> Html<&'static str> {
                 .replace("/* styles */", include_str!("ui.css"))
                 .replace("/* console */", include_str!("ui.js"))
                 .replace("/* mapping */", include_str!("mapping.js"))
+                .replace("/* synthetic */", include_str!("synthetic.js"))
         })
         .as_str(),
     )
@@ -409,6 +433,175 @@ struct CatalogRequest {
     table: Option<String>,
 }
 
+// Resolve only the selected saved connection so unrelated missing secrets cannot block discovery.
+pub(crate) fn saved_database(
+    config: &Path,
+    secrets: &Path,
+    id: &str,
+) -> std::result::Result<DatabaseDefinition, (StatusCode, &'static str)> {
+    let missing = (StatusCode::NOT_FOUND, "Save the connection first.");
+    if !config.exists() {
+        return Err(missing);
+    }
+    let mut ws = read_workspace(config).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot read saved connections.",
+        )
+    })?;
+    ws.databases.retain(|key, _| key == id);
+    let secrets = load_secrets_map(secrets).map_err(|_| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot read saved secrets.",
+        )
+    })?;
+    ws.resolve_secrets_with(&|k| lookup_secret(&secrets, k))
+        .map_err(|_| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "Check the saved credentials.",
+            )
+        })?;
+    ws.databases.remove(id).ok_or(missing)
+}
+
+async fn selected_database(
+    state: &UiState,
+    id: &str,
+) -> std::result::Result<DatabaseDefinition, Response> {
+    let _guard = state.config_lock.read().await;
+    saved_database(&state.config_path, &state.secrets_path, id)
+        .map_err(|(status, msg)| api_error(status, msg))
+}
+
+fn llm_providers(config: &Path) -> Result<BTreeMap<String, Provider>> {
+    let path = config.with_file_name("llms.toml");
+    let raw = crate::settings::read_optional(&path)?.unwrap_or_default();
+    let mut profiles: BTreeMap<String, Provider> = toml::from_str(&raw)
+        .map_err(|_| ReplicatorError::config("Invalid llms.toml. Check the provider settings."))?;
+    for (name, protocol, base_url) in [
+        ("ollama", Protocol::Ollama, "http://127.0.0.1:11434"),
+        ("vllm", Protocol::Vllm, "http://127.0.0.1:8000/v1"),
+    ] {
+        profiles.entry(name.into()).or_insert_with(|| Provider {
+            protocol,
+            base_url: base_url.into(),
+            model: None,
+            api_key_env: None,
+            api_key: None,
+        });
+    }
+    Ok(profiles)
+}
+
+async fn llm_providers_handler(State(state): State<Arc<UiState>>) -> Response {
+    match llm_providers(&state.config_path) {
+        Ok(list) => ([(header::CACHE_CONTROL, "no-store")], Json(list)).into_response(),
+        Err(_) => api_error(StatusCode::BAD_REQUEST, "Cannot load llms.toml."),
+    }
+}
+
+pub(crate) fn selected_llm(
+    config: &Path,
+    secrets: &Path,
+    input: &mut SyntheticRequest,
+) -> Result<Option<Provider>> {
+    if input.model.is_some() && input.llm.is_none() {
+        input.llm = Some("ollama".into());
+    }
+    let Some(id) = input.llm.as_ref() else {
+        return Ok(None);
+    };
+    resolved_provider(config, secrets, id).map(Some)
+}
+
+fn resolved_provider(config: &Path, secrets: &Path, id: &str) -> Result<Provider> {
+    let mut provider = llm_providers(config)?
+        .remove(id)
+        .ok_or_else(|| ReplicatorError::config("Unknown LLM profile."))?;
+    if let Some(key) = &provider.api_key_env {
+        let map = load_secrets_map(secrets)
+            .map_err(|_| ReplicatorError::config("Cannot read LLM credentials."))?;
+        provider.api_key = Some(
+            lookup_secret(&map, key)
+                .filter(|k| !k.trim().is_empty())
+                .ok_or_else(|| {
+                    ReplicatorError::config("Missing API key for the selected LLM profile.")
+                })?,
+        );
+    }
+    Ok(provider)
+}
+
+async fn synthetic_handler(
+    State(state): State<Arc<UiState>>,
+    headers: axum::http::HeaderMap,
+    Json(mut input): Json<SyntheticRequest>,
+) -> Response {
+    let db = match selected_database(&state, &input.database_id).await {
+        Ok(db) => db,
+        Err(response) => return response,
+    };
+    let provider = match selected_llm(&state.config_path, &state.secrets_path, &mut input) {
+        Ok(provider) => provider,
+        Err(e) => return api_error(StatusCode::BAD_REQUEST, e.message),
+    };
+    match replicator_connectors::synthetic::run(&db, input, provider.as_ref()).await {
+        Ok(dataset) => dataset_response(dataset, headers),
+        Err(e) => api_error(StatusCode::UNPROCESSABLE_ENTITY, e.message),
+    }
+}
+fn dataset_response(
+    dataset: replicator_connectors::synthetic::Dataset,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    use tokio::io::AsyncReadExt;
+    // The console reads only the first JSON line. Standard API clients
+    // and CLI callers receive a single ordinary JSON document.
+    let framed = headers
+        .get(header::ACCEPT)
+        .is_some_and(|v| v == "application/x-ndjson");
+    let mut prefix = Vec::new();
+    if framed {
+        let Ok(mut bytes) = dataset.preview() else {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Cannot serialize preview.",
+            );
+        };
+        bytes.push(b'\n');
+        prefix = bytes;
+    }
+    let Ok(stream) = dataset.into_json() else {
+        return api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cannot serialize dataset.",
+        );
+    };
+    let len = prefix.len();
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(
+        std::io::Cursor::new(prefix).chain(stream),
+    ));
+    let mime = if framed {
+        "application/x-ndjson"
+    } else {
+        "application/json"
+    };
+    let mut response = (
+        [
+            (header::CACHE_CONTROL, "no-store"),
+            (header::CONTENT_TYPE, mime),
+        ],
+        body,
+    )
+        .into_response();
+    if framed {
+        response.headers_mut().insert("x-preview-bytes", len.into());
+    }
+    response
+}
+
 async fn catalog_handler(
     State(state): State<Arc<UiState>>,
     Json(input): Json<CatalogRequest>,
@@ -416,39 +609,9 @@ async fn catalog_handler(
     if input.table.is_some() && input.schema.is_none() {
         return api_error(StatusCode::BAD_REQUEST, "Choose a schema first.");
     }
-    // Only use a persisted connection. Resolve just its placeholders so an unrelated
-    // missing secret cannot block browsing. Release the lock before network I/O.
-    let db = {
-        let _guard = state.config_lock.read().await;
-        if !state.config_path.exists() {
-            return api_error(StatusCode::NOT_FOUND, "Save the connection first.");
-        }
-        let Ok(mut ws) = read_workspace(&state.config_path) else {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Cannot read saved connections.",
-            );
-        };
-        ws.databases.retain(|id, _| id == &input.database_id);
-        let Ok(secrets) = load_secrets_map(&state.secrets_path) else {
-            return api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Cannot read saved secrets.",
-            );
-        };
-        if ws
-            .resolve_secrets_with(&|k| lookup_secret(&secrets, k))
-            .is_err()
-        {
-            return api_error(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "Check the saved credentials.",
-            );
-        }
-        let Some(db) = ws.databases.remove(&input.database_id) else {
-            return api_error(StatusCode::NOT_FOUND, "Save the connection first.");
-        };
-        db
+    let db = match selected_database(&state, &input.database_id).await {
+        Ok(db) => db,
+        Err(response) => return response,
     };
     if !matches!(
         db.engine,
@@ -853,6 +1016,43 @@ mod tests {
             std::env::temp_dir().join(format!("defnex_ui_{prefix}_{}_{n}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn external_llm_profiles_are_server_managed_and_credentials_are_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = dir.path().join("custom.toml");
+        let env = dir.path().join("secrets.env");
+        let mut input: SyntheticRequest = serde_json::from_value(json!({
+            "database_id":"pg","schema":"public","table":"orders","rows":50_001,"seed":42
+        }))
+        .unwrap();
+        assert!(selected_llm(&ws, &env, &mut input).unwrap().is_none());
+        input.llm = Some("inference".into());
+        assert!(selected_llm(&ws, &env, &mut input).is_err());
+        std::fs::write(
+            dir.path().join("llms.toml"),
+            r#"
+            [inference]
+            protocol="vllm"
+            base_url="https://internal.example/v1"
+            api_key_env="DEFNEX_TEST_INFERENCE_SECRET"
+            model="example/model"
+        "#,
+        )
+        .unwrap();
+        assert!(selected_llm(&ws, &env, &mut input).is_err());
+        std::fs::write(&env, "DEFNEX_TEST_INFERENCE_SECRET=example-key\n").unwrap();
+        let profile = selected_llm(&ws, &env, &mut input).unwrap().unwrap();
+        assert_eq!(profile.api_key.as_deref(), Some("example-key"));
+        assert_eq!(
+            serde_json::to_value(profile).unwrap(),
+            json!({"protocol":"vllm","model":"example/model"})
+        );
+        input.llm = None;
+        input.model = Some("test-model".into());
+        let default = selected_llm(&ws, &env, &mut input).unwrap().unwrap();
+        assert!(default.protocol == Protocol::Ollama);
     }
 
     #[tokio::test]

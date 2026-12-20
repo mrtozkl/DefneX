@@ -47,12 +47,7 @@ fn unavailable(_: impl std::fmt::Display) -> ReplicatorError {
     ReplicatorError::transient("catalog query failed")
 }
 
-async fn postgres(
-    db: &DatabaseDefinition,
-    schema: Option<&str>,
-    table: Option<&str>,
-) -> Result<Vec<Entry>> {
-    use tokio_postgres::types::ToSql;
+pub(crate) async fn postgres_client(db: &DatabaseDefinition) -> Result<tokio_postgres::Client> {
     let config = if let Some(dsn) = db
         .connection_string
         .as_deref()
@@ -70,7 +65,16 @@ async fn postgres(
         }
         pg
     };
-    let client = crate::postgres::target::connect_pg(&config, &db.tls).await?;
+    crate::postgres::target::connect_pg(&config, &db.tls).await
+}
+
+async fn postgres(
+    db: &DatabaseDefinition,
+    schema: Option<&str>,
+    table: Option<&str>,
+) -> Result<Vec<Entry>> {
+    use tokio_postgres::types::ToSql;
+    let client = postgres_client(db).await?;
     let (sql, args): (&str, &[&(dyn ToSql + Sync)]) = match (schema, table) {
         (None, _) => (
             "SELECT schema_name::text FROM information_schema.schemata
@@ -168,13 +172,8 @@ async fn mssql(
         .collect()
 }
 
-async fn oracle(
-    db: &DatabaseDefinition,
-    schema: Option<&str>,
-    table: Option<&str>,
-) -> Result<Vec<Entry>> {
-    use crate::oracle::source::{connect_oracle, query_all};
-    let conn = connect_oracle(
+pub(crate) async fn oracle_client(db: &DatabaseDefinition) -> Result<oracle_rs::Connection> {
+    crate::oracle::source::connect_oracle(
         required(&db.host)?,
         db.port.unwrap_or(1521),
         required(&db.service_name)?,
@@ -182,7 +181,37 @@ async fn oracle(
         required(&db.password)?,
         &db.tls,
     )
-    .await?;
+    .await
+}
+
+// oracle-rs 0.1.7 can report the first 100 rows as complete. All callers
+// supply deterministic ORDER BY clauses so the catalog is never truncated.
+pub(crate) async fn oracle_pages(
+    conn: &oracle_rs::Connection,
+    sql: &str,
+    binds: &[oracle_rs::Value],
+) -> Result<Vec<oracle_rs::Row>> {
+    let mut out = Vec::new();
+    loop {
+        let start = out.len();
+        let page=format!("SELECT * FROM (SELECT q.*, ROWNUM AS page_n FROM ({sql}) q WHERE ROWNUM <= {}) WHERE page_n > {start} ORDER BY page_n",start+80);
+        let rows = crate::oracle::source::query_all(conn, &page, binds)
+            .await?
+            .rows;
+        let done = rows.len() < 80;
+        out.extend(rows);
+        if done {
+            return Ok(out);
+        }
+    }
+}
+
+async fn oracle(
+    db: &DatabaseDefinition,
+    schema: Option<&str>,
+    table: Option<&str>,
+) -> Result<Vec<Entry>> {
+    let conn = oracle_client(db).await?;
     let sql = match (schema, table) {
         (None, _) => "SELECT owner FROM all_tables WHERE owner NOT IN ('SYS','SYSTEM') UNION SELECT USER FROM dual ORDER BY 1",
         (Some(_), None) => "SELECT table_name FROM all_tables WHERE owner=:1 ORDER BY table_name",
@@ -199,9 +228,8 @@ async fn oracle(
         .chain(table)
         .map(|v| oracle_rs::Value::String(v.to_owned()))
         .collect();
-    query_all(&conn, sql, &args)
+    oracle_pages(&conn, sql, &args)
         .await?
-        .rows
         .iter()
         .map(|row| {
             let mut entry = Entry::named(

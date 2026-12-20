@@ -1,0 +1,19 @@
+# Copy to llms.toml next to the workspace file. Use the names served by your existing endpoints.
+# Set INFERENCE_TOKEN in secrets.env or the DefneX process environment.
+# Omit api_key_env for a service that does not require Bearer authentication.
+[inference]
+protocol = "vllm"
+base_url = "https://inference.example.com/v1"
+model = "my-served-model"
+api_key_env = "INFERENCE_TOKEN"
+
+[team-chat]
+protocol = "openai"
+base_url = "https://gateway.example.com/team/v1"
+model = "team-chat-model"
+api_key_env = "TEAM_CHAT_TOKEN"
+
+[ollama-lab]
+protocol = "ollama"
+base_url = "http://127.0.0.1:11434"
+model = "llama3.2"

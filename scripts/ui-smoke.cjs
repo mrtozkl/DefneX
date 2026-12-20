@@ -60,6 +60,7 @@ async function testAccess(browser, role) {
     assert.equal(await page.locator('[data-page=deploy]').count(), role === 'admin' ? 1 : 0);
     assert.equal(await page.locator('[data-action=start]').first().isVisible(), role !== 'viewer');
     if (role === 'operator') await page.screenshot({ path: out + '/operator.png' });
+    assert.equal((await api.get(root + '/api/synthetic/jobs')).status(), role === 'admin' ? 200 : 403);
     assert.equal((await api.get(root + '/api/jobs/' + id + '/checkpoint')).status(), 200);
     const catalog = await api.post(root + '/api/catalog', { data: { database_id: 'not-saved' } });
     assert.equal(catalog.status(), role === 'admin' ? 404 : 403);
@@ -71,6 +72,11 @@ async function testAccess(browser, role) {
     assert.equal(save.status(), role === 'admin' ? 422 : 403);
     if (role !== 'admin')
       assert.equal((await api.post(root + '/api/jobs/' + id + '/checkpoint/reset')).status(), 403);
+    const synthetic = await api.post(root + '/api/synthetic', {
+      data: { database_id: 'not-saved', schema: 'public', table: 'orders', rows: 1, seed: 42 },
+    });
+    assert.equal(synthetic.status(), role === 'admin' ? 404 : 403);
+    assert.equal((await api.get(root + '/api/synthetic/providers')).status(), role === 'admin' ? 200 : 403);
     const lines = fs.readFileSync(work + '/audit.jsonl', 'utf8');
     assert(!lines.includes('fixture-only') && !lines.includes('test-data-not-for-audit'));
     const events = lines.trim().split('\n').map(JSON.parse);
@@ -81,6 +87,12 @@ async function testAccess(browser, role) {
     assert.equal(events[1].outcome, role === 'admin' ? 'success' : 'denied');
     assert.equal(events[2].action, 'workspace.save');
     if (role !== 'admin') assert.equal(events[3].action, 'checkpoint.reset');
+    assert.equal(events.at(-1).action, 'synthetic.generate');
+    if (role !== 'admin') {
+      for (const path of ['providers','providers/test','jobs','jobs/1/pause']) {
+        assert.equal((await api.post(root + '/api/synthetic/' + path,{data:{}})).status(),403);
+      }
+    }
   } finally {
     await page.close();
     app.kill();
@@ -371,6 +383,98 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.reload();
     await page.locator('.state.running').first().waitFor();
     await shot('overview');
+    await page.route('**/api/synthetic/providers', (route) => route.fulfill({
+      json: { inference: { protocol: 'vllm', model: 'catalog-model' } },
+    }));
+    await click('[data-page=dbs]');
+    await click('[data-action=synthetic]');
+    await page.locator('#addProvider summary').click();
+    await page.fill('#profileName','local-test');
+    await page.fill('#profileUrl','http://127.0.0.1:8000/v1');
+    await page.fill('#profileModel','mock-model');
+    await page.route('**/api/synthetic/providers/test',route=>{
+      const input=route.request().postDataJSON();
+      assert.equal(input.protocol,'vllm');
+      assert.equal(input.model,'mock-model');
+      return route.fulfill({json:{ok:true}});
+    });
+    await click('#testNew');
+    await page.getByText('Model returned a valid response.').waitFor();
+    await page.locator('#addProvider summary').click();
+    await page.selectOption('[name=database_id]', 'billing-erp');
+    await page.waitForFunction(() => document.querySelector('[name=table]').value === 'ORDERS');
+    assert(await page.isVisible('#oracleNote'));
+    await page.fill('[name=output_schema]', 'DEMO');
+    await page.check('[name=summary_only]');
+    await click('#buttons .primary:enabled');
+    await page.getByText('Create tables in DEMO?').waitFor();
+    await click('#no');
+    await page.selectOption('[name=database_id]', 'orders-prod');
+    await page.waitForFunction(() => document.querySelector('[name=table]').value === 'orders');
+    assert.equal(await page.inputValue('[name=output_schema]'), '');
+    assert(!(await page.isVisible('#oracleNote')));
+    await page.route('**/api/synthetic', (route) => {
+      const input = route.request().postDataJSON();
+      assert.equal(input.output_schema, null);
+      assert.equal(input.table, 'orders');
+      assert.equal(input.llm, 'inference');
+      assert.equal(input.model, 'catalog-model');
+      assert.equal(input.sample_rows,8192);
+      assert.deepEqual(input.rules,['amount >= 0']);
+      assert.equal(input.token,undefined);
+      assert.equal(input.background,undefined);
+      assert.equal(route.request().headers().accept, 'application/x-ndjson');
+      const sample = (name, rows, foreign_keys = []) => ({
+        name: { schema: 'public', table: name }, source_rows: 1200, generated_rows: rows.length, rows, foreign_keys,
+        columns: Object.keys(rows[0]).map((name) => ({ name, data_type: 'integer' })),
+        statistics: Object.fromEntries(Object.keys(rows[0]).map((k) => [k, { nulls: 0, distinct: 5 }])),
+      });
+      const customers = sample('customers', [{ id: 1, region: 4 }, { id: 2, region: 6 }]);
+      const orders = sample('orders', [
+        { id: 1, buyer: 1, amount: 38 },
+        { id: 2, buyer: 2, amount: 85 },
+        { id: 3, buyer: 1, amount: 55 },
+      ], [{ columns: ['buyer'], parent: customers.name, references: ['id'] }]);
+      orders.quality = { score: 94.2, sample_rows: 1200, protected_columns: [], columns: {
+        amount: { score: 94.2, null_rate: 0, mean: 59.33, stddev: 19.44, distribution_similarity: 0.92 },
+      }};
+      const body = JSON.stringify({ tables: [orders, customers] }) + '\n';
+      return route.fulfill({ body: body + body, headers: { 'x-preview-bytes': String(Buffer.byteLength(body)) } });
+    });
+    await page.selectOption('[name=llm]', 'inference');
+    await page.locator('.syntheticOptions summary').first().click();
+    await page.fill('[name=rules]','amount >= 0');
+    await page.locator('.syntheticOptions summary').first().click();
+    assert.equal(await page.inputValue('[name=model]'), 'catalog-model');
+    await page.fill('[name=rows]', '50001');
+    assert(await page.locator('[name=rows]').evaluate((el) => el.checkValidity()));
+    await page.fill('[name=rows]', '3');
+    await click('#buttons .primary:enabled');
+    await page.getByText('buyer → public.customers (id)').waitFor();
+    await page.getByText('Quality · 94.2 / 100 · 1,200 sampled').click();
+    await page.getByText('Distribution', {exact:true}).waitFor();
+    await shot('synthetic');
+    const download = page.waitForEvent('download');
+    await click('#syntheticResult button');
+    const json = JSON.parse(fs.readFileSync(await (await download).path(), 'utf8'));
+    assert.equal(json.tables[0].rows.length, 3);
+    await page.locator('#syntheticResult summary').filter({hasText:'Source statistics'}).first().click();
+    await page.getByText('Distinct').first().waitFor();
+    let phase = 'generating';
+    await page.route('**/api/synthetic/jobs',route=>route.fulfill({json:route.request().method()==='POST'?{id:1}:
+      [{id:1,phase,title:'orders-prod · public.orders',completed:2000,total:4000}]}));
+    await page.route('**/api/synthetic/jobs/1/*',route=>{
+      phase = route.request().url().endsWith('/pause') ? 'paused' : 'generating';
+      return route.fulfill({json:{ok:true}});
+    });
+    await page.check('[name=background]');
+    await click('#buttons .primary:enabled');
+    await click('[data-gen=pause]');
+    await page.getByText(/paused · 50%/).waitFor();
+    await click('[data-gen=resume]');
+    await page.getByText(/generating · 50%/).waitFor();
+    await click('#close');
+    await click('[data-page=home]');
     await click('[data-action=edit]:enabled');
     await page.waitForFunction(() => document.querySelectorAll('.column-row').length === 5);
     assert.equal(await page.locator('[name=key]:checked').count(), 1);
