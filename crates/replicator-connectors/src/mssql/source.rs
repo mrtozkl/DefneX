@@ -3,18 +3,18 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::transaction::Output;
 use async_trait::async_trait;
 use futures::TryStreamExt;
 use tiberius::{AuthMethod, Client, ColumnData, Config as TiberiusConfig, EncryptionLevel};
 use tokio::net::TcpStream;
-use tokio::sync::mpsc;
 use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace};
 
 use replicator_core::{
-    AckHandle, CdcSourceReader, EngineKind, EntityRef, ErrorKind, MssqlSourceConfig, NoopAckHandle,
-    ReplicatorError, Result, SchemaMapper, SourcePosition, SourceStream,
+    CdcSourceReader, EngineKind, EntityRef, ErrorKind, MssqlSourceConfig, ReplicatorError, Result,
+    SchemaMapper, SourcePosition, SourceStream,
 };
 
 use super::cdc::{
@@ -28,6 +28,66 @@ pub struct MssqlCdcSource {
     config: MssqlSourceConfig,
     mapper: Arc<SchemaMapper>,
     injected_stream: Option<Box<dyn MssqlCdcRowStream>>,
+}
+
+/// A live poll reads *all* capture instances through the same inclusive upper
+/// LSN. In transaction mode an update must have both images within that cut.
+fn validate_window(rows: &mut [MssqlCdcRow], checkpoint: Option<&SourcePosition>) -> Result<()> {
+    rows.sort_by(|a, b| {
+        (&a.start_lsn, &a.seqval, &a.capture_instance, a.operation).cmp(&(
+            &b.start_lsn,
+            &b.seqval,
+            &b.capture_instance,
+            b.operation,
+        ))
+    });
+    fn key<'a>(row: &'a MssqlCdcRow, name: &str) -> Option<&'a replicator_core::CanonicalValue> {
+        row.columns
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v)
+            .filter(|v| !matches!(v, replicator_core::CanonicalValue::Null))
+    }
+    let mut before: Option<&MssqlCdcRow> = None;
+    for row in rows.iter() {
+        if row.start_lsn.len() != 10 || row.seqval.len() != 10 {
+            return Err(ReplicatorError::protocol("invalid SQL Server CDC position"));
+        }
+        if matches!(checkpoint,Some(SourcePosition::MssqlLsn{start_lsn,seqval}) if start_lsn==&row.start_lsn && seqval<&row.seqval)
+        {
+            return Err(ReplicatorError::checkpoint(
+                "SQL Server checkpoint is inside a transaction",
+            ));
+        }
+        if row.key_columns.is_empty() || row.key_columns.iter().any(|k| key(row, k).is_none()) {
+            return Err(ReplicatorError::protocol(
+                "missing SQL Server CDC key columns",
+            ));
+        }
+        if let Some(old) = before.take() {
+            if row.operation != 4
+                || old.start_lsn != row.start_lsn
+                || old.seqval != row.seqval
+                || old.capture_instance != row.capture_instance
+                || old.key_columns != row.key_columns
+            {
+                return Err(ReplicatorError::protocol("unpaired SQL Server update"));
+            }
+            if old.key_columns.iter().any(|k| key(old, k) != key(row, k)) {
+                return Err(ReplicatorError::fatal(
+                    "SQL Server key change requires reconciliation",
+                ));
+            }
+        } else if row.operation == 3 {
+            before = Some(row)
+        } else if row.operation == 4 {
+            return Err(ReplicatorError::protocol("missing SQL Server before image"));
+        }
+    }
+    if before.is_some() {
+        return Err(ReplicatorError::protocol("missing SQL Server after image"));
+    }
+    Ok(())
 }
 
 impl MssqlCdcSource {
@@ -54,6 +114,18 @@ impl MssqlCdcSource {
 
 #[async_trait]
 impl CdcSourceReader for MssqlCdcSource {
+    fn snapshot_identity(&self) -> Result<String> {
+        let cfg = &self.config;
+        Ok(serde_json::to_string(&(
+            "mssql",
+            &cfg.host,
+            cfg.port,
+            &cfg.database,
+            &cfg.username,
+            &cfg.capture_instances,
+        ))?)
+    }
+
     fn engine(&self) -> EngineKind {
         EngineKind::Mssql
     }
@@ -79,6 +151,30 @@ impl CdcSourceReader for MssqlCdcSource {
         channel_capacity: usize,
         cancel: CancellationToken,
     ) -> Result<SourceStream> {
+        let (out, stream) = Output::rows(channel_capacity);
+        self.open_stream(resume_from, cancel, out).await?;
+        Ok(stream)
+    }
+
+    async fn start_transactions(
+        &mut self,
+        resume_from: Option<SourcePosition>,
+        config: &replicator_core::EngineConfig,
+        cancel: CancellationToken,
+    ) -> Result<SourceStream<replicator_core::SourceTransaction>> {
+        let (out, stream) = Output::commits(config.max_batch_bytes);
+        self.open_stream(resume_from, cancel, out).await?;
+        Ok(stream)
+    }
+}
+
+impl MssqlCdcSource {
+    async fn open_stream(
+        &mut self,
+        resume_from: Option<SourcePosition>,
+        cancel: CancellationToken,
+        tx: Output,
+    ) -> Result<()> {
         let _ = &self.mapper;
         if let Some(pos) = &resume_from {
             if !matches!(pos, SourcePosition::MssqlLsn { .. }) {
@@ -96,7 +192,6 @@ impl CdcSourceReader for MssqlCdcSource {
                 Box::new(LiveMssqlCdcStream::connect(self.config.clone()).await?)
             };
 
-        let (tx, rx) = mpsc::channel(channel_capacity.max(1));
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(10));
         let initial_cursor = resume_from;
 
@@ -112,6 +207,7 @@ impl CdcSourceReader for MssqlCdcSource {
 
                 let rows = tokio::select! {
                     biased;
+                    _ = tx.closed() => break,
                     _ = cancel.cancelled() => {
                         debug!("MssqlCdcSource cancelled while polling");
                         break;
@@ -120,7 +216,13 @@ impl CdcSourceReader for MssqlCdcSource {
                 };
 
                 match rows {
-                    Ok(Some(batch_rows)) => {
+                    Ok(Some(mut batch_rows)) => {
+                        if tx.strict() {
+                            if let Err(err) = validate_window(&mut batch_rows, cursor.as_ref()) {
+                                tx.fail(err).await;
+                                return;
+                            }
+                        }
                         if batch_rows.is_empty() {
                             tokio::select! {
                                 _ = cancel.cancelled() => break,
@@ -140,22 +242,24 @@ impl CdcSourceReader for MssqlCdcSource {
                                         _ = tokio::time::sleep(poll_interval) => continue,
                                     }
                                 }
-                                for ev in events {
-                                    match &mut cursor {
-                                        Some(c) => {
-                                            let _ = c.merge_watermark(&ev.position);
+                                if tx.strict() {
+                                    let mut rows = events.into_iter().peekable();
+                                    while let Some(first) = rows.next() {
+                                        let mut group = vec![first];
+                                        while rows.peek().is_some_and(|next|matches!((&group[0].position,&next.position),
+                                            (SourcePosition::MssqlLsn{start_lsn:a,..},SourcePosition::MssqlLsn{start_lsn:b,..}) if a==b)){
+                                            group.push(rows.next().unwrap());
                                         }
-                                        None => {
-                                            cursor = Some(ev.position.clone());
+                                        if !tx.send(group, &mut cursor).await {
+                                            return;
                                         }
                                     }
-                                    if tx.send(Ok(ev)).await.is_err() {
-                                        return;
-                                    }
+                                } else if !tx.send(events, &mut cursor).await {
+                                    return;
                                 }
                             }
                             Err(e) => {
-                                let _ = tx.send(Err(e)).await;
+                                tx.fail(e).await;
                                 return;
                             }
                         }
@@ -165,15 +269,14 @@ impl CdcSourceReader for MssqlCdcSource {
                         break;
                     }
                     Err(e) => {
-                        let _ = tx.send(Err(e)).await;
+                        tx.fail(e).await;
                         return;
                     }
                 }
             }
         });
 
-        let ack: Arc<dyn AckHandle> = Arc::new(NoopAckHandle);
-        Ok(SourceStream { events: rx, ack })
+        Ok(())
     }
 }
 

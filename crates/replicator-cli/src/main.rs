@@ -1,5 +1,10 @@
 mod access;
+mod audit;
 mod auth;
+mod dlq;
+mod metadata;
+mod reconcile;
+mod rotation;
 mod settings;
 mod ui;
 mod upgrade;
@@ -9,7 +14,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 use replicator_connectors::ConnectorRegistry;
 use replicator_core::{
     parse_env_file, render_k8s_manifests, CheckpointStore, MappingDirection, PipelineConfig,
@@ -36,12 +41,21 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
+    /// Inspect, replay, reconcile or prune encrypted dead letters for a stopped job.
+    Dlq(dlq::DlqArgs),
+    /// Initialize or inspect the dedicated DefneX PostgreSQL database.
+    Metadata {
+        #[command(subcommand)]
+        action: metadata::Action,
+    },
     /// Generate synthetic PostgreSQL or Oracle rows and their referenced tables.
     Synthetic(SyntheticArgs),
     /// Check installed settings and checkpoints offline, optionally backing up the originals.
     UpgradeCheck(upgrade::UpgradeArgs),
     /// Run a replication pipeline from a TOML configuration file.
     Run(RunArgs),
+    /// Share managed Kafka partition jobs across live processes.
+    KafkaPool(metadata::pool::PoolArgs),
     /// Validate a TOML pipeline configuration file and print a summary.
     Validate(ValidateArgs),
     /// Start the Defnex Web Control UI and health probe server.
@@ -123,7 +137,7 @@ struct UiArgs {
     /// Prometheus metrics port for exported worker pods.
     #[arg(long, default_value_t = 9090)]
     metrics_port: u16,
-    /// Enable UI authentication (local user/pass and/or LDAP).
+    /// Enable UI authentication (local user/pass and/or LDAP). Required with management PostgreSQL.
     #[arg(long)]
     auth_enabled: bool,
     /// Local UI username (when --auth-enabled or DEFNEX_AUTH_ENABLED=true is set).
@@ -170,13 +184,21 @@ struct ExportK8sArgs {
 
 #[derive(Debug, Args)]
 struct RunArgs {
+    /// Watch the current central job and take over only after a lost owner and verified checkpoint.
+    #[arg(long, requires="job", conflicts_with_all=["once","max_batches"])]
+    standby: bool,
     /// Path to a single-pipeline TOML configuration file.
-    #[arg(long, value_name = "PATH", required_unless_present = "workspace")]
+    #[arg(
+        long,
+        value_name = "PATH",
+        required_unless_present = "job",
+        conflicts_with = "job"
+    )]
     config: Option<PathBuf>,
     /// Path to a multi-job workspace TOML configuration file (used with --job).
     #[arg(long, value_name = "PATH", requires = "job")]
     workspace: Option<PathBuf>,
-    /// Job ID to run from the workspace configuration.
+    /// Job ID in the central workspace, or in the supplied --workspace file.
     #[arg(long, value_name = "JOB_ID")]
     job: Option<String>,
     /// Optional secrets env file to resolve ${VAR} placeholders.
@@ -249,8 +271,14 @@ fn format_run_summary(pipeline_id: &str, stats: &PipelineStats) -> Result<String
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match dispatch(cli).await {
+    let mut matches = Cli::command().get_matches();
+    let operation = metadata::siem::CliOperation::from_matches(&matches);
+    let cli = Cli::from_arg_matches_mut(&mut matches).unwrap_or_else(|err| err.exit());
+    let result = dispatch(cli).await;
+    if let Some(operation) = operation {
+        operation.record(result.is_ok()).await;
+    }
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("Error: {err}");
@@ -261,9 +289,18 @@ async fn main() -> ExitCode {
 
 async fn dispatch(cli: Cli) -> Result<()> {
     match cli.command {
+        Commands::Metadata { action } => metadata::execute(action).await,
+        Commands::Dlq(args) => dlq::execute(args).await,
         Commands::Synthetic(args) => {
-            let db = ui::saved_database(&args.workspace, &args.secrets, &args.database)
-                .map_err(|(_, message)| ReplicatorError::config(message))?;
+            let metadata = metadata::MetadataConfig::initialize().await?;
+            let db = ui::saved_database(
+                metadata.as_ref(),
+                &args.workspace,
+                &args.secrets,
+                &args.database,
+            )
+            .await
+            .map_err(|(_, message)| ReplicatorError::config(message))?;
             let mut request = replicator_connectors::synthetic::Request {
                 database_id: args.database,
                 schema: args.schema.unwrap_or_else(|| {
@@ -299,7 +336,15 @@ async fn dispatch(cli: Cli) -> Result<()> {
             println!("{}", upgrade::run(args)?);
             Ok(())
         }
-        Commands::Run(args) => execute_run(args).await,
+        // Poll the pipeline on a runtime worker, as the UI and pool do. Nested
+        // database driver futures can exhaust the Windows entry thread stack.
+        Commands::Run(args) => tokio::spawn(Box::pin(execute_run(args)))
+            .await
+            .map_err(|_| ReplicatorError::fatal("pipeline task failed"))?,
+        Commands::KafkaPool(args) => {
+            init_tracing();
+            metadata::pool::run(args).await
+        }
         Commands::Validate(args) => {
             let output = execute_validate(&args)?;
             println!("{output}");
@@ -323,8 +368,27 @@ async fn dispatch(cli: Cli) -> Result<()> {
                     bytes
                 }
             };
-            let auth_cfg = auth::AuthConfig {
-                access: access::Access::from_env(auth_enabled)?,
+            let ldap_url = args
+                .ldap_url
+                .or_else(|| std::env::var("DEFNEX_LDAP_URL").ok());
+            let ldap_bind_dn_template = args
+                .ldap_bind_dn_template
+                .or_else(|| std::env::var("DEFNEX_LDAP_BIND_DN_TEMPLATE").ok());
+            let access = access::Access::from_env(
+                auth_enabled,
+                ldap_url.as_deref(),
+                ldap_bind_dn_template.as_deref(),
+            )?;
+            let oidc = auth::oidc::Provider::from_env(auth_enabled, &access).await?;
+            if oidc.is_some() && session_secret.len() < 32 {
+                return Err(ReplicatorError::config("OIDC requires at least 32 bytes in DEFNEX_SESSION_SECRET or an automatically generated key"));
+            }
+            let metadata = metadata::MetadataConfig::from_env()?;
+            let mut auth_cfg = auth::AuthConfig {
+                registry: std::sync::Arc::new(metadata::security::Registry::new(metadata.clone())),
+                network: auth::network::Network::from_env()?,
+                oidc,
+                access,
                 enabled: auth_enabled,
                 local_user: Some(
                     args.auth_user
@@ -334,27 +398,35 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 local_password: args
                     .auth_password
                     .or_else(|| std::env::var("DEFNEX_UI_PASSWORD").ok()),
-                ldap_url: args
-                    .ldap_url
-                    .or_else(|| std::env::var("DEFNEX_LDAP_URL").ok()),
-                ldap_bind_dn_template: args
-                    .ldap_bind_dn_template
-                    .or_else(|| std::env::var("DEFNEX_LDAP_BIND_DN_TEMPLATE").ok()),
+                ldap_url,
+                ldap_bind_dn_template,
                 session_secret,
                 session_ttl_secs: 86_400,
             };
-            let state = Arc::new(ui::UiState::with_auth(
+            if let Some(cfg) = &metadata {
+                auth_cfg.require_managed_login()?;
+                cfg.migrate().await?;
+                auth_cfg.access.set_metadata(cfg.clone());
+            }
+            let mut state = ui::UiState::with_auth(
                 args.config,
                 args.secrets,
                 args.k8s_namespace,
                 args.k8s_image,
                 args.metrics_port,
                 auth_cfg,
-            ));
-            ui::serve_ui(state, args.bind, args.auto_start, args.require_existing).await
+            );
+            state.metadata = metadata;
+            ui::serve_ui(
+                Arc::new(state),
+                args.bind,
+                args.auto_start,
+                args.require_existing,
+            )
+            .await
         }
         Commands::ExportK8s(args) => {
-            let yaml = execute_export_k8s(&args)?;
+            let yaml = execute_export_k8s(&args).await?;
             println!("{yaml}");
             Ok(())
         }
@@ -410,6 +482,8 @@ fn stop_reason_label(reason: PipelineStopReason) -> &'static str {
 }
 
 async fn execute_run(args: RunArgs) -> Result<()> {
+    init_tracing();
+    let metadata = metadata::MetadataConfig::initialize().await?;
     let secrets = if let Some(sec_path) = &args.secrets {
         let content = std::fs::read_to_string(sec_path).map_err(|e| {
             ReplicatorError::config(format!(
@@ -423,7 +497,20 @@ async fn execute_run(args: RunArgs) -> Result<()> {
     };
     let lookup = |k: &str| secrets.get(k).cloned().or_else(|| std::env::var(k).ok());
 
-    let cfg = if let Some(ws_path) = &args.workspace {
+    let mut managed = None;
+    let credentials = args
+        .secrets
+        .as_deref()
+        .unwrap_or(std::path::Path::new("secrets.env"));
+    let mut cfg = if let (Some(db), Some(job)) = (&metadata, &args.job) {
+        let snapshot = match &args.workspace {
+            Some(path) => db.bootstrap(path, credentials).await?,
+            None => db.workspace().await?,
+        };
+        let pipeline = snapshot.pipeline(job, credentials).await?;
+        managed = Some(snapshot);
+        pipeline
+    } else if let Some(ws_path) = &args.workspace {
         let job_id = args.job.as_deref().ok_or_else(|| {
             ReplicatorError::config("--job is required when --workspace is specified")
         })?;
@@ -435,7 +522,6 @@ async fn execute_run(args: RunArgs) -> Result<()> {
         })?;
         PipelineConfig::from_toml_file_with_lookup(cfg_path, &lookup)?
     };
-    init_tracing();
 
     let metrics_registry = Arc::new(MetricsRegistry::new());
     let pipeline_metrics = metrics_registry.register(
@@ -461,7 +547,7 @@ async fn execute_run(args: RunArgs) -> Result<()> {
         source = %cfg.source_engine(),
         target = %cfg.target_engine(),
         ?direction,
-        checkpoint = %cfg.checkpoint.path.display(),
+        checkpoint = if metadata.is_some() { "postgres" } else { "file" },
         "starting replication pipeline"
     );
 
@@ -470,28 +556,40 @@ async fn execute_run(args: RunArgs) -> Result<()> {
         cfg.target_engine(),
         cfg.mappings.clone(),
     ));
-    let checkpoint_store: Arc<dyn CheckpointStore> =
-        Arc::new(FileCheckpointStore::new(&cfg.checkpoint.path));
+    let version = managed.as_ref().map(|s| s.version);
+    let rotation = rotation::Plan::new(managed.as_ref(), &cfg, credentials, &pipeline_metrics)?;
+    drop(managed);
+    let run = if args.standby {
+        let (Some(db), Some(version)) = (metadata.as_ref(), version) else {
+            return Err(ReplicatorError::config(
+                "standby requires a central workspace",
+            ));
+        };
+        tokio::select! {
+            result = metadata::Run::standby(db,&cfg,pipeline_metrics.clone(),version) => result?,
+            signal = shutdown_signal() => { signal?; return Ok(()); }
+        }
+    } else {
+        metadata::Run::start(metadata.as_ref(), &cfg, pipeline_metrics.clone(), version).await?
+    };
 
-    let mut source = ConnectorRegistry::create_source(&cfg.source, Arc::clone(&mapper))?;
-    let target = ConnectorRegistry::create_target(&cfg.target).await?;
-
+    run.bind_rotation(&rotation);
     let runner = PipelineRunner::new(
         cfg.engine.clone(),
         cfg.pipeline_id.clone(),
-        mapper,
-        checkpoint_store,
+        mapper.clone(),
+        run.store.clone(),
     )
     .with_metrics(pipeline_metrics);
 
     let cancel = CancellationToken::new();
     let signal_cancel = cancel.clone();
     let signal_handle = tokio::spawn(async move {
-        if let Err(err) = tokio::signal::ctrl_c().await {
-            tracing::warn!(error = %err, "failed to listen for ctrl_c signal");
+        if let Err(err) = shutdown_signal().await {
+            tracing::warn!(error = %err, "failed to listen for shutdown signal");
             return;
         }
-        tracing::info!("received Ctrl+C signal; initiating graceful shutdown");
+        tracing::info!("initiating graceful shutdown");
         signal_cancel.cancel();
     });
 
@@ -501,9 +599,17 @@ async fn execute_run(args: RunArgs) -> Result<()> {
         mappings_for_schema: cfg.mappings.clone(),
     };
 
-    let run_result = runner
-        .run(source.as_mut(), target.as_ref(), cancel, options)
-        .await;
+    let run_result = run.supervise(cancel.clone(), async {
+        if args.standby {
+            rotation.refresh_standby(&mut cfg).await?;
+        }
+        let mut source = rotation.source(&cfg.source, mapper)?;
+        let target = tokio::select! {
+            _ = cancel.cancelled() => return Err(ReplicatorError::cancelled("startup cancelled")),
+            result = rotation.target(&cfg.target) => result?,
+        };
+        runner.run(source.as_mut(), target.as_ref(), cancel, options).await
+    }).await;
     signal_handle.abort();
     if let Some(h) = metrics_handle {
         h.abort();
@@ -513,6 +619,20 @@ async fn execute_run(args: RunArgs) -> Result<()> {
     let summary_json = format_run_summary(&cfg.pipeline_id, &stats)?;
     println!("{summary_json}");
     Ok(())
+}
+
+async fn shutdown_signal() -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let mut terminate = signal(SignalKind::terminate())?;
+        tokio::select! {
+            result = tokio::signal::ctrl_c() => result,
+            _ = terminate.recv() => Ok(()),
+        }
+    }
+    #[cfg(not(unix))]
+    tokio::signal::ctrl_c().await
 }
 
 fn execute_validate(args: &ValidateArgs) -> Result<String> {
@@ -543,7 +663,22 @@ fn execute_validate(args: &ValidateArgs) -> Result<String> {
     Ok(serde_json::to_string_pretty(&summary)?)
 }
 
-fn execute_export_k8s(args: &ExportK8sArgs) -> Result<String> {
+async fn execute_export_k8s(args: &ExportK8sArgs) -> Result<String> {
+    if args.workspace.is_some() {
+        if let Some(db) = metadata::MetadataConfig::initialize().await? {
+            let snapshot = db.workspace().await?;
+            if snapshot.version == 0 {
+                return Err(ReplicatorError::config(
+                    "import the central workspace before exporting",
+                ));
+            }
+            return snapshot.raw.render_k8s_multi_pod_manifests(
+                &args.namespace,
+                &args.image,
+                args.metrics_port,
+            );
+        }
+    }
     let secrets = if let Some(sec_path) = &args.secrets {
         let content = std::fs::read_to_string(sec_path).map_err(|e| {
             ReplicatorError::config(format!(

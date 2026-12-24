@@ -1,0 +1,57 @@
+# Local single-worker stack. Pin images by digest for reproducible integration tests.
+services:
+  collector:
+    image: otel/opentelemetry-collector-contrib@sha256:a7343f01869071ea3f4c5e1e97df1bb1b3c4d5c77247db80e053a80b9df530c4 # 0.145.0
+    command: ["--config=/etc/defnex/collector.yml"]
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      DEFNEX_WORKER_TARGET: ${DEFNEX_WORKER_TARGET:-host.docker.internal:9090}
+      DEFNEX_OTLP_ENDPOINT: http://prometheus:9090/api/v1/otlp
+    volumes:
+      - ./collector.yml:/etc/defnex/collector.yml:ro
+    depends_on: [prometheus]
+  prometheus:
+    image: prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 # 3.5.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=35d
+      - --web.enable-otlp-receiver
+    ports:
+      - "127.0.0.1:${DEFNEX_PROMETHEUS_PORT:-19090}:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./rules.yml:/etc/prometheus/rules.yml:ro
+      - samples:/prometheus
+    depends_on: [alertmanager]
+  alertmanager:
+    image: prom/alertmanager@sha256:88b605de9aba0410775c1eb3438f951115054e0d307f23f274a4c705f51630c1 # 0.31.1
+    command: ["--config.file=/etc/defnex/alertmanager.yml", "--storage.path=/alertmanager", "--cluster.listen-address="]
+    ports:
+      - "127.0.0.1:${DEFNEX_ALERTMANAGER_PORT:-19093}:9093"
+    volumes:
+      - ${DEFNEX_ALERT_CONFIG:-./alertmanager.yml}:/etc/defnex/alertmanager.yml:ro
+      - ${DEFNEX_ALERT_SECRETS:-./secrets}:/run/defnex:ro
+      - silences:/alertmanager
+  grafana:
+    image: grafana/grafana@sha256:9e1e77ade304069aee3196e9a4f210830e96e80ce9a2640891eccc324b152faf # 12.3.3
+    ports:
+      - "127.0.0.1:${DEFNEX_GRAFANA_PORT:-13000}:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${DEFNEX_GRAFANA_PASSWORD:?Set DEFNEX_GRAFANA_PASSWORD for the initial Grafana login}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/defnex/dashboards/replication.json
+    volumes:
+      - ./provisioning:/etc/grafana/provisioning:ro
+      - ../../charts/defnex/files/dashboards:/etc/defnex/dashboards:ro
+      - grafana:/var/lib/grafana
+    depends_on: [prometheus]
+volumes:
+  samples:
+  silences:
+  grafana:

@@ -90,6 +90,21 @@ data:
     {{- with $job.engine.snapshot_mode }}
     snapshot_mode = {{ . | quote }}
     {{- end }}
+    {{- range $option := list "snapshot_chunk_rows" "snapshot_parallelism" "snapshot_max_bytes" "max_events_per_second" }}
+    {{- if hasKey $job.engine $option }}
+    {{ $option }} = {{ get $job.engine $option | toJson }}
+    {{- end }}
+    {{- end }}
+    preserve_transactions = {{ default false $job.engine.preserve_transactions | toJson }}
+    transaction_spool_bytes = {{ default 0 $job.engine.transaction_spool_bytes | toJson }}
+    target_receipts = {{ default false $job.engine.target_receipts | toJson }}
+    delivery_guard = {{ default false $job.engine.delivery_guard | toJson }}
+    catalog_guard = {{ default false $job.engine.catalog_guard | toJson }}
+    target_fencing = {{ default false $job.engine.target_fencing | toJson }}
+    transaction_receipts = {{ default false $job.engine.transaction_receipts | toJson }}
+    {{- with $job.engine.transaction_spool_dir }}
+    transaction_spool_dir = {{ . | quote }}
+    {{- end }}
     batch_size = {{ default 500 $job.engine.batch_size | toJson }}
     batch_timeout_ms = {{ default 250 $job.engine.batch_timeout_ms | toJson }}
     channel_capacity = {{ default 4096 $job.engine.channel_capacity | toJson }}
@@ -105,6 +120,11 @@ data:
 
     {{- if $job.source_options }}
     [jobs.source_options]
+    {{- range $option := list "partition_workers" "partition_index" }}
+    {{- if hasKey $job.source_options $option }}
+    {{ $option }} = {{ get $job.source_options $option | toJson }}
+    {{- end }}
+    {{- end }}
     {{- with $job.source_options.partitions }}
     partitions = {{ . | toJson }}
     {{- end }}

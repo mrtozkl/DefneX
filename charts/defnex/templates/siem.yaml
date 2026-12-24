@@ -1,0 +1,93 @@
+{{- $cfg := .Values.siem -}}
+{{- if $cfg.existingSecret }}
+{{- $pg := .Values.metadataPostgres -}}
+{{- $auth := .Values.controlPlane.auth -}}
+{{- $backup := .Values.metadataBackup -}}
+{{- if not (has $pg.mode (list "external" "bundled")) }}
+{{- fail "siem.existingSecret requires managed PostgreSQL" }}
+{{- end }}
+{{- $others := list (include "defnex.secretName" .) $pg.existingSecret $pg.external.caSecret .Values.controlPlane.credentialSecret $auth.oidcSecret $auth.passwordSecret $auth.scopesSecret $auth.sessionSecret .Values.dlqKeySecret .Values.archiveS3.existingSecret .Values.archiveS3.caSecret $backup.existingSecret $backup.caSecret $backup.agent.recoverySecret $backup.agent.caSecret -}}
+{{- range $job := .Values.workspace.jobs }}
+{{- if $job.credentialSecret }}
+{{- $others = append $others $job.credentialSecret -}}
+{{- end }}
+{{- end }}
+{{- if has $cfg.existingSecret $others }}
+{{- fail "Use a dedicated siem.existingSecret" }}
+{{- end }}
+{{- $metadataCA := and (eq $pg.mode "external") $pg.external.caSecret }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "defnex.fullname" . }}-siem
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: siem
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "defnex.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: siem
+  template:
+    metadata:
+      labels:
+        {{- include "defnex.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: siem
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        fsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: defnex-siem
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["metadata", "siem", "serve"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            {{- include "defnex.metadataEnv" . | nindent 12 }}
+            - name: DEFNEX_SIEM_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $cfg.existingSecret | quote }}
+                  key: DEFNEX_SIEM_URL
+            - name: DEFNEX_SIEM_HMAC_KEY_FILE
+              value: /etc/defnex/siem/hmac-key
+            {{- if $cfg.token }}
+            - name: DEFNEX_SIEM_TOKEN_FILE
+              value: /etc/defnex/siem/token
+            {{- end }}
+            {{- if $cfg.privateCA }}
+            - name: DEFNEX_SIEM_CA_FILE
+              value: /etc/defnex/siem/ca.crt
+            {{- end }}
+          volumeMounts:
+            - name: credentials
+              mountPath: /etc/defnex/siem
+              readOnly: true
+            {{- if $metadataCA }}
+            - name: metadata-ca
+              mountPath: /etc/defnex/metadata
+              readOnly: true
+            {{- end }}
+          resources: {{- $cfg.resources | toYaml | nindent 12 }}
+      volumes:
+        - name: credentials
+          secret:
+            secretName: {{ $cfg.existingSecret | quote }}
+            defaultMode: 0440
+        {{- if $metadataCA }}
+        - name: metadata-ca
+          secret:
+            secretName: {{ $pg.external.caSecret | quote }}
+        {{- end }}
+{{- end }}

@@ -2,6 +2,188 @@ rule_files:
   - rules.yml
 evaluation_interval: 1m
 tests:
+  - name: Slow writes, queue pressure and lag fire only while sustained and fresh
+    interval: 1m
+    input_series:
+      - series: 'defnex_queue_fill_ratio{namespace="default",service="defnex-job-orders-sync"}'
+        values: '0.95+0x6 0'
+      - series: 'defnex_queue_fill_ratio{namespace="other",service="defnex-job-orders-sync"}'
+        values: '1+0x7'
+      - series: 'defnex_write_in_progress_seconds{namespace="default",service="defnex-job-orders-sync"}'
+        values: '61+60x6 0'
+      - series: 'defnex_replication_lag_seconds{namespace="default",service="defnex-job-orders-sync"}'
+        values: '40+0x7'
+      - series: 'defnex_last_write_timestamp_seconds{namespace="default",service="defnex-job-orders-sync"}'
+        values: '0+60x6 360'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DefnexReplicationLagHigh
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexReplicationLagHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-job-orders-sync
+            exp_annotations:
+              summary: "Recent target writes have sustained replication lag."
+      - eval_time: 7m
+        alertname: DefnexReplicationLagHigh
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: DefnexQueueSaturated
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexQueueSaturated
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-job-orders-sync
+            exp_annotations:
+              summary: "The source queue remains near capacity. Check target throughput."
+      - eval_time: 7m
+        alertname: DefnexQueueSaturated
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: DefnexWriteStalled
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexWriteStalled
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              namespace: default
+              service: defnex-job-orders-sync
+            exp_annotations:
+              summary: "A target write or its retries have stalled."
+      - eval_time: 7m
+        alertname: DefnexWriteStalled
+        exp_alerts: []
+  - name: Missing samples count as unavailable and the SLA waits for the warmup
+    interval: 1m
+    input_series:
+      - series: 'defnex_pipeline_up{namespace="default",service="defnex-job-orders-sync"}'
+        values: '1 _ 0 1+0x34'
+      - series: 'defnex_pipeline_up{namespace="other",service="defnex-job-orders-sync"}'
+        values: '1+0x37'
+    promql_expr_test:
+      - expr: defnex:worker_available
+        eval_time: 1m
+        exp_samples:
+          - labels: 'defnex:worker_available{namespace="default",service="defnex-job-orders-sync"}'
+            value: 0
+      - expr: defnex:availability_ratio
+        eval_time: 3m
+        exp_samples:
+          - labels: 'defnex:availability_ratio{namespace="default",service="defnex-job-orders-sync"}'
+            value: 0.5
+    alert_rule_test:
+      - eval_time: 33m
+        alertname: DefnexAvailabilityBelowSLA
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: DefnexAvailabilityBelowSLA
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-job-orders-sync
+            exp_annotations:
+              summary: "Worker availability is below the rolling SLA target."
+  - name: Old pending SIEM records fire and recover
+    interval: 1m
+    input_series:
+      - series: 'defnex_siem_oldest_pending_seconds{namespace="default",service="defnex-ui"}'
+        values: '420+0x6 0'
+      - series: 'defnex_siem_paused{namespace="other",service="defnex-ui"}'
+        values: '1+0x7'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DefnexSiemDelayed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexSiemDelayed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-ui
+            exp_annotations:
+              summary: "Audit forwarding is paused or the oldest pending event is over five minutes old."
+      - eval_time: 7m
+        alertname: DefnexSiemDelayed
+        exp_alerts: []
+  - name: The management console reports log storage and failed maintenance
+    interval: 1m
+    input_series:
+      - series: 'defnex_log_monitor_up{namespace="default",service="defnex-ui"}'
+        values: '1+0x7'
+      - series: 'defnex_log_storage_warning{namespace="default",service="defnex-ui"}'
+        values: '0 1+0x6'
+      - series: 'defnex_log_archive_failed{namespace="default",service="defnex-ui"}'
+        values: '1+0x7'
+      - series: 'defnex_log_export_failed{namespace="default",service="defnex-ui"}'
+        values: '1+0x6 0'
+      - series: 'defnex_log_export_failed{namespace="other",service="defnex-ui"}'
+        values: '1+0x7'
+      - series: 'defnex_log_cleanup_failed{namespace="default",service="defnex-ui"}'
+        values: '1+0x6 0'
+      - series: 'defnex_log_cleanup_failed{namespace="other",service="defnex-ui"}'
+        values: '1+0x7'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DefnexLogCleanupFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexLogCleanupFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-ui
+            exp_annotations:
+              summary: "Check PostgreSQL archive cleanup, the destination and the verified object."
+      - eval_time: 7m
+        alertname: DefnexLogCleanupFailed
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: DefnexLogStorageHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-ui
+            exp_annotations:
+              summary: "Combined live and archived log storage reached the configured warning size."
+      - eval_time: 4m
+        alertname: DefnexLogArchiveUnhealthy
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexLogArchiveUnhealthy
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-ui
+            exp_annotations:
+              summary: "Check console monitoring, database availability and the latest archive attempt."
+      - eval_time: 4m
+        alertname: DefnexLogExportFailed
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DefnexLogExportFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: default
+              service: defnex-ui
+            exp_annotations:
+              summary: "Check the S3 archive settings and the latest log export in the console."
+      - eval_time: 7m
+        alertname: DefnexLogExportFailed
+        exp_alerts: []
   - name: Missing worker fires after the grace period despite another healthy namespace
     interval: 1m
     input_series:

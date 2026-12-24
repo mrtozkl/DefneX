@@ -1,5 +1,6 @@
 pub mod batcher;
 pub mod checkpoint;
+pub mod dlq;
 pub mod metrics;
 pub mod pipeline;
 
@@ -541,6 +542,150 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn handover_replays_only_the_uncommitted_tail_and_preserves_batch_limits() {
+        // A one-row channel makes it possible to request a reconnect precisely
+        // when the third row is buffered but the second batch is incomplete.
+        struct Handover {
+            inner: ScriptedSource,
+            ready: Option<tokio::sync::oneshot::Receiver<()>>,
+        }
+        #[async_trait]
+        impl CdcSourceReader for Handover {
+            fn engine(&self) -> EngineKind {
+                EngineKind::Postgres
+            }
+
+            async fn wait_for_reconnect(&mut self) {
+                match self.ready.take() {
+                    Some(ready) => ready.await.unwrap(),
+                    None => std::future::pending().await,
+                }
+            }
+
+            async fn start(
+                &mut self,
+                resume: Option<SourcePosition>,
+                capacity: usize,
+                cancel: CancellationToken,
+            ) -> Result<SourceStream> {
+                if resume.is_some() {
+                    return self.inner.start(resume, capacity, cancel).await;
+                }
+                let (tx, events) = mpsc::channel(1);
+                let (signal, ready) = tokio::sync::oneshot::channel();
+                self.ready = Some(ready);
+                tokio::spawn(async move {
+                    for seq in 1..=3 {
+                        tx.send(Ok(make_pg_event(seq, 100, seq as u32 - 1, "value")))
+                            .await
+                            .unwrap();
+                    }
+                    drop(tx.reserve().await.unwrap());
+                    signal.send(()).unwrap();
+                    tx.closed().await;
+                });
+                Ok(SourceStream {
+                    events,
+                    ack: Arc::new(RecordingAck {
+                        acked: self.inner.acked.clone(),
+                        timeline: self.inner.timeline.clone(),
+                    }),
+                })
+            }
+        }
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let mut source = Handover {
+            inner: ScriptedSource::new(
+                (1..=5)
+                    .map(|n| Ok(make_pg_event(n, 100, n as u32 - 1, "value")))
+                    .collect(),
+                timeline.clone(),
+            ),
+            ready: None,
+        };
+        let target = ScriptedTarget::new(timeline);
+        let store = Arc::new(InMemoryCheckpointStore::new());
+        let mapper = SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]);
+        let mut cfg = test_engine_config(2);
+        cfg.batch_timeout_ms = 60_000;
+        let runner = PipelineRunner::new(cfg, "rotate", Arc::new(mapper), store.clone());
+        let options = PipelineRunOptions {
+            max_batches: Some(2),
+            ..Default::default()
+        };
+        let stats = tokio::time::timeout(
+            Duration::from_secs(3),
+            runner.run(&mut source, &target, CancellationToken::new(), options),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(stats.stop_reason, PipelineStopReason::MaxBatchesReached);
+        assert_eq!((stats.events_applied, stats.batches_committed), (4, 2));
+        assert_eq!(*target.applied_seqs.lock().unwrap(), vec![1, 2, 3, 4]);
+        assert_eq!(
+            *source.inner.seen_resume.lock().unwrap(),
+            vec![Some(make_pg_event(2, 100, 1, "value").position)]
+        );
+        let saved = store.load().await.unwrap().unwrap();
+        assert_eq!((saved.batch_seq, saved.events_applied), (2, 4));
+        assert_eq!(saved.position, make_pg_event(4, 100, 3, "value").position);
+        assert_eq!(source.inner.acked.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn lost_ownership_blocks_retry_even_with_dlq_enabled() {
+        struct LostOnRetry(AtomicU64);
+        #[async_trait]
+        impl CheckpointStore for LostOnRetry {
+            async fn verify_ownership(&self) -> Result<()> {
+                if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Ok(())
+                } else {
+                    Err(ReplicatorError::checkpoint("lost owner"))
+                }
+            }
+            async fn load(&self) -> Result<Option<CheckpointRecord>> {
+                Ok(None)
+            }
+            async fn save(&self, _: &CheckpointRecord) -> Result<()> {
+                panic!("a stale worker cannot advance the cursor")
+            }
+            async fn reset(&self) -> Result<()> {
+                unreachable!()
+            }
+        }
+        let dir = TempDir::new("lost-owner");
+        let path = dir.path().join("dlq.jsonl");
+        let mut cfg = test_engine_config(1);
+        cfg.dlq.enabled = true;
+        cfg.dlq.path = Some(path.clone());
+        let mapper = SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]);
+        let store = Arc::new(LostOnRetry(AtomicU64::new(0)));
+        let runner = PipelineRunner::new(cfg, "stale", Arc::new(mapper), store).with_dlq_key(
+            Arc::new(replicator_core::protected::RecordKey::ephemeral().unwrap()),
+        );
+        let timeline = Arc::new(Mutex::new(Vec::new()));
+        let mut source =
+            ScriptedSource::new(vec![Ok(make_pg_event(1, 10, 0, "a"))], timeline.clone());
+        let target = ScriptedTarget::new(timeline);
+        target.failures_remaining.store(1, Ordering::SeqCst);
+        let error = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                Default::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Checkpoint);
+        assert!(source.acked.lock().unwrap().is_empty());
+        assert!(target.applied_seqs.lock().unwrap().is_empty());
+        assert!(!path.exists());
+    }
+
+    #[tokio::test]
     async fn pipeline_enforces_fencing_retries_transient_and_flushes_eof_tail() {
         let dir = TempDir::new("pipe_fence");
         let cp_path = dir.path().join("cp.json");
@@ -556,8 +701,11 @@ mod tests {
             EngineKind::Postgres,
             vec![],
         ));
+        let reg = MetricsRegistry::new();
+        let metrics = reg.register("pipe-1", "postgres", "postgres");
         let runner =
-            PipelineRunner::new(test_engine_config(2), "pipe-1", mapper, Arc::clone(&store));
+            PipelineRunner::new(test_engine_config(2), "pipe-1", mapper, Arc::clone(&store))
+                .with_metrics(metrics.clone());
 
         let events = vec![
             Ok(make_pg_event(1, 10, 0, "e1")),
@@ -590,6 +738,22 @@ mod tests {
                 slot: "slot1".to_string(),
             }
         );
+
+        assert_eq!(metrics.retries.load(Ordering::Relaxed), 2);
+        let bytes: usize = source
+            .events
+            .iter()
+            .map(|e| e.as_ref().unwrap().approx_bytes)
+            .sum();
+        assert_eq!(metrics.applied_bytes.load(Ordering::Relaxed), bytes as u64);
+        let rendered = reg.render_prometheus();
+        for name in [
+            "checkpoint_age_seconds",
+            "last_write_timestamp_seconds",
+            "replication_lag_seconds",
+        ] {
+            assert!(rendered.contains(&format!("defnex_{name}{{pipeline_id=\"pipe-1\"")));
+        }
 
         // Verify strict ordering: batch 1 retried apply 3x, then checkpoint, then ack; batch 2 apply, checkpoint, ack
         let tl = timeline.lock().unwrap().clone();
@@ -890,7 +1054,10 @@ mod tests {
         cfg.dlq.path = Some(path.clone());
         let store = Arc::new(InMemoryCheckpointStore::new());
         let mapper = SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]);
-        let runner = PipelineRunner::new(cfg, "dlq-stop", Arc::new(mapper), store.clone());
+        let runner = PipelineRunner::new(cfg, "dlq-stop", Arc::new(mapper), store.clone())
+            .with_dlq_key(Arc::new(
+                replicator_core::protected::RecordKey::ephemeral().unwrap(),
+            ));
         let timeline = Arc::new(Mutex::new(Vec::new()));
         let mut source =
             ScriptedSource::new(vec![Ok(make_pg_event(1, 100, 0, "a"))], timeline.clone());
@@ -906,8 +1073,8 @@ mod tests {
         assert!(store.load().await.unwrap().is_none());
         assert!(source.acked.lock().unwrap().is_empty());
 
-        // A directory at the queue path makes the append fail on every platform.
-        fs::create_dir(&path).unwrap();
+        // A legacy plaintext file at the new directory path must stop the job.
+        fs::write(&path, b"legacy").unwrap();
         let mut target = ScriptedTarget::new(timeline);
         target.fail_fatal = true;
         let result = runner
@@ -993,6 +1160,9 @@ mod tests {
             mapper,
             Arc::clone(&store) as Arc<dyn CheckpointStore>,
         )
+        .with_dlq_key(Arc::new(
+            replicator_core::protected::RecordKey::ephemeral().unwrap(),
+        ))
         .with_metrics(metrics.clone());
 
         let stats = runner
@@ -1009,10 +1179,28 @@ mod tests {
         assert_eq!(*target.applied.lock().unwrap(), vec![3, 4]);
         assert_eq!(stats.events_applied, 2);
         assert_eq!(metrics.events_applied.load(Ordering::Relaxed), 2);
+        let applied_bytes: usize = source
+            .events
+            .iter()
+            .skip(2)
+            .map(|e| e.as_ref().unwrap().approx_bytes)
+            .sum();
+        assert_eq!(
+            metrics.applied_bytes.load(Ordering::Relaxed),
+            applied_bytes as u64
+        );
         assert_eq!(store.load().await.unwrap().unwrap().events_applied, 2);
         assert_eq!(source.acked.lock().unwrap().len(), 2);
-        let dlq_content = fs::read_to_string(&dlq_path).unwrap();
-        assert!(dlq_content.contains("poison record constraint violation"));
+        let entry = fs::read_dir(&dlq_path)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let bytes = fs::read(entry).unwrap();
+        let content = String::from_utf8_lossy(&bytes);
+        assert!(!content.contains("poison record constraint violation"));
+        assert!(!content.contains("PostgresLsn"));
         assert!(reg.render_prometheus().contains("defnex_dlq_records_total{pipeline_id=\"dlq-pipe\",source=\"postgres\",target=\"postgres\"} 2"));
     }
 

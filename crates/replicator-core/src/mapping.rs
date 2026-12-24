@@ -255,21 +255,12 @@ impl SchemaMapper {
             key_fields.keys().cloned().collect()
         };
 
-        let is_col_kept = |target_col: &str| -> bool {
-            !(rule.drop_unmapped_columns
-                && !rule.mapped_columns.is_empty()
-                && !contains_ci(&rule.mapped_columns, target_col)
-                && !contains_ci(&key_columns, target_col))
-        };
-
         let map_row = |row: &BTreeMap<String, CanonicalValue>| -> BTreeMap<String, CanonicalValue> {
             let mut out = BTreeMap::new();
             for (col, val) in row {
-                let target_col = resolve_relational_target_col(rule, col, true);
-                if !is_col_kept(&target_col) {
-                    continue;
+                if let Some(target_col) = rule.relational_column(col, &key_columns) {
+                    out.insert(target_col, sanitize_relational_value(val.clone()));
                 }
-                out.insert(target_col, sanitize_relational_value(val.clone()));
             }
             out
         };
@@ -287,10 +278,9 @@ impl SchemaMapper {
                 let mut mapped_after = map_row(after);
                 let mut mapped_unset = Vec::with_capacity(unset_fields.len());
                 for field in unset_fields {
-                    let target_col = resolve_relational_target_col(rule, field, true);
-                    if !is_col_kept(&target_col) {
+                    let Some(target_col) = rule.relational_column(field, &key_columns) else {
                         continue;
-                    }
+                    };
                     mapped_unset.push(target_col.clone());
                     if *is_partial_diff && !mapped_after.contains_key(&target_col) {
                         mapped_after.insert(target_col, CanonicalValue::Null);
@@ -728,6 +718,23 @@ fn resolve_column_rename(
 }
 
 impl TableMappingConfig {
+    /// Use the same relational projection for change events and reconciliation.
+    pub fn relational_column(&self, column: &str, target_keys: &[String]) -> Option<String> {
+        let target = resolve_relational_target_col(self, column, true);
+        if self.drop_unmapped_columns
+            && !self.mapped_columns.is_empty()
+            && !contains_ci(&self.mapped_columns, &target)
+            && !contains_ci(target_keys, &target)
+        {
+            return None;
+        }
+        Some(target)
+    }
+
+    pub fn mask_relational_row(&self, row: &mut BTreeMap<String, CanonicalValue>) {
+        apply_masking_to_map(row, &self.masking_rules);
+    }
+
     /// Snapshots use source key names. Target DDL and upserts need their mapped names.
     pub fn target_key_columns(&self) -> Vec<String> {
         self.key_columns

@@ -1,0 +1,47 @@
+# Opt-in overlay for compose.metadata.yaml. Requires an isolated S3 repository.
+x-pitr: &pitr
+  image: defnex-pitr:pg16
+  build: ./deployment/pitr
+  env_file:
+    - ${DEFNEX_PITR_ENV_FILE:?Set the path to a dedicated pgBackRest S3 environment file}
+
+services:
+  metadata:
+    <<: *pitr
+    environment:
+      PGBACKREST_REPO1_TYPE: s3
+    command:
+      - postgres
+      - -c
+      - archive_mode=on
+      - -c
+      - archive_command=pgbackrest --stanza=defnex archive-push %p
+      - -c
+      - archive_timeout=60s
+    volumes:
+      - pitr-socket:/var/run/postgresql
+    networks: [pitr-egress]
+
+  pitr-backup:
+    <<: *pitr
+    user: postgres
+    entrypoint: [defnex-pitr]
+    command: [watch]
+    environment:
+      PGBACKREST_REPO1_TYPE: s3
+      DEFNEX_PITR_INTERVAL_MINUTES: ${DEFNEX_PITR_INTERVAL_MINUTES:-1440}
+    restart: unless-stopped
+    depends_on:
+      metadata:
+        condition: service_healthy
+    volumes:
+      - metadata-data:/var/lib/postgresql/data:ro
+      - pitr-socket:/var/run/postgresql:ro
+    networks: [pitr-egress]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  pitr-socket:
+networks:
+  pitr-egress:

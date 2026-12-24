@@ -9,9 +9,7 @@ use replicator_connectors::couchbase::dcp::{
     MAGIC_RESPONSE, STATUS_NOT_MY_VBUCKET,
 };
 use replicator_connectors::mongodb::decode_oplog_doc;
-use replicator_connectors::mssql::{
-    compare_lsn, format_lsn_hex, parse_lsn_hex, MssqlCdcDecoder,
-};
+use replicator_connectors::mssql::{compare_lsn, format_lsn_hex, parse_lsn_hex, MssqlCdcDecoder};
 use replicator_connectors::oracle::{
     CsfReassembler, ParsedSqlRedo, SqlRedoParser, XidTransactionBuffer,
 };
@@ -27,14 +25,488 @@ use replicator_core::{
 use replicator_tests::{couchbase_dcp, mongo_oplogs, mssql_rows, oracle_rows, pg_frames};
 use tokio_util::sync::CancellationToken;
 
-async fn drain_source(source: &mut dyn CdcSourceReader, resume: Option<SourcePosition>) -> Vec<CdcEvent> {
+async fn drain_source(
+    source: &mut dyn CdcSourceReader,
+    resume: Option<SourcePosition>,
+) -> Vec<CdcEvent> {
     let cancel = CancellationToken::new();
-    let mut stream = source.start(resume, 64, cancel).await.expect("start source");
+    let mut stream = source
+        .start(resume, 64, cancel)
+        .await
+        .expect("start source");
     let mut out = Vec::new();
     while let Some(res) = stream.events.recv().await {
         out.push(res.expect("source event ok"));
     }
     out
+}
+
+#[tokio::test]
+async fn relational_transactions_do_not_split_across_polls_or_replay_on_resume() {
+    use mssql_rows as ms;
+    use oracle_rows as ora;
+    use replicator_core::EngineConfig;
+    use replicator_engine::{InMemoryCheckpointStore, PipelineRunOptions, PipelineRunner};
+    use replicator_tests::RecordingTargetWriter;
+    for kind in [EngineKind::Oracle, EngineKind::Mssql] {
+        let mapper = Arc::new(SchemaMapper::new(kind, EngineKind::Postgres, vec![]));
+        let runner = PipelineRunner::new(
+            EngineConfig {
+                preserve_transactions: true,
+                batch_size: 1,
+                channel_capacity: 1,
+                ..Default::default()
+            },
+            "atomic",
+            mapper.clone(),
+            Arc::new(InMemoryCheckpointStore::new()),
+        );
+        let target = RecordingTargetWriter::new(EngineKind::Postgres);
+        for _ in 0..2 {
+            let mut source: Box<dyn CdcSourceReader> = if kind == EngineKind::Oracle {
+                let dml = |id, xid| {
+                    ora::dml_row(
+                        id,
+                        xid,
+                        1,
+                        "INSERT",
+                        Some("APP"),
+                        Some("T"),
+                        &format!("insert into APP.T (ID) values ({id})"),
+                        0,
+                        "r",
+                        id,
+                    )
+                };
+                Box::new(ora::make_oracle_source(
+                    vec![
+                        vec![dml(1, "a"), dml(2, "b"), dml(3, "c")],
+                        vec![
+                            dml(4, "a"),
+                            ora::rollback_row(5, "c", "r", 5),
+                            ora::commit_row(6, 6, "a", "r", 6),
+                            ora::commit_row(6, 6, "b", "r", 7),
+                        ],
+                    ],
+                    mapper.clone(),
+                ))
+            } else {
+                let row = |lsn, id| {
+                    ms::insert_row(
+                        "dbo_T",
+                        EntityRef::new(Some("dbo"), "T"),
+                        ms::lsn10(1, lsn, 1),
+                        ms::lsn10(1, id, 1),
+                        vec!["id".into()],
+                        BTreeMap::from([("id".into(), CanonicalValue::Int64(id.into()))]),
+                    )
+                };
+                Box::new(ms::make_mssql_source(
+                    vec![vec![row(2, 3), row(1, 2), row(1, 1)]],
+                    vec!["dbo_T".into()],
+                    mapper.clone(),
+                ))
+            };
+            let result = runner
+                .run(
+                    source.as_mut(),
+                    &target,
+                    CancellationToken::new(),
+                    PipelineRunOptions {
+                        max_batches: Some(1),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(result.batches_committed, 1);
+        }
+        assert_eq!(
+            target
+                .applied_batches()
+                .iter()
+                .map(|b| b.records.len())
+                .collect::<Vec<_>>(),
+            [2, 1]
+        );
+    }
+}
+
+#[tokio::test]
+async fn reject_unsafe_relational_transaction_boundaries() {
+    use mssql_rows as ms;
+    use oracle_rows as ora;
+    use replicator_core::EngineConfig;
+    let mapper = |kind| Arc::new(SchemaMapper::new(kind, EngineKind::Postgres, vec![]));
+    let cfg = EngineConfig {
+        preserve_transactions: true,
+        ..Default::default()
+    };
+    let values = |id| BTreeMap::from([("id".into(), CanonicalValue::Int64(id))]);
+    let [old, new] = ms::update_pair(
+        "dbo_T",
+        EntityRef::new(Some("dbo"), "T"),
+        ms::lsn10(1, 2, 1),
+        ms::lsn10(1, 3, 1),
+        vec!["id".into()],
+        values(1),
+        values(2),
+    );
+    let partial = Some(SourcePosition::MssqlLsn {
+        start_lsn: ms::lsn10(1, 2, 1),
+        seqval: ms::lsn10(1, 1, 1),
+    });
+    for (rows, cp, reason) in [
+        (vec![new.clone()], None, "before image"),
+        (vec![old.clone()], None, "after image"),
+        (vec![old.clone(), new.clone()], None, "key change"),
+        (vec![old, new], partial, "inside a transaction"),
+    ] {
+        let mut source =
+            ms::make_mssql_source(vec![rows], vec!["dbo_T".into()], mapper(EngineKind::Mssql));
+        let mut stream = source
+            .start_transactions(cp, &cfg, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(stream
+            .events
+            .recv()
+            .await
+            .unwrap()
+            .err()
+            .unwrap()
+            .message
+            .contains(reason));
+    }
+    let dml = ora::dml_row(
+        1,
+        "a",
+        1,
+        "INSERT",
+        Some("APP"),
+        Some("T"),
+        "insert into APP.T (ID) values (1)",
+        0,
+        "r",
+        1,
+    );
+    for (rows, reason) in [
+        (vec![dml.clone()], "before COMMIT"),
+        (
+            vec![dml, ora::commit_row(2, 2, "a", "r", 2)],
+            "max_batch_bytes",
+        ),
+    ] {
+        let mut source = ora::make_oracle_source(vec![rows], mapper(EngineKind::Oracle));
+        let tiny = EngineConfig {
+            max_batch_bytes: 1,
+            ..cfg.clone()
+        };
+        let mut stream = source
+            .start_transactions(None, &tiny, CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(stream
+            .events
+            .recv()
+            .await
+            .unwrap()
+            .err()
+            .unwrap()
+            .message
+            .contains(reason));
+    }
+}
+
+#[tokio::test]
+async fn pgoutput_transaction_boundaries_survive_backpressure_and_restarts() {
+    use pg_frames::*;
+    use replicator_core::{CheckpointStore, EngineConfig};
+    use replicator_engine::{InMemoryCheckpointStore, PipelineRunOptions, PipelineRunner};
+    use replicator_tests::RecordingTargetWriter;
+
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::Postgres,
+        EngineKind::Postgres,
+        vec![],
+    ));
+    let cols = [PgRelColSpec::key("id", 23)];
+    let insert = |id: &str| pgoutput_insert(42, &[PgColVal::Text(id.into())]);
+    let frame = |data: &[u8]| wrap_xlog_data(10, 10, 100, data);
+    let frames = vec![
+        frame(&pgoutput_begin(10, 100, 1)),
+        frame(&pgoutput_relation(42, "public", "accounts", b'd', &cols)),
+        frame(&insert("1")),
+        frame(&insert("2")),
+        frame(&insert("3")),
+        frame(&pgoutput_commit(0, 10, 11, 100)),
+        frame(&pgoutput_begin(20, 200, 2)),
+        frame(&insert("4")),
+        frame(&pgoutput_commit(0, 20, 21, 200)),
+    ];
+    let config = EngineConfig {
+        preserve_transactions: true,
+        batch_size: 1,
+        channel_capacity: 1,
+        batch_timeout_ms: 1,
+        ..Default::default()
+    };
+    let store = Arc::new(InMemoryCheckpointStore::new());
+    let target = RecordingTargetWriter::new(EngineKind::Postgres);
+    let run = |cfg| PipelineRunner::new(cfg, "atomic", mapper.clone(), store.clone());
+    for (limit, len, message) in [
+        (200, frames.len(), "max_batch_bytes"),
+        (4096, 5, "before COMMIT"),
+    ] {
+        let mut source = make_pg_source(frames[..len].to_vec(), mapper.clone());
+        let err = run(EngineConfig {
+            max_batch_bytes: limit,
+            ..config.clone()
+        })
+        .run(
+            &mut source,
+            &target,
+            CancellationToken::new(),
+            PipelineRunOptions::default(),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message.contains(message), "{err}");
+        assert!(store.load().await.unwrap().is_none());
+        assert!(target.applied_batches().is_empty());
+        assert_eq!(source.last_acked_lsn(), 0);
+    }
+    for (lsn, seq) in [(10, 2), (20, 0)] {
+        let mut source = make_pg_source(frames.clone(), mapper.clone());
+        let stats = run(config.clone())
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions {
+                    max_batches: Some(1),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(stats.batches_committed, 1);
+        assert_eq!(source.last_acked_lsn(), lsn);
+        assert_eq!(
+            store.load().await.unwrap().unwrap().position,
+            SourcePosition::PostgresLsn {
+                commit_lsn: lsn,
+                op_seq_in_tx: seq,
+                slot: "rep_slot".into()
+            }
+        );
+    }
+    assert_eq!(
+        target
+            .applied_batches()
+            .iter()
+            .map(|b| b.records.len())
+            .collect::<Vec<_>>(),
+        [3, 1]
+    );
+
+    let mut source = make_pg_source(frames.clone(), mapper.clone());
+    let pos = |slot: &str| {
+        Some(SourcePosition::PostgresLsn {
+            commit_lsn: 10,
+            op_seq_in_tx: 0,
+            slot: slot.into(),
+        })
+    };
+    assert!(source
+        .start_transactions(pos("wrong_slot"), &config, CancellationToken::new())
+        .await
+        .is_err());
+    let mut stream = source
+        .start_transactions(pos("rep_slot"), &config, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(stream
+        .events
+        .recv()
+        .await
+        .unwrap()
+        .unwrap_err()
+        .message
+        .contains("inside a transaction"));
+    let mut spill_config = config.clone();
+    spill_config.max_batch_bytes = 384;
+    spill_config.transaction_spool_bytes = 32;
+    let mut capped = make_pg_source(frames.clone(), mapper.clone());
+    let mut stream = capped
+        .start_transactions(None, &spill_config, CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(stream
+        .events
+        .recv()
+        .await
+        .unwrap()
+        .unwrap_err()
+        .message
+        .contains("transaction_spool_bytes"));
+    assert_eq!(capped.last_acked_lsn(), 0);
+    spill_config.transaction_spool_bytes = 8192;
+    let mut spilling = make_pg_source(frames, mapper);
+    let mut stream = spilling
+        .start_transactions(None, &spill_config, CancellationToken::new())
+        .await
+        .unwrap();
+    let replicator_core::SourceTransaction::Spilled(file, _) =
+        stream.events.recv().await.unwrap().unwrap()
+    else {
+        panic!("expected a spilled transaction")
+    };
+    for _ in 0..2 {
+        let chunks = file
+            .chunks()
+            .unwrap()
+            .collect::<replicator_core::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(chunks.len(), 3);
+        assert!(chunks.iter().all(|chunk| chunk.len() == 1));
+        assert_eq!(chunks[2][0].position, file.high_watermark());
+    }
+    drop(file);
+    assert!(
+        matches!(stream.events.recv().await.unwrap().unwrap(),replicator_core::SourceTransaction::Memory(rows,_) if rows.len()==1)
+    );
+    let mut invalid = config;
+    invalid.dlq.enabled = true;
+    assert!(invalid.validate().is_err());
+}
+
+#[tokio::test]
+async fn pgoutput_safety_checks_stop_before_commit() {
+    use pg_frames::*;
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::Postgres,
+        EngineKind::Postgres,
+        vec![],
+    ));
+    let config = replicator_core::EngineConfig {
+        preserve_transactions: true,
+        ..Default::default()
+    };
+    let cols = [PgRelColSpec::key("id", 23)];
+    let id = |n: &str| PgColVal::Text(n.into());
+    let frame = |data: &[u8]| wrap_xlog_data(20, 20, 200, data);
+    let changes = [
+        (
+            pgoutput_update(1, Some((true, &[id("7")])), &[id("8")]),
+            "key changed",
+        ),
+        (pgoutput_insert(1, &[]), "width mismatch"),
+        (pgoutput_insert(1, &[PgColVal::Null]), "missing replica key"),
+        (
+            pgoutput_relation(1, "public", "ledger", b'd', &[PgRelColSpec::key("id", 20)]),
+            "schema changed",
+        ),
+        (
+            pgoutput_relation(
+                1,
+                "public",
+                "ledger",
+                b'd',
+                &[PgRelColSpec::key("id", 90001)],
+            ),
+            "unsupported pgoutput type",
+        ),
+    ];
+    for (bad, reason) in changes {
+        let frames = vec![
+            frame(&pgoutput_begin(20, 200, 2)),
+            frame(&pgoutput_relation(1, "public", "ledger", b'd', &cols)),
+            frame(&pgoutput_insert(1, &[id("1")])),
+            frame(&bad),
+            frame(&pgoutput_commit(0, 20, 21, 200)),
+        ];
+        let mut source = make_pg_source(frames, mapper.clone());
+        let mut stream = source
+            .start_transactions(None, &config, CancellationToken::new())
+            .await
+            .unwrap();
+        let err = stream.events.recv().await.unwrap().unwrap_err();
+        assert!(err.message.contains(reason), "{err}");
+        assert_eq!(source.last_acked_lsn(), 0);
+    }
+}
+
+#[tokio::test]
+async fn pgoutput_truncate_stops_before_applying_or_acknowledging_the_transaction() {
+    use pg_frames::*;
+    use replicator_core::{CheckpointStore, EngineConfig, ErrorKind};
+    use replicator_engine::{InMemoryCheckpointStore, PipelineRunOptions, PipelineRunner};
+    use replicator_tests::RecordingTargetWriter;
+
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::Postgres,
+        EngineKind::Postgres,
+        vec![],
+    ));
+    let store = Arc::new(InMemoryCheckpointStore::new());
+    let runner = PipelineRunner::new(
+        EngineConfig {
+            batch_size: 1,
+            channel_capacity: 1,
+            ..Default::default()
+        },
+        "truncate",
+        mapper.clone(),
+        store.clone(),
+    );
+    let target = RecordingTargetWriter::new(EngineKind::Postgres);
+    let cols = [PgRelColSpec::key("id", 23)];
+    let insert = |id: &str| pgoutput_insert(42, &[PgColVal::Text(id.into())]);
+    let frames = vec![
+        wrap_xlog_data(10, 10, 100, &pgoutput_begin(10, 100, 1)),
+        wrap_xlog_data(
+            10,
+            10,
+            100,
+            &pgoutput_relation(42, "public", "accounts", b'd', &cols),
+        ),
+        wrap_xlog_data(10, 10, 100, &insert("1")),
+        wrap_xlog_data(10, 10, 100, &pgoutput_commit(0, 10, 11, 100)),
+        wrap_xlog_data(20, 20, 200, &pgoutput_begin(20, 200, 2)),
+        wrap_xlog_data(20, 20, 200, &insert("2")),
+        wrap_xlog_data(20, 20, 200, &pgoutput_truncate(1, &[42, 43])),
+        wrap_xlog_data(20, 20, 200, &insert("3")),
+        wrap_xlog_data(20, 20, 200, &pgoutput_commit(0, 20, 21, 200)),
+    ];
+
+    // A restart from the previous commit must halt at the same boundary.
+    for _ in 0..2 {
+        let mut source = make_pg_source(frames.clone(), mapper.clone());
+        let err = runner
+            .run(
+                &mut source,
+                &target,
+                CancellationToken::new(),
+                PipelineRunOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::Fatal);
+        assert!(err.message.contains("TRUNCATE"));
+        assert!(err.message.contains("public.accounts"));
+        assert!(err.message.contains("43"));
+        assert_eq!(target.total_record_count(), 1);
+        assert_eq!(source.last_acked_lsn(), 10);
+        assert_eq!(
+            store.load().await.unwrap().unwrap().position,
+            SourcePosition::PostgresLsn {
+                commit_lsn: 10,
+                op_seq_in_tx: 0,
+                slot: "rep_slot".into(),
+            },
+        );
+    }
 }
 
 #[tokio::test]
@@ -71,7 +543,10 @@ async fn postgres_pgoutput_binary_copyboth_and_test_decoding_end_to_end() {
     let rel_bytes = pgoutput_relation(42, "public", "accounts", b'f', &cols);
     assert!(matches!(
         decode_pgoutput(&rel_bytes).unwrap(),
-        PgOutputMessage::Relation { relation_id: 42, .. }
+        PgOutputMessage::Relation {
+            relation_id: 42,
+            ..
+        }
     ));
 
     let trunc_bytes = pgoutput_truncate(1, &[42, 43]);
@@ -91,7 +566,12 @@ async fn postgres_pgoutput_binary_copyboth_and_test_decoding_end_to_end() {
     let frames = vec![
         ka,
         wrap_xlog_data(commit_lsn, commit_lsn, 5_000, &rel_bytes),
-        wrap_xlog_data(commit_lsn, commit_lsn, 5_000, &pgoutput_begin(commit_lsn, 5_000, 77)),
+        wrap_xlog_data(
+            commit_lsn,
+            commit_lsn,
+            5_000,
+            &pgoutput_begin(commit_lsn, 5_000, 77),
+        ),
         wrap_xlog_data(
             commit_lsn,
             commit_lsn,
@@ -142,7 +622,6 @@ async fn postgres_pgoutput_binary_copyboth_and_test_decoding_end_to_end() {
             5_000,
             &pgoutput_delete(42, true, &[PgColVal::Text("10".into())]),
         ),
-        wrap_xlog_data(commit_lsn, commit_lsn, 5_000, &trunc_bytes),
         wrap_xlog_data(
             commit_lsn,
             commit_lsn,
@@ -151,7 +630,11 @@ async fn postgres_pgoutput_binary_copyboth_and_test_decoding_end_to_end() {
         ),
     ];
 
-    let mapper = Arc::new(SchemaMapper::new(EngineKind::Postgres, EngineKind::Postgres, vec![]));
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::Postgres,
+        EngineKind::Postgres,
+        vec![],
+    ));
     let mut src = make_pg_source(frames, Arc::clone(&mapper));
     let events = drain_source(&mut src, None).await;
     assert_eq!(events.len(), 3);
@@ -170,9 +653,15 @@ async fn postgres_pgoutput_binary_copyboth_and_test_decoding_end_to_end() {
         ChangeOp::Insert { after } => {
             assert_eq!(after.get("id"), Some(&CanonicalValue::Int64(10)));
             assert_eq!(after.get("active"), Some(&CanonicalValue::Bool(true)));
-            assert_eq!(after.get("amount"), Some(&CanonicalValue::Decimal("123.45".into())));
+            assert_eq!(
+                after.get("amount"),
+                Some(&CanonicalValue::Decimal("123.45".into()))
+            );
             assert_eq!(after.get("raw_bin"), Some(&CanonicalValue::Int64(9_001)));
-            assert!(matches!(after.get("meta"), Some(CanonicalValue::Document(_))));
+            assert!(matches!(
+                after.get("meta"),
+                Some(CanonicalValue::Document(_))
+            ));
         }
         other => panic!("expected Insert, got {other:?}"),
     }
@@ -192,7 +681,10 @@ async fn postgres_pgoutput_binary_copyboth_and_test_decoding_end_to_end() {
             after,
             ..
         } => {
-            assert_eq!(after.get("name"), Some(&CanonicalValue::String("Ada".into())));
+            assert_eq!(
+                after.get("name"),
+                Some(&CanonicalValue::String("Ada".into()))
+            );
             assert_eq!(after.get("active"), Some(&CanonicalValue::Bool(false)));
         }
         other => panic!("expected Update, got {other:?}"),
@@ -210,7 +702,8 @@ async fn postgres_pgoutput_binary_copyboth_and_test_decoding_end_to_end() {
     assert!(matches!(events[2].op, ChangeOp::Delete { before: Some(_) }));
 
     // 4. test_decoding fallback through PostgresWalSource
-    let td_line = "table public.users: INSERT: id[integer]:7 name[text]:'O''Brien' active[boolean]:true";
+    let td_line =
+        "table public.users: INSERT: id[integer]:7 name[text]:'O''Brien' active[boolean]:true";
     assert!(matches!(
         parse_test_decoding(td_line).unwrap(),
         TestDecodingMessage::Insert { .. }
@@ -354,13 +847,20 @@ async fn mongodb_oplog_decodes_insert_update_v2_diff_unset_delete_and_apply_ops(
     }
 
     // End-to-end through MongoOplogSource
-    let mapper = Arc::new(SchemaMapper::new(EngineKind::MongoDb, EngineKind::MongoDb, vec![]));
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::MongoDb,
+        EngineKind::MongoDb,
+        vec![],
+    ));
     let mut src = make_mongo_source(docs, Some("shop".to_string()), vec![], mapper);
     let events = drain_source(&mut src, None).await;
     assert_eq!(events.len(), 8);
 
     // Event 0: Insert with canonicalized 24-hex ObjectId
-    assert_eq!(events[0].key.to_canonical_doc_id(), "65f1a2b3c4d5e6f708192a3b");
+    assert_eq!(
+        events[0].key.to_canonical_doc_id(),
+        "65f1a2b3c4d5e6f708192a3b"
+    );
     match &events[0].op {
         ChangeOp::Insert { after } => {
             assert_eq!(
@@ -525,16 +1025,29 @@ async fn mssql_cdc_decodes_all_operations_merges_and_filters_lsns() {
             ..
         } => {
             assert_eq!(b.get("state"), Some(&CanonicalValue::String("open".into())));
-            assert_eq!(after.get("state"), Some(&CanonicalValue::String("paid".into())));
+            assert_eq!(
+                after.get("state"),
+                Some(&CanonicalValue::String("paid".into()))
+            );
         }
         other => panic!("expected paired 3+4 Update, got {other:?}"),
     }
     assert_eq!(decoded[2].entity, items);
-    assert!(matches!(decoded[2].op, ChangeOp::Update { before: None, .. }));
-    assert!(matches!(decoded[3].op, ChangeOp::Delete { before: Some(_) }));
+    assert!(matches!(
+        decoded[2].op,
+        ChangeOp::Update { before: None, .. }
+    ));
+    assert!(matches!(
+        decoded[3].op,
+        ChangeOp::Delete { before: Some(_) }
+    ));
 
     // Resume past (lsn_a, seq2) through MssqlCdcSource::from_row_stream -> skips insert + paired update
-    let mapper = Arc::new(SchemaMapper::new(EngineKind::Mssql, EngineKind::Mssql, vec![]));
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::Mssql,
+        EngineKind::Mssql,
+        vec![],
+    ));
     let mut src = make_mssql_source(
         vec![rows],
         vec!["dbo_orders".into(), "dbo_order_items".into()],
@@ -594,7 +1107,10 @@ async fn oracle_logminer_decodes_csf_xid_commit_rollback_and_sql_redo_literals()
             where_values,
             ..
         } => {
-            assert_eq!(set_values.get("NAME"), Some(&CanonicalValue::String("Ada".into())));
+            assert_eq!(
+                set_values.get("NAME"),
+                Some(&CanonicalValue::String("Ada".into()))
+            );
             assert_eq!(where_values.get("ID"), Some(&CanonicalValue::Int64(42)));
             assert_eq!(where_values.get("NOTES"), Some(&CanonicalValue::Null));
             assert!(!where_values.contains_key("ROWID"));
@@ -655,7 +1171,11 @@ async fn oracle_logminer_decodes_csf_xid_commit_rollback_and_sql_redo_literals()
     assert_eq!(csf.flush_pending(), None);
     assert_eq!(buf.active_tx_count(), 0);
 
-    let mapper = Arc::new(SchemaMapper::new(EngineKind::Oracle, EngineKind::Oracle, vec![]));
+    let mapper = Arc::new(SchemaMapper::new(
+        EngineKind::Oracle,
+        EngineKind::Oracle,
+        vec![],
+    ));
     let mut src = make_oracle_source(vec![rows], mapper);
     let events = drain_source(&mut src, None).await;
 
@@ -723,7 +1243,8 @@ async fn couchbase_dcp_decodes_24b_packets_snappy_xattr_leb128_expiration_and_ro
         decoded_pkt.header.datatype,
         DATATYPE_JSON | DATATYPE_SNAPPY | DATATYPE_XATTR
     );
-    let body_bytes = extract_document_body(decoded_pkt.header.datatype, decoded_pkt.value().unwrap()).unwrap();
+    let body_bytes =
+        extract_document_body(decoded_pkt.header.datatype, decoded_pkt.value().unwrap()).unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(parsed["currency"], "USD");
 
@@ -743,13 +1264,8 @@ async fn couchbase_dcp_decodes_24b_packets_snappy_xattr_leb128_expiration_and_ro
             snapshot_end: 20,
         },
     );
-    let mut decoder = DcpStreamDecoder::new(
-        "ecommerce",
-        Some("sales".into()),
-        None,
-        true,
-        init_cursors,
-    );
+    let mut decoder =
+        DcpStreamDecoder::new("ecommerce", Some("sales".into()), None, true, init_cursors);
     decoder.register_opaque_vbucket(9001, 7);
 
     // Failover log response updates vbucket_uuid
@@ -848,7 +1364,10 @@ async fn couchbase_dcp_decodes_24b_packets_snappy_xattr_leb128_expiration_and_ro
     let events = drain_source(&mut src, None).await;
     assert_eq!(events.len(), 4);
 
-    assert_eq!(events[0].entity, EntityRef::new(Some("ecommerce.sales"), "orders"));
+    assert_eq!(
+        events[0].entity,
+        EntityRef::new(Some("ecommerce.sales"), "orders")
+    );
     assert_eq!(events[0].key.to_canonical_doc_id(), "order::42");
     assert!(matches!(events[0].op, ChangeOp::Insert { .. }));
     assert!(matches!(events[1].op, ChangeOp::Update { .. }));

@@ -17,7 +17,9 @@ use replicator_core::{
 };
 
 use super::source::{classify_tiberius_error, connect_tiberius};
+use crate::delivery::{self, Receipt};
 use crate::postgres::target::{coalesce_sql_ops, CoalescedOp};
+use replicator_core::CheckpointStore;
 
 /// MSSQL target batch writer using `tiberius`.
 pub struct MssqlTargetWriter {
@@ -97,7 +99,10 @@ impl TargetWriter for MssqlTargetWriter {
         }
         if let Some(overflow) = &mapping.overflow_json_column {
             if seen.insert(overflow.to_ascii_lowercase()) {
-                col_defs.push(format!("{} NVARCHAR(MAX) NULL", quote_mssql_ident(overflow)));
+                col_defs.push(format!(
+                    "{} NVARCHAR(MAX) NULL",
+                    quote_mssql_ident(overflow)
+                ));
             }
         }
 
@@ -138,7 +143,45 @@ impl TargetWriter for MssqlTargetWriter {
         Ok(())
     }
 
+    async fn claim_fence(&self, id: &str, owner: Arc<dyn CheckpointStore>) -> Result<()> {
+        let (epoch, seq) = delivery::claim(owner.as_ref(), id).await?;
+        let next = seq.checked_add(1).ok_or_else(delivery::conflict)?;
+        let mut conn = self.client.lock().await;
+        const CLAIM: &str = "MERGE dbo.defnex_delivery_receipts WITH (HOLDLOCK) AS dst
+            USING (SELECT @P1 AS pipeline_id) AS src ON dst.pipeline_id=src.pipeline_id
+            WHEN MATCHED AND dst.run_id<@P2 AND dst.batch_seq IN (@P3,@P4) THEN UPDATE SET run_id=@P2
+            WHEN NOT MATCHED AND @P3=0 THEN INSERT (pipeline_id,run_id,batch_seq,digest)
+            VALUES (@P1,@P2,0,N'initial');";
+        let updated = conn
+            .execute(CLAIM, &[&id, &epoch, &seq, &next])
+            .await
+            .map_err(classify_tiberius_error)?;
+        if updated.total() != 1 {
+            return Err(delivery::conflict());
+        }
+        owner.verify_ownership().await
+    }
+
     async fn apply_batch(&self, batch: &MappedBatch) -> Result<BatchApplyOutcome> {
+        self.write(batch, None).await
+    }
+    async fn apply_receipted(
+        &self,
+        batch: &MappedBatch,
+        id: &str,
+        owner: &dyn CheckpointStore,
+    ) -> Result<BatchApplyOutcome> {
+        self.write(batch, Some(Receipt::new(batch, id, owner)?))
+            .await
+    }
+}
+
+impl MssqlTargetWriter {
+    async fn write(
+        &self,
+        batch: &MappedBatch,
+        receipt: Option<Receipt<'_>>,
+    ) -> Result<BatchApplyOutcome> {
         if batch.records.is_empty() {
             return Ok(BatchApplyOutcome::default());
         }
@@ -150,18 +193,13 @@ impl TargetWriter for MssqlTargetWriter {
         let mut deletes = 0usize;
         let max_params = self.config.max_params_per_stmt.clamp(1, 2099);
 
-        let mut upsert_groups: BTreeMap<
-            (EntityRef, Vec<String>, Vec<String>),
-            Vec<BTreeMap<String, CanonicalValue>>,
-        > = BTreeMap::new();
-        let mut partial_updates: Vec<(
-            EntityRef,
-            Vec<String>,
-            BTreeMap<String, CanonicalValue>,
-            BTreeMap<String, CanonicalValue>,
-        )> = Vec::new();
-        let mut delete_groups: BTreeMap<(EntityRef, Vec<String>), Vec<BTreeMap<String, CanonicalValue>>> =
-            BTreeMap::new();
+        type RowValues = BTreeMap<String, CanonicalValue>;
+        type UpsertKey = (EntityRef, Vec<String>, Vec<String>);
+        type DeleteKey = (EntityRef, Vec<String>);
+        type PartialUpdate = (EntityRef, Vec<String>, RowValues, RowValues);
+        let mut upsert_groups: BTreeMap<UpsertKey, Vec<RowValues>> = BTreeMap::new();
+        let mut partial_updates: Vec<PartialUpdate> = Vec::new();
+        let mut delete_groups: BTreeMap<DeleteKey, Vec<RowValues>> = BTreeMap::new();
 
         for item in coalesced {
             match item.op {
@@ -199,6 +237,22 @@ impl TargetWriter for MssqlTargetWriter {
             .map_err(classify_tiberius_error)?;
 
         let tx_res: Result<()> = async {
+            if let Some(r) = &receipt {
+                const LOCK: &str = "SELECT run_id,batch_seq,digest FROM dbo.defnex_delivery_receipts
+                    WITH (UPDLOCK,HOLDLOCK) WHERE pipeline_id=@P1";
+                let row = client.query(LOCK, &[&r.pipeline]).await.map_err(classify_tiberius_error)?
+                    .into_row().await.map_err(classify_tiberius_error)?.ok_or_else(delivery::conflict)?;
+                let run = row.try_get(0).map_err(|_| delivery::conflict())?.ok_or_else(delivery::conflict)?;
+                let seq = row.try_get(1).map_err(|_| delivery::conflict())?.ok_or_else(delivery::conflict)?;
+                let digest = row.try_get(2).map_err(|_| delivery::conflict())?.ok_or_else(delivery::conflict)?;
+                if r.replay(run,seq,digest)? {
+                    return r.owner.verify_ownership().await;
+                }
+                const SAVE: &str = "UPDATE dbo.defnex_delivery_receipts SET batch_seq=@P1,digest=@P2
+                    WHERE pipeline_id=@P3 AND run_id=@P4";
+                let updated = client.execute(SAVE, &[&r.seq,&r.digest,&r.pipeline,&r.run]).await.map_err(classify_tiberius_error)?;
+                if updated.total()!=1 {return Err(delivery::conflict())}
+            }
             // Deletes
             for ((entity, pk_cols), pk_rows) in delete_groups {
                 if pk_rows.is_empty() || pk_cols.is_empty() {
@@ -394,6 +448,7 @@ impl TargetWriter for MssqlTargetWriter {
                     .map_err(classify_tiberius_error)?;
             }
 
+            if let Some(r)=&receipt {r.owner.verify_ownership().await?;}
             Ok(())
         }
         .await;
@@ -465,7 +520,9 @@ fn canonical_to_column_data(val: &CanonicalValue) -> Result<ColumnData<'static>>
             let secs = micros_utc.div_euclid(1_000_000);
             let nanos = (micros_utc.rem_euclid(1_000_000) as u32) * 1_000;
             let Some(dt_utc) = chrono::DateTime::from_timestamp(secs, nanos) else {
-                return Err(ReplicatorError::mapping("invalid timestamp micros for MSSQL"));
+                return Err(ReplicatorError::mapping(
+                    "invalid timestamp micros for MSSQL",
+                ));
             };
             let naive = dt_utc.naive_utc();
             let days = (naive.date().num_days_from_ce() - 1).max(0) as u32;

@@ -7,22 +7,31 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
 
-RUN cargo build --release --bin defnex
+RUN cargo build --release --locked --bin defnex
 
-FROM debian:bookworm-slim AS runtime
+# Build this target separately for the optional logical backup job. Keep the
+# PostgreSQL tools out of the normal console and replication worker image.
+FROM postgres:16-bookworm AS backup
+COPY --from=builder /app/target/release/defnex /usr/local/bin/defnex
+RUN groupadd --gid 10001 defnex && useradd --uid 10001 --gid defnex --create-home defnex
+USER 10001:10001
+WORKDIR /tmp
+ENTRYPOINT ["/usr/local/bin/defnex"]
+CMD ["metadata", "backup", "run"]
 
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 defnex \
-    && useradd --uid 10001 --gid defnex --create-home --shell /usr/sbin/nologin defnex \
-    && mkdir -p /etc/defnex /var/lib/defnex \
-    && chown -R defnex:defnex /etc/defnex /var/lib/defnex
+# Build writable directories outside the runtime, which has no shell or package manager.
+FROM builder AS layout
+RUN mkdir -p /layout/etc/defnex /layout/var/lib/defnex
 
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
+COPY --from=layout --chown=10001:10001 /layout/etc/defnex /etc/defnex
+COPY --from=layout --chown=10001:10001 /layout/var/lib/defnex /var/lib/defnex
 COPY --from=builder /app/target/release/defnex /usr/local/bin/defnex
 
-USER defnex
+USER 10001:10001
 WORKDIR /var/lib/defnex
 
 EXPOSE 8080
 
-ENTRYPOINT ["defnex"]
+ENTRYPOINT ["/usr/local/bin/defnex"]
 CMD ["ui", "--config", "/etc/defnex/pipeline.toml", "--secrets", "/etc/defnex/secrets.env", "--bind", "0.0.0.0:8080"]

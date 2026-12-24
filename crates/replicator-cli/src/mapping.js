@@ -675,7 +675,7 @@ function initMapping(el, old = {}) {
     for (const item of records) describe(item);
     setList(columns, []);
     summary();
-    if (!sqlEngine(db.engine) && db.engine !== 'mongodb') {
+    if (!can('catalog.read') || !sqlEngine(db.engine) && db.engine !== 'mongodb') {
       status.textContent = 'Manual entry';
       return;
     }

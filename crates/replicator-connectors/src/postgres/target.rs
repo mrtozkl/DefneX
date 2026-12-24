@@ -25,13 +25,43 @@ use replicator_core::{
 use super::protocol::PG_EPOCH_OFFSET_MICROS;
 use super::source::build_native_tls_connector;
 
+mod receipts;
+mod snapshot;
+
 /// PostgreSQL target batch writer using `tokio-postgres`.
 pub struct PostgresTargetWriter {
     config: PostgresTargetConfig,
     client: Arc<Mutex<Client>>,
+    fence: std::sync::OnceLock<WorkerFence>,
+    passwords: Option<Arc<dyn super::PasswordProvider>>,
+}
+
+struct WorkerFence {
+    pipeline: String,
+    epoch: i64,
+    owner: Arc<dyn replicator_core::CheckpointStore>,
 }
 
 impl PostgresTargetWriter {
+    // Lock late so a transaction stuck on target DML cannot prevent takeover.
+    // A successor either advances the epoch first, or waits for this commit.
+    async fn check_fence(&self, tx: &tokio_postgres::Transaction<'_>) -> Result<()> {
+        let Some(fence) = self.fence.get() else {
+            return Ok(());
+        };
+        fence.owner.verify_ownership().await?;
+        let current = tx.query_opt(
+            "SELECT 1 FROM defnex_control.worker_epochs WHERE pipeline_id=$1 AND epoch=$2 FOR UPDATE",
+            &[&fence.pipeline,&fence.epoch]
+        ).await.map_err(|_|ReplicatorError::checkpoint("target fence unavailable"))?;
+        if current.is_none() {
+            return Err(ReplicatorError::checkpoint(
+                "stale worker rejected by target fence",
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn connect(config: PostgresTargetConfig) -> Result<Self> {
         let conn_str = config.effective_connection_string()?;
 
@@ -40,7 +70,42 @@ impl PostgresTargetWriter {
         Ok(Self {
             config,
             client: Arc::new(Mutex::new(client)),
+            fence: std::sync::OnceLock::new(),
+            passwords: None,
         })
+    }
+
+    pub fn with_password_provider(
+        mut self,
+        provider: Arc<dyn super::PasswordProvider>,
+    ) -> Result<Self> {
+        if self
+            .config
+            .connection_string
+            .as_deref()
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(ReplicatorError::config(
+                "password rotation requires separate PostgreSQL fields",
+            ));
+        }
+        self.passwords = Some(provider);
+        Ok(self)
+    }
+
+    async fn replacement(&self, password: &str) -> Result<Client> {
+        let mut cfg = self.config.clone();
+        cfg.password = Some(password.to_owned());
+        let pg = cfg
+            .effective_connection_string()?
+            .parse()
+            .map_err(classify_pg_error)?;
+        let client = connect_pg(&pg, &cfg.tls).await?;
+        client
+            .query_one("SELECT 1", &[])
+            .await
+            .map_err(classify_pg_error)?;
+        Ok(client)
     }
 
     fn resolve_entity(&self, entity: &EntityRef) -> EntityRef {
@@ -52,7 +117,9 @@ impl PostgresTargetWriter {
     }
 }
 
-pub(crate) async fn connect_pg(
+/// Open and drive a PostgreSQL connection. Set the driver's SSL mode to
+/// `Require` when TLS must be mandatory, in addition to enabling the adapter.
+pub async fn connect_pg(
     pg: &tokio_postgres::Config,
     tls: &replicator_core::TlsConfig,
 ) -> Result<Client> {
@@ -81,8 +148,75 @@ pub(crate) async fn connect_pg(
 
 #[async_trait]
 impl TargetWriter for PostgresTargetWriter {
+    async fn maintain_connection(&self) {
+        let Some(provider) = &self.passwords else {
+            return std::future::pending().await;
+        };
+        let mut current = self.config.password.clone();
+        loop {
+            let password = super::changed_password(provider.as_ref(), current.as_deref()).await;
+            match tokio::time::timeout(super::REAUTH_TIMEOUT, self.replacement(&password)).await {
+                Ok(Ok(next)) => {
+                    // Use the same lock as schema changes and both write paths.
+                    // The worker fence belongs to the writer, not to the socket.
+                    let mut connection = self.client.lock().await;
+                    if next.is_closed() {
+                        provider.record(false);
+                        continue;
+                    }
+                    *connection = next;
+                    current = Some(password);
+                    provider.record(true);
+                }
+                _ => provider.record(false),
+            }
+        }
+    }
+
     fn engine(&self) -> EngineKind {
         EngineKind::Postgres
+    }
+
+    async fn claim_fence(
+        &self,
+        pipeline: &str,
+        owner: Arc<dyn replicator_core::CheckpointStore>,
+    ) -> Result<()> {
+        let epoch = owner
+            .fencing_token(pipeline)
+            .filter(|&e| e > 0)
+            .ok_or_else(|| {
+                ReplicatorError::config("target fencing requires a live metadata run")
+            })?;
+        let mut client = self.client.lock().await;
+        if self.fence.get().is_some() {
+            return Err(ReplicatorError::config("writer is already bound to a run"));
+        }
+        owner.verify_ownership().await?;
+        let tx = client.transaction().await.map_err(classify_pg_error)?;
+        tx.batch_execute("SET LOCAL lock_timeout='10s'")
+            .await
+            .map_err(classify_pg_error)?;
+        let claimed=tx.query_opt(
+            "INSERT INTO defnex_control.worker_epochs AS w(pipeline_id,epoch) VALUES($1,$2)
+             ON CONFLICT(pipeline_id) DO UPDATE SET epoch=excluded.epoch, claimed_at=clock_timestamp()
+             WHERE w.epoch<excluded.epoch RETURNING epoch",
+            &[&pipeline,&epoch]
+        ).await.map_err(|_|ReplicatorError::checkpoint("cannot claim target fence, check worker_epochs and permissions"))?;
+        if claimed.is_none() {
+            return Err(ReplicatorError::checkpoint(
+                "target fencing token is not newer",
+            ));
+        }
+        owner.verify_ownership().await?;
+        tx.commit().await.map_err(classify_pg_error)?;
+        self.fence
+            .set(WorkerFence {
+                pipeline: pipeline.to_owned(),
+                epoch,
+                owner,
+            })
+            .map_err(|_| ReplicatorError::checkpoint("writer fence already set"))
     }
 
     async fn ensure_target_schema(&self, mapping: &TableMappingConfig) -> Result<()> {
@@ -191,36 +325,136 @@ impl TargetWriter for PostgresTargetWriter {
         Ok(())
     }
 
+    async fn copy_snapshot(
+        &self,
+        job: replicator_core::traits::SnapshotJob<'_>,
+    ) -> Result<replicator_core::traits::SnapshotProgress> {
+        snapshot::run(self, job).await
+    }
+
+    async fn finish_snapshot(
+        &self,
+        id: &str,
+        boundary: &replicator_core::SourcePosition,
+    ) -> Result<()> {
+        self.client.lock().await.execute(
+            "DELETE FROM defnex_control.snapshot_plans p WHERE pipeline_id=$1 AND boundary=$2
+             AND NOT EXISTS (SELECT FROM defnex_control.snapshot_parts WHERE plan_id=p.plan_id AND payload IS NOT NULL)",
+            &[&id,&serde_json::to_string(boundary)?]).await.map_err(classify_pg_error)?;
+        Ok(())
+    }
+
     async fn apply_batch(&self, batch: &MappedBatch) -> Result<BatchApplyOutcome> {
         if batch.records.is_empty() {
             return Ok(BatchApplyOutcome::default());
         }
 
-        let total_events = batch.records.len();
-        let coalesced = coalesce_sql_ops(batch, |e| self.resolve_entity(e))?;
-
         let mut client = self.client.lock().await;
         let tx = client.transaction().await.map_err(classify_pg_error)?;
+        let outcome = self.apply_chunk(&tx, batch).await?;
+        self.check_fence(&tx).await?;
+        tx.commit().await.map_err(classify_pg_error)?;
+        debug!(
+            batch_seq = batch.batch_seq,
+            events = outcome.applied_events,
+            "PostgreSQL target batch committed"
+        );
+        Ok(outcome)
+    }
 
+    async fn apply_atomic(
+        &self,
+        write: replicator_core::AtomicWrite<'_>,
+    ) -> Result<BatchApplyOutcome> {
+        use replicator_core::SourcePosition::PostgresLsn;
+        let PostgresLsn {
+            commit_lsn,
+            slot,
+            op_seq_in_tx: last,
+        } = write.position
+        else {
+            return Err(ReplicatorError::protocol(
+                "expected PostgreSQL commit position",
+            ));
+        };
+        let mut client = self.client.lock().await;
+        let tx = client.transaction().await.map_err(classify_pg_error)?;
+        let mut receipt = match write.receipt_pipeline {
+            Some(id) => Some(receipts::Receipt::lock(&tx, id, slot, *commit_lsn).await?),
+            None => None,
+        };
+        if let Some(receipt) = &receipt {
+            receipt.check_layout(&tx, write.signatures).await?;
+        }
+        let replay = receipt.as_ref().is_some_and(receipts::Receipt::is_replay);
+        let mut total = BatchApplyOutcome::default();
+        for chunk in write.chunks {
+            if write.cancel.is_some_and(|c| c.is_cancelled()) {
+                return Err(ReplicatorError::cancelled("transaction cancelled"));
+            }
+            let chunk = chunk?;
+            for (i, record) in chunk.records.iter().enumerate() {
+                if !matches!(&record.position, PostgresLsn{commit_lsn:lsn,slot:s,op_seq_in_tx:seq}
+                    if lsn==commit_lsn && s==slot && *seq as usize==total.applied_events+i && seq<=last)
+                {
+                    return Err(ReplicatorError::protocol(
+                        "mixed or incomplete transaction chunk",
+                    ));
+                }
+            }
+            if let Some(receipt) = &mut receipt {
+                receipt.include(&chunk)?;
+            }
+            if replay {
+                total.applied_events += chunk.records.len();
+                continue;
+            }
+            let count = self.apply_chunk(&tx, &chunk).await?;
+            total.applied_events += count.applied_events;
+            total.upserts += count.upserts;
+            total.deletes += count.deletes;
+        }
+        if total.applied_events != *last as usize + 1 {
+            return Err(ReplicatorError::fatal("incomplete PostgreSQL transaction"));
+        }
+        if let Some(receipt) = receipt {
+            receipt.finish(&tx).await?;
+        }
+        if self.fence.get().is_some() {
+            self.check_fence(&tx).await?;
+        } else {
+            write.owner.verify_ownership().await?;
+        }
+        if write.cancel.is_some_and(|c| c.is_cancelled()) {
+            return Err(ReplicatorError::cancelled(
+                "transaction cancelled before commit",
+            ));
+        }
+        tx.commit().await.map_err(classify_pg_error)?;
+        Ok(total)
+    }
+}
+
+impl PostgresTargetWriter {
+    async fn apply_chunk(
+        &self,
+        tx: &tokio_postgres::Transaction<'_>,
+        batch: &MappedBatch,
+    ) -> Result<BatchApplyOutcome> {
+        let total_events = batch.records.len();
+        let coalesced = coalesce_sql_ops(batch, |e| self.resolve_entity(e))?;
         let mut upserts = 0usize;
         let mut deletes = 0usize;
         let max_params = self.config.max_params_per_stmt.max(1);
 
         // Group full upserts by (entity, pk_cols, column_list) to preserve batching while avoiding 21000
-        let mut upsert_groups: BTreeMap<
-            (EntityRef, Vec<String>, Vec<String>),
-            Vec<BTreeMap<String, CanonicalValue>>,
-        > = BTreeMap::new();
-        let mut partial_updates: Vec<(
-            EntityRef,
-            Vec<String>,
-            BTreeMap<String, CanonicalValue>,
-            BTreeMap<String, CanonicalValue>,
-        )> = Vec::new();
-        let mut delete_groups: BTreeMap<
-            (EntityRef, Vec<String>),
-            Vec<BTreeMap<String, CanonicalValue>>,
-        > = BTreeMap::new();
+        type Row = BTreeMap<String, CanonicalValue>;
+        type UpsertKey = (EntityRef, Vec<String>, Vec<String>);
+        type DeleteKey = (EntityRef, Vec<String>);
+        type PartialUpdate = (EntityRef, Vec<String>, Row, Row);
+        let mut upsert_groups: BTreeMap<UpsertKey, Vec<Row>> = BTreeMap::new();
+        let mut partial_updates: Vec<PartialUpdate> = Vec::new();
+        let mut delete_groups: BTreeMap<DeleteKey, Vec<Row>> = BTreeMap::new();
 
         for item in coalesced {
             match item.op {
@@ -409,15 +643,6 @@ impl TargetWriter for PostgresTargetWriter {
                 params.iter().map(|p| p as &(dyn ToSql + Sync)).collect();
             tx.execute(&sql, &refs).await.map_err(classify_pg_error)?;
         }
-
-        tx.commit().await.map_err(classify_pg_error)?;
-        debug!(
-            batch_seq = batch.batch_seq,
-            events = total_events,
-            upserts,
-            deletes,
-            "PostgreSQL target batch committed"
-        );
 
         Ok(BatchApplyOutcome {
             applied_events: total_events,

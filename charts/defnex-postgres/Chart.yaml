@@ -1,0 +1,7 @@
+apiVersion: v2
+name: defnex-postgres
+description: Independent CloudNativePG cluster with synchronous replication and Barman Cloud backups
+type: application
+version: 0.1.0
+appVersion: "16"
+kubeVersion: ">=1.28.0-0"

@@ -171,6 +171,81 @@ impl PipelineConfig {
             return Err(ReplicatorError::config("pipeline_id must not be empty"));
         }
         self.engine.validate()?;
+        self.engine
+            .validate_transaction_pair(self.source_engine(), self.target_engine())?;
+        if self.engine.preserve_transactions
+            && matches!(&self.source,SourceConfig::Postgres(pg) if pg.use_test_decoding)
+        {
+            return Err(ReplicatorError::config(
+                "PostgreSQL transaction mode requires pgoutput",
+            ));
+        }
+        if self.engine.target_receipts
+            && (matches!(&self.source,SourceConfig::Postgres(pg) if pg.use_test_decoding)
+                || self.mappings.is_empty()
+                || self.mappings.iter().any(|m| {
+                    m.key_columns.is_empty()
+                        || m.target_name.contains('*')
+                        || m.target_name
+                            .eq_ignore_ascii_case("defnex_delivery_receipts")
+                }))
+        {
+            return Err(ReplicatorError::config(
+                "target_receipts requires pgoutput with explicit keyed business tables",
+            ));
+        }
+        if self.engine.catalog_guard
+            && (self.mappings.is_empty()
+                || self.mappings.iter().any(|m| {
+                    m.schema_evolution
+                        || m.source_name.contains('*')
+                        || m.target_name.contains('*')
+                        || m.source_namespace.is_none()
+                        || m.target_namespace.is_none()
+                })
+                || self.engine.snapshot_mode != SnapshotMode::CdcOnly
+                || !matches!(
+                    self.source,
+                    SourceConfig::Postgres(_) | SourceConfig::Mssql(_) | SourceConfig::Oracle(_)
+                )
+                || !matches!(&self.target,TargetConfig::Postgres(pg) if !pg.auto_create_target)
+                    && !matches!(&self.target,TargetConfig::Mssql(db) if !db.auto_create_target)
+                    && !matches!(&self.target,TargetConfig::Oracle(db) if !db.auto_create_target))
+        {
+            return Err(ReplicatorError::config("catalog_guard requires relational CDC with explicit schemas and pre-provisioned tables"));
+        }
+        if self.engine.snapshot_chunk_rows > 0
+            && (self.mappings.is_empty()
+                || self.mappings.iter().any(|m| {
+                    m.schema_evolution || m.key_columns.is_empty() || m.source_name.contains('*')
+                }))
+        {
+            return Err(ReplicatorError::config(
+                "resumable snapshots require fixed, keyed table mappings",
+            ));
+        }
+        let auto_create = match &self.target {
+            TargetConfig::Postgres(db) => db.auto_create_target,
+            TargetConfig::MongoDb(db) => db.auto_create_target,
+            TargetConfig::Mssql(db) => db.auto_create_target,
+            TargetConfig::Oracle(db) => db.auto_create_target,
+            TargetConfig::Iceberg(db) => db.auto_create_target,
+            _ => false,
+        };
+        if (self.engine.target_fencing || self.engine.delivery_guard)
+            && (auto_create || self.mappings.iter().any(|m| m.schema_evolution))
+        {
+            return Err(ReplicatorError::config(
+                "target_fencing and delivery_guard require pre-provisioned tables without schema evolution",
+            ));
+        }
+        if (self.engine.transaction_spool_bytes > 0 || self.engine.transaction_receipts)
+            && self.mappings.iter().any(|m| m.schema_evolution)
+        {
+            return Err(ReplicatorError::config(
+                "spooling and receipts require pre-provisioned target columns",
+            ));
+        }
         self.checkpoint.validate()?;
         self.source.validate()?;
         self.target.validate()?;
@@ -204,6 +279,27 @@ pub struct DlqConfig {
 /// Mini-batching, backpressure, shutdown, snapshot, DLQ, and retry configuration.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
+    /// Apply each committed source transaction as an indivisible batch.
+    #[serde(default)]
+    pub preserve_transactions: bool,
+    /// Maximum encrypted spool bytes for one committed transaction. Zero disables spill.
+    #[serde(default)]
+    pub transaction_spool_bytes: u64,
+    #[serde(default)]
+    pub transaction_receipts: bool,
+    /// Target-native receipt and ownership epoch for deterministic pgoutput delivery.
+    #[serde(default)]
+    pub target_receipts: bool,
+    /// Persist an intent before CDC delivery. An ambiguous write blocks all restarts.
+    #[serde(default)]
+    pub delivery_guard: bool,
+    #[serde(default)]
+    pub catalog_guard: bool,
+    /// Require a newer metadata run ID on the target before allowing writes.
+    #[serde(default)]
+    pub target_fencing: bool,
+    #[serde(default)]
+    pub transaction_spool_dir: Option<PathBuf>,
     #[serde(default = "default_batch_size")]
     pub batch_size: usize,
     #[serde(default = "default_batch_timeout_ms")]
@@ -222,6 +318,15 @@ pub struct EngineConfig {
     pub retry_max_ms: u64,
     #[serde(default)]
     pub snapshot_mode: SnapshotMode,
+    /// Zero selects the streaming snapshot. Positive values opt into target staging.
+    #[serde(default)]
+    pub snapshot_chunk_rows: usize,
+    #[serde(default)]
+    pub max_events_per_second: u32,
+    #[serde(default = "default_copy_workers")]
+    pub snapshot_parallelism: usize,
+    #[serde(default = "default_copy_limit")]
+    pub snapshot_max_bytes: u64,
     #[serde(default)]
     pub dlq: DlqConfig,
 }
@@ -229,6 +334,14 @@ pub struct EngineConfig {
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
+            preserve_transactions: false,
+            transaction_spool_bytes: 0,
+            transaction_receipts: false,
+            target_receipts: false,
+            delivery_guard: false,
+            catalog_guard: false,
+            target_fencing: false,
+            transaction_spool_dir: None,
             batch_size: default_batch_size(),
             batch_timeout_ms: default_batch_timeout_ms(),
             channel_capacity: default_channel_capacity(),
@@ -238,13 +351,131 @@ impl Default for EngineConfig {
             retry_initial_ms: default_retry_initial_ms(),
             retry_max_ms: default_retry_max_ms(),
             snapshot_mode: SnapshotMode::CdcOnly,
+            snapshot_chunk_rows: 0,
+            max_events_per_second: 0,
+            snapshot_parallelism: default_copy_workers(),
+            snapshot_max_bytes: default_copy_limit(),
             dlq: DlqConfig::default(),
         }
     }
 }
 
 impl EngineConfig {
+    pub fn validate_transaction_pair(&self, source: EngineKind, target: EngineKind) -> Result<()> {
+        use EngineKind::{MongoDb, Mssql, Oracle, Postgres};
+        if self.snapshot_chunk_rows > 0
+            && (!matches!(
+                source,
+                Postgres
+                    | Mssql
+                    | Oracle
+                    | EngineKind::MongoDb
+                    | EngineKind::Couchbase
+                    | EngineKind::Kafka
+            ) || target != Postgres)
+        {
+            return Err(ReplicatorError::config(
+                "resumable snapshots require a supported database or Kafka source and a PostgreSQL target",
+            ));
+        }
+        if self.snapshot_chunk_rows > 0
+            && self.snapshot_parallelism != 1
+            && matches!(source, EngineKind::Kafka | EngineKind::Couchbase)
+        {
+            return Err(ReplicatorError::config(
+                "Kafka and Couchbase backfills require a single writer to preserve changes to repeated keys",
+            ));
+        }
+        if self.preserve_transactions
+            && (!matches!(source, Postgres | Mssql | Oracle)
+                || !matches!(target, Postgres | Mssql | Oracle))
+        {
+            return Err(ReplicatorError::config(
+                "preserve_transactions requires PostgreSQL, SQL Server or Oracle on each side",
+            ));
+        }
+        if self.target_receipts
+            && (source != Postgres
+                || !matches!(target, MongoDb | Mssql | Oracle)
+                || !self.target_fencing
+                || self.delivery_guard
+                || self.snapshot_mode != SnapshotMode::CdcOnly
+                || self.dlq.enabled
+                || self.transaction_receipts
+                || self.transaction_spool_bytes > 0
+                || (!self.preserve_transactions && self.batch_size != 1))
+        {
+            return Err(ReplicatorError::config("target_receipts requires fenced PostgreSQL CDC into MongoDB, SQL Server or Oracle, one event or preserved transaction per batch, without DLQ, delivery_guard or spooling"));
+        }
+        if self.target_fencing
+            && target != Postgres
+            && !self.delivery_guard
+            && !self.target_receipts
+        {
+            return Err(ReplicatorError::config(
+                "target_fencing on other targets requires delivery_guard or target_receipts",
+            ));
+        }
+        if (self.transaction_spool_bytes > 0 || self.transaction_receipts)
+            && (source != Postgres || target != Postgres)
+        {
+            return Err(ReplicatorError::config(
+                "spooling and receipts require a PostgreSQL to PostgreSQL job",
+            ));
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<()> {
+        if !(1..=16).contains(&self.snapshot_parallelism)
+            || self.snapshot_chunk_rows > 1_000_000
+            || (self.snapshot_chunk_rows == 0 && self.snapshot_parallelism != 1)
+            || (self.snapshot_chunk_rows > 0
+                && (self.snapshot_mode == SnapshotMode::CdcOnly
+                    || self.dlq.enabled
+                    || self.snapshot_max_bytes == 0))
+        {
+            return Err(ReplicatorError::config("resumable snapshots require initial mode, 1..1000000 rows, positive stage capacity, 1..16 workers and no DLQ"));
+        }
+        if self.delivery_guard
+            && (self.snapshot_mode != SnapshotMode::CdcOnly
+                || self.dlq.enabled
+                || self.transaction_receipts
+                || self.transaction_spool_bytes > 0)
+        {
+            return Err(ReplicatorError::config(
+                "delivery_guard requires CDC only, without DLQ, spooling or native receipts",
+            ));
+        }
+        if self.transaction_receipts && !self.preserve_transactions {
+            return Err(ReplicatorError::config(
+                "transaction_receipts requires preserve_transactions",
+            ));
+        }
+        if self.transaction_spool_bytes > 0 && !self.preserve_transactions {
+            return Err(ReplicatorError::config(
+                "transaction_spool_bytes requires preserve_transactions",
+            ));
+        }
+        if self
+            .transaction_spool_dir
+            .as_ref()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(ReplicatorError::config(
+                "transaction_spool_dir must not be empty",
+            ));
+        }
+        if self.target_fencing && self.dlq.enabled {
+            return Err(ReplicatorError::config(
+                "target_fencing requires DLQ to be disabled",
+            ));
+        }
+        if self.preserve_transactions && self.dlq.enabled {
+            return Err(ReplicatorError::config(
+                "engine.preserve_transactions cannot skip failed transactions through the DLQ",
+            ));
+        }
         if self.batch_size == 0 {
             return Err(ReplicatorError::config("engine.batch_size must be > 0"));
         }
@@ -420,6 +651,39 @@ pub struct PostgresSourceConfig {
     pub tls: TlsConfig,
 }
 
+// A generated credential must be a single libpq value, even when it
+// contains spaces, quotes or text resembling connection options.
+fn pg_connection_string(
+    host: &str,
+    port: u16,
+    database: &str,
+    user: &str,
+    password: Option<&str>,
+) -> Result<String> {
+    fn quote(value: &str) -> Result<String> {
+        if value.contains('\0') {
+            return Err(ReplicatorError::config(
+                "invalid PostgreSQL connection field",
+            ));
+        }
+        Ok(format!(
+            "'{}'",
+            value.replace('\\', "\\\\").replace('\'', "\\'")
+        ))
+    }
+    let mut cs = format!(
+        "host={} port={port} dbname={} user={}",
+        quote(host)?,
+        quote(database)?,
+        quote(user)?
+    );
+    if let Some(password) = password {
+        cs.push_str(" password=");
+        cs.push_str(&quote(password)?);
+    }
+    Ok(cs)
+}
+
 impl PostgresSourceConfig {
     pub fn effective_connection_string(&self) -> Result<String> {
         if let Some(cs) = self
@@ -442,11 +706,7 @@ impl PostgresSourceConfig {
                 )
             })?;
         let user = self.username.as_deref().unwrap_or("postgres");
-        let mut cs = format!("host={host} port={port} dbname={db} user={user}");
-        if let Some(pw) = &self.password {
-            cs.push_str(&format!(" password={pw}"));
-        }
-        Ok(cs)
+        pg_connection_string(host, port, db, user, self.password.as_deref())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -504,11 +764,7 @@ impl PostgresTargetConfig {
                 )
             })?;
         let user = self.username.as_deref().unwrap_or("postgres");
-        let mut cs = format!("host={host} port={port} dbname={db} user={user}");
-        if let Some(pw) = &self.password {
-            cs.push_str(&format!(" password={pw}"));
-        }
-        Ok(cs)
+        pg_connection_string(host, port, db, user, self.password.as_deref())
     }
 
     pub fn validate(&self) -> Result<()> {
@@ -1142,6 +1398,13 @@ impl TableMappingConfig {
         }
         Ok(())
     }
+}
+
+fn default_copy_workers() -> usize {
+    1
+}
+fn default_copy_limit() -> u64 {
+    8 * 1024 * 1024 * 1024
 }
 
 fn default_batch_size() -> usize {

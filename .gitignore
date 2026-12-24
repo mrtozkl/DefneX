@@ -6,5 +6,9 @@ llms.toml
 *.bak
 *.tmp
 checkpoint*.json
+defnex_dlq_*.jsonl
+defnex_dlq_*.lock
+defnex_dlq_*/
+*.dlq
 .DS_Store
 Thumbs.db

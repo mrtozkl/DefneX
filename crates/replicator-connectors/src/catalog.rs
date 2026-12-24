@@ -8,6 +8,8 @@ pub struct Entry {
     pub name: String,
     pub data_type: Option<String>,
     pub key_position: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
 }
 
 impl Entry {
@@ -16,6 +18,7 @@ impl Entry {
             name,
             data_type: None,
             key_position: None,
+            layout: None,
         }
     }
 }
@@ -88,10 +91,18 @@ async fn postgres(
             &[&schema],
         ),
         (Some(_), Some(_)) => (
-            "SELECT c.column_name::text, c.data_type::text, k.ordinality::int
+            "SELECT c.column_name::text, pg_catalog.format_type(a.atttypid,a.atttypmod), k.ordinality::int,
+                concat_ws('/',t.oid,c.is_nullable,c.is_identity,c.is_generated,a.attcollation,t.relreplident,t.relrowsecurity,
+                   encode(sha256(convert_to(jsonb_build_array(c.column_default,c.generation_expression,
+                     (SELECT jsonb_agg(pg_get_constraintdef(x.oid) ORDER BY x.oid) FROM pg_constraint x WHERE x.conrelid=t.oid),
+                     (SELECT jsonb_agg(pg_get_indexdef(x.indexrelid) ORDER BY x.indexrelid) FROM pg_index x WHERE x.indrelid=t.oid),
+                     (SELECT jsonb_agg(jsonb_build_array(pg_get_triggerdef(x.oid),x.tgenabled) ORDER BY x.oid)
+                      FROM pg_trigger x WHERE x.tgrelid=t.oid AND NOT x.tgisinternal)
+                    )::text,'UTF8')),'hex'))
             FROM information_schema.columns c
             JOIN pg_namespace n ON n.nspname=c.table_schema
             JOIN pg_class t ON t.relnamespace=n.oid AND t.relname=c.table_name
+            JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=c.ordinal_position
             LEFT JOIN pg_index i ON i.indrelid=t.oid AND i.indisprimary
             LEFT JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum,ordinality)
               ON k.attnum=c.ordinal_position AND k.ordinality<=i.indnkeyatts
@@ -105,6 +116,7 @@ async fn postgres(
             let mut entry = Entry::named(row.try_get(0).map_err(unavailable)?);
             if table.is_some() {
                 entry.data_type = row.try_get(1).map_err(unavailable)?;
+                entry.layout = row.try_get(3).map_err(unavailable)?;
                 entry.key_position = row.try_get(2).map_err(unavailable)?;
             }
             Ok(entry)
@@ -137,7 +149,8 @@ async fn mssql(
             &[&schema],
         ),
         (Some(_), Some(_)) => (
-            "SELECT c.name, TYPE_NAME(c.user_type_id), CAST(k.key_ordinal AS int)
+            "SELECT c.name, TYPE_NAME(c.user_type_id), CAST(k.key_ordinal AS int),
+                CONCAT(t.object_id,'/',c.max_length,'/',c.precision,'/',c.scale,'/',c.is_nullable,'/',c.is_identity,'/',c.is_computed,'/',c.collation_name,'/',c.default_object_id)
             FROM sys.columns c JOIN sys.tables t ON t.object_id=c.object_id
             LEFT JOIN sys.indexes i ON i.object_id=t.object_id AND i.is_primary_key=1
             LEFT JOIN sys.index_columns k ON k.object_id=t.object_id AND k.index_id=i.index_id AND k.column_id=c.column_id AND k.key_ordinal>0
@@ -166,6 +179,10 @@ async fn mssql(
                     .map_err(unavailable)?
                     .map(str::to_owned);
                 entry.key_position = row.try_get(2).map_err(unavailable)?;
+                entry.layout = row
+                    .try_get::<&str, _>(3)
+                    .map_err(unavailable)?
+                    .map(str::to_owned);
             }
             Ok(entry)
         })
@@ -215,7 +232,8 @@ async fn oracle(
     let sql = match (schema, table) {
         (None, _) => "SELECT owner FROM all_tables WHERE owner NOT IN ('SYS','SYSTEM') UNION SELECT USER FROM dual ORDER BY 1",
         (Some(_), None) => "SELECT table_name FROM all_tables WHERE owner=:1 ORDER BY table_name",
-        (Some(_), Some(_)) => "SELECT c.column_name, c.data_type, TO_CHAR(pk.position)
+        (Some(_), Some(_)) => "SELECT c.column_name, c.data_type, TO_CHAR(pk.position),
+                c.data_length||'/'||c.data_precision||'/'||c.data_scale||'/'||c.nullable||'/'||c.char_used||'/'||c.char_length
             FROM all_tab_columns c LEFT JOIN (
                 SELECT k.owner,k.table_name,k.column_name,k.position FROM all_cons_columns k
                 JOIN all_constraints a ON a.owner=k.owner AND a.constraint_name=k.constraint_name
@@ -240,6 +258,7 @@ async fn oracle(
             if table.is_some() {
                 entry.data_type = row.get_string(1).map(str::to_owned);
                 entry.key_position = row.get_string(2).and_then(|v| v.trim().parse().ok());
+                entry.layout = row.get_string(3).map(str::to_owned);
             }
             Ok(entry)
         })
@@ -286,6 +305,7 @@ async fn mongo(
         name: "_id".into(),
         data_type: None,
         key_position: Some(1),
+        layout: None,
     }];
     if let Some(properties) = spec
         .options
@@ -305,6 +325,7 @@ async fn mongo(
                     .and_then(|d| d.get_str("bsonType").ok())
                     .map(str::to_owned),
                 key_position: None,
+                layout: None,
             });
         }
     }

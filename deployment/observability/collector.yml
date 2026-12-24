@@ -1,0 +1,36 @@
+receivers:
+  prometheus/defnex:
+    config:
+      scrape_configs:
+        - job_name: defnex
+          scrape_interval: 10s
+          scrape_timeout: 5s
+          static_configs:
+            - targets: ["${env:DEFNEX_WORKER_TARGET}"]
+              labels:
+                namespace: local
+                service: defnex-worker
+          metric_relabel_configs:
+            - source_labels: [__name__]
+              regex: "defnex_.+"
+              action: keep
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 128
+    spike_limit_mib: 32
+  batch:
+    timeout: 1s
+exporters:
+  otlphttp/defnex:
+    endpoint: ${env:DEFNEX_OTLP_ENDPOINT}
+    retry_on_failure:
+      max_elapsed_time: 2m
+    sending_queue:
+      queue_size: 100
+service:
+  pipelines:
+    metrics:
+      receivers: [prometheus/defnex]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/defnex]

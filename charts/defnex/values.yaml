@@ -3,16 +3,93 @@ image:
   pullPolicy: IfNotPresent
   tag: "0.1.0"
 
+# Dedicated Secret with DEFNEX_DLQ_KEY for encrypted quarantine on worker storage.
+dlqKeySecret: ""
+
+# Dedicated Secret with DEFNEX_SNAPSHOT_KEY, used for staged PostgreSQL copies.
+snapshotKeySecret: ""
+
+# Managed job PostgreSQL passwords only. Use 1..86400 to enable polling.
+pgPasswordRefreshSeconds: 0
+
+# Optional management database. See docs/metadata-deployment.md for setup and upgrades.
+metadataPostgres:
+  mode: disabled  # disabled | bundled | external
+  existingSecret: ""  # app-password, plus postgres-password for bundled mode
+  bundled:
+    image: postgres:16-alpine
+    storageClass: ""
+    size: 5Gi
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+  external:
+    host: ""
+    port: 5432
+    database: defnex
+    user: defnex
+    passwordKey: app-password # set to password for a CloudNativePG application Secret
+    tls: true
+    caSecret: ""  # optional Secret with key ca.crt
+
+# Set a dedicated Secret name to export archived logs from the managed UI.
+# See docs/metadata-deployment.md for the DEFNEX_ARCHIVE_S3_* keys.
+archiveS3:
+  existingSecret: ""
+  caSecret: ""  # optional Secret with key ca.crt
+
+# Separate exporter. Capture starts only after "metadata siem enable".
+siem:
+  existingSecret: ""  # DEFNEX_SIEM_URL and hmac-key
+  token: false  # also mount a bearer token from key token
+  privateCA: false  # also trust ca.crt
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+
+# Opt-in logical backups. Build Dockerfile target "backup", then provide a
+# dedicated Secret with DEFNEX_BACKUP_S3_* credentials. See metadata-deployment.md.
+metadataBackup:
+  enabled: false
+  schedule: "0 2 * * *"
+  image: ""  # e.g. registry.internal/defnex-backup:0.1.0
+  existingSecret: ""
+  caSecret: ""
+  agent:
+    enabled: false
+    recoverySecret: ""  # separate empty recovery database, TLS required
+    caSecret: ""  # optional recovery CA, key ca.crt
+  scratchSize: 10Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+
 # Control Plane UI Pod
 controlPlane:
   enabled: true
   replicaCount: 1
   autoStart: false
+  credentialSecret: ""  # Managed workspace bindings for this UI only
   auth:
     enabled: false
     localUser: "admin"
+    scopesSecret: ""  # DEFNEX_UI_SCOPES JSON
+    sessionSecret: ""  # DEFNEX_SESSION_SECRET
+    loginLimitIp: 60
+    loginLimitUser: 10
+    allowedNetworks: []
+    deniedNetworks: []
+    trustedProxies: []
+    passwordSecret: ""  # optional UI-only Secret with key DEFNEX_UI_PASSWORD
+    oidcSecret: ""  # UI-only OIDC settings and subject roles, see docs/enterprise-controls.md
     ldapUrl: ""
     ldapBindDnTemplate: ""
+    # Map full memberOf DNs to a list of console roles and/or individual permissions.
+    # "CN=Support,OU=Groups,DC=corp,DC=local": ["viewer", "job.stop"]
+    ldapGroupPermissions: {}
   service:
     type: ClusterIP
     port: 8080
@@ -46,11 +123,24 @@ prometheus:
     enabled: false
     additionalLabels: {}
     unavailableFor: 5m
+    sla:
+      enabled: false
+      window: 30d
+      targetRatio: 0.999
+      freshSeconds: 60
+      lagSeconds: 30
+      writeSeconds: 60
+      queueFillRatio: 0.9
     window: 10m
   serviceMonitor:
     enabled: false
     interval: 15s
     additionalLabels: {}
+
+grafana:
+  dashboards: false
+  dashboardLabels:
+    grafana_dashboard: "1"
 
 # Sensitive credentials stored in Kubernetes Secret (never in ConfigMap).
 existingSecret: ""

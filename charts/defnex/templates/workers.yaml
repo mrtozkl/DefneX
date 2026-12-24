@@ -1,5 +1,12 @@
 {{- $root := . -}}
+{{- $pg := .Values.metadataPostgres | default dict -}}
+{{- $metadataEnv := include "defnex.metadataEnv" . -}}
+{{- $metadataCA := and (eq $pg.mode "external") $pg.external.caSecret -}}
 {{- range $job := .Values.workspace.jobs }}
+{{- $creds := $job.credentialSecret -}}
+{{- if and $creds (eq $creds $root.Values.controlPlane.credentialSecret) }}
+{{- fail "Separate worker and UI credentialSecret values" }}
+{{- end }}
 {{- $jobSlug := $job.job_id | lower | replace "_" "-" | trunc 48 | trimSuffix "-" -}}
 {{- $resName := printf "%s-job-%s" (include "defnex.fullname" $root) $jobSlug -}}
 ---
@@ -53,6 +60,7 @@ spec:
         app.kubernetes.io/component: worker
         defnex.io/job: {{ $jobSlug | quote }}
     spec:
+      enableServiceLinks: false
       securityContext:
         fsGroup: 10001
         runAsNonRoot: true
@@ -69,6 +77,28 @@ spec:
             - {{ $job.job_id | quote }}
             - "--metrics-bind"
             - "0.0.0.0:{{ $root.Values.prometheus.metricsPort }}"
+          env:
+            {{- include "defnex.pgRefreshEnv" $root | nindent 12 }}
+            {{- if $creds }}
+            {{- include "defnex.credentialEnv" (dict "root" $root "name" $creds) | nindent 12 }}
+            {{- end }}
+            {{- with $metadataEnv }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $root.Values.snapshotKeySecret }}
+            - name: DEFNEX_SNAPSHOT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: DEFNEX_SNAPSHOT_KEY
+            {{- end }}
+            {{- with $root.Values.dlqKeySecret }}
+            - name: DEFNEX_DLQ_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: DEFNEX_DLQ_KEY
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "defnex.secretName" $root }}
@@ -89,6 +119,16 @@ spec:
             initialDelaySeconds: 3
             periodSeconds: 10
           volumeMounts:
+            {{- if $creds }}
+            - name: providers
+              mountPath: /etc/defnex/providers
+              readOnly: true
+            {{- end }}
+            {{- if $metadataCA }}
+            - name: metadata-ca
+              mountPath: /etc/defnex/metadata
+              readOnly: true
+            {{- end }}
             - name: config
               mountPath: /etc/defnex/defnex.toml
               subPath: defnex.toml
@@ -100,6 +140,20 @@ spec:
             {{- toYaml $job.resources | nindent 12 }}
           {{- end }}
       volumes:
+        {{- if $creds }}
+        - name: providers
+          secret:
+            secretName: {{ $creds | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if $metadataCA }}
+        - name: metadata-ca
+          secret:
+            secretName: {{ $metadataCA | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         - name: config
           configMap:
             name: {{ include "defnex.fullname" $root }}-config

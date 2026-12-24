@@ -1,4 +1,23 @@
 {{- $alerts := .Values.prometheus.alerts -}}
+{{- $sla := $alerts.sla -}}
+{{- if $sla.enabled -}}
+{{- if not $alerts.enabled -}}
+{{- fail "SLA rules require prometheus.alerts.enabled" -}}
+{{- end -}}
+{{- range $ratio := list $sla.targetRatio $sla.queueFillRatio -}}
+{{- if or (not (regexMatch "^(0[.][0-9]+|1([.]0+)?)$" (toString $ratio))) (le (float64 $ratio) 0.0) -}}
+{{- fail "SLA ratios must be greater than 0 and at most 1" -}}
+{{- end -}}
+{{- end -}}
+{{- if not (regexMatch "^[1-9][0-9]*[hdw]$" $sla.window) -}}
+{{- fail "SLA window must be a positive number of hours, days or weeks" -}}
+{{- end -}}
+{{- range $seconds := list $sla.lagSeconds $sla.writeSeconds $sla.freshSeconds -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" (toString $seconds)) -}}
+{{- fail "SLA durations require positive whole seconds" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- if $alerts.enabled -}}
 {{- $jobs := list -}}
 {{- range $job := .Values.workspace.jobs -}}
@@ -6,7 +25,8 @@
 {{- $jobs = append $jobs $job -}}
 {{- end -}}
 {{- end -}}
-{{- if $jobs }}
+{{- $logAlerts := and .Values.controlPlane.enabled (ne .Values.metadataPostgres.mode "disabled") -}}
+{{- if or $jobs $logAlerts }}
 apiVersion: monitoring.coreos.com/v1
 kind: PrometheusRule
 metadata:
@@ -20,11 +40,131 @@ spec:
   groups:
     - name: {{ include "defnex.fullname" . }}.replication
       rules:
+        {{- if $logAlerts }}
+        {{- $ui := printf "%s-ui" (include "defnex.fullname" .) }}
+        {{- $scope := printf "namespace=%q,service=%q" .Release.Namespace $ui }}
+        - alert: DefnexLogStorageHigh
+          expr: >-
+            max(defnex_log_storage_warning{ {{ $scope }} }) == 1
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            service: {{ $ui | quote }}
+          annotations:
+            summary: "Combined live and archived log storage reached the configured warning size."
+        - alert: DefnexLogArchiveUnhealthy
+          expr: >-
+            (max(defnex_log_monitor_up{ {{ $scope }} }) or vector(0)) == 0
+            or max(defnex_log_archive_failed{ {{ $scope }} }) == 1
+            or max(defnex_log_archive_overdue{ {{ $scope }} }) == 1
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            service: {{ $ui | quote }}
+          annotations:
+            summary: "Check console monitoring, database availability and the latest archive attempt."
+        - alert: DefnexLogCleanupFailed
+          expr: >-
+            max(defnex_log_cleanup_failed{ {{ $scope }} }) == 1
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            service: {{ $ui | quote }}
+          annotations:
+            summary: "Check PostgreSQL archive cleanup, the destination and the verified object."
+        {{- if .Values.siem.existingSecret }}
+        - alert: DefnexSiemDelayed
+          expr: >-
+            max(defnex_siem_oldest_pending_seconds{ {{ $scope }} }) > 300
+            or max(defnex_siem_paused{ {{ $scope }} }) == 1
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            service: {{ $ui | quote }}
+          annotations:
+            summary: "Audit forwarding is paused or the oldest pending event is over five minutes old."
+        {{- end }}
+        {{- if and .Values.archiveS3 .Values.archiveS3.existingSecret }}
+        - alert: DefnexLogExportFailed
+          expr: >-
+            max(defnex_log_export_failed{ {{ $scope }} }) == 1
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: warning
+            namespace: {{ .Release.Namespace | quote }}
+            service: {{ $ui | quote }}
+          annotations:
+            summary: "Check the S3 archive settings and the latest log export in the console."
+        {{- end }}
+        {{- end }}
         {{- range $job := $jobs }}
         {{- $slug := $job.job_id | lower | replace "_" "-" | trunc 48 | trimSuffix "-" }}
         {{- $service := printf "%s-job-%s" (include "defnex.fullname" $) $slug }}
         {{- $scope := printf "namespace=%q,service=%q" $.Release.Namespace $service }}
         {{- if ne (dig "engine" "snapshot_mode" "cdc_only" $job) "initial_only" }}
+        {{- if $sla.enabled }}
+        - record: defnex:worker_available
+          expr: >-
+            max(defnex_pipeline_up{ {{ $scope }} } and (time() - timestamp(defnex_pipeline_up{ {{ $scope }} }) < {{ $sla.freshSeconds }})) or vector(0)
+          labels:
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+        - record: defnex:availability_ratio
+          expr: >-
+            avg_over_time(defnex:worker_available{ {{ $scope }} }[{{ $sla.window }}])
+          labels:
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+        - record: defnex:sla_target_ratio
+          expr: >-
+            vector({{ $sla.targetRatio }})
+          labels:
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+        - alert: DefnexAvailabilityBelowSLA
+          expr: >-
+            defnex:availability_ratio{ {{ $scope }} } < {{ $sla.targetRatio }} and count_over_time(defnex:worker_available{ {{ $scope }} }[{{ $sla.window }}]) >= 30
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: warning
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+          annotations:
+            summary: "Worker availability is below the rolling SLA target."
+        - alert: DefnexReplicationLagHigh
+          expr: >-
+            max(defnex_replication_lag_seconds{ {{ $scope }} } and (time() - defnex_last_write_timestamp_seconds{ {{ $scope }} } < {{ $sla.freshSeconds }})) > {{ $sla.lagSeconds }}
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: warning
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+          annotations:
+            summary: "Recent target writes have sustained replication lag."
+        - alert: DefnexQueueSaturated
+          expr: >-
+            max(defnex_queue_fill_ratio{ {{ $scope }} }) >= {{ $sla.queueFillRatio }}
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: warning
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+          annotations:
+            summary: "The source queue remains near capacity. Check target throughput."
+        - alert: DefnexWriteStalled
+          expr: >-
+            max(defnex_write_in_progress_seconds{ {{ $scope }} }) > {{ $sla.writeSeconds }}
+          for: {{ $alerts.unavailableFor | quote }}
+          labels:
+            severity: critical
+            namespace: {{ $.Release.Namespace | quote }}
+            service: {{ $service | quote }}
+          annotations:
+            summary: "A target write or its retries have stalled."
+        {{- end }}
         - alert: DefnexWorkerUnavailable
           expr: >-
             (max(defnex_pipeline_up{ {{ $scope }} }) or vector(0)) == 0

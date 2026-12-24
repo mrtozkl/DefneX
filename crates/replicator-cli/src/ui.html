@@ -30,6 +30,7 @@
           <svg><use href="#mark" /></svg>Defne<span>X</span>
         </div>
         <nav id="nav" aria-label="Control plane"></nav>
+        <button id="manageSessions" class="plain" hidden>Active sessions</button>
         <div class="account">
           <div id="avatar"></div>
           <div class="grow"><strong id="user"></strong><small id="provider"></small></div>
@@ -50,6 +51,10 @@
           <button id="save">Save changes</button>
         </header>
         <main>
+          <div id="versionConflict" role="alert" hidden>
+            <span>The saved workspace changed. Your copy is still open. Review Versions before reloading.</span>
+            <button data-action="reloadWorkspace">Reload workspace</button>
+          </div>
           <div id="notice" role="status" hidden></div>
           <div class="heading">
             <div>
@@ -75,12 +80,186 @@
             </div>
             <div id="network"></div>
           </section>
+          <section id="operations" class="panel" hidden>
+            <form id="opsForm" autocomplete="off"></form>
+            <div class="bar"><h2 id="opsSummary" role="status"></h2></div>
+            <div id="opsRows"></div>
+          </section>
+          <section id="backups" hidden>
+            <p id="backupMessage" role="status"></p>
+            <div class="panel">
+              <div class="bar">
+                <h2>Management PostgreSQL</h2>
+                <span class="state" id="agentState"></span>
+                <div class="grow"></div>
+                <button type="button" class="primary" id="backupNow" hidden>Back up now</button>
+              </div>
+              <dl id="backupSummary"></dl>
+            </div>
+            <form class="panel" id="restoreForm" hidden autocomplete="off">
+              <div class="bar"><h2>Restore into an empty database</h2></div>
+              <div class="fieldset">
+                <p class="wide" id="restoreDetails"></p>
+                <label>Type the recovery database name<input id="restoreName" required spellcheck="false" /></label>
+                <div class="actions"><button type="button" id="cancelRestore">Cancel</button>
+                  <button type="submit" class="danger" id="queueRestore" disabled>Review restore</button></div>
+              </div>
+            </form>
+            <div class="panel">
+              <div class="bar"><h2>Backup and recovery history</h2>
+                <div class="grow"></div>
+                <select id="backupFilter" aria-label="Filter backup operations">
+                  <option value="">All operations</option><option value="backup">Backups</option>
+                  <option value="verify">Verification</option><option value="restore">Restores</option>
+                </select>
+              </div>
+              <ul id="backupHistory"></ul>
+            </div>
+          </section>
+          <section id="retention" hidden>
+            <p id="retentionMessage" role="status" hidden></p>
+            <div id="retentionData" hidden>
+              <form id="retentionForm" class="panel" autocomplete="off">
+                <div class="bar">
+                  <h2>Retention policy</h2>
+                  <small id="policyVersion"></small>
+                  <div class="grow"></div>
+                  <label class="check"><input name="enabled" type="checkbox" />Automatic archiving</label>
+                </div>
+                <div class="fieldset">
+                  <label>Keep audit events live (days)
+                    <input name="audit_days" type="number" min="1" max="36500" required />
+                  </label>
+                  <label>Keep finished runs live (days)
+                    <input name="run_days" type="number" min="1" max="36500" required />
+                  </label>
+                  <label>Run every (minutes)
+                    <input name="interval_minutes" type="number" min="1" max="10080" required />
+                  </label>
+                  <label>Batch limit per category
+                    <input name="batch_size" type="number" min="1" max="10000" required />
+                  </label>
+                  <label class="wide">Combined storage warning (MiB)
+                    <input name="warn_mib" type="number" min="1" max="1048576" required />
+                  </label>
+                  <p class="wide">Active runs and the latest run of each pipeline stay live. Worker logs move with their runs into the PostgreSQL archive.</p>
+                </div>
+                <div id="retentionControls" hidden>
+                  <p id="policyPreview" role="status"></p>
+                  <div class="actions">
+                    <button type="submit">Preview</button>
+                    <button type="button" class="primary" id="policySave">Save policy</button>
+                    <button type="button" id="archiveBatch">Archive one batch</button>
+                  </div>
+                </div>
+              </form>
+              <div class="panel" id="retentionStatus">
+                <div class="bar">
+                  <h2>Log storage</h2>
+                  <div class="grow"></div>
+                  <span id="policyState" class="state"></span>
+                </div>
+                <div id="retentionStorage"></div>
+                <p id="storageWarning" class="error" role="alert" hidden></p>
+                <dl>
+                  <dt>Last maintenance</dt>
+                  <dd id="lastMaintenance"></dd>
+                  <dt>Last batch</dt>
+                  <dd id="lastBatch"></dd>
+                  <dt>Next scheduled run</dt>
+                  <dd id="nextMaintenance"></dd>
+                </dl>
+                <p id="maintenanceError" class="error" role="alert" hidden></p>
+              </div>
+              <section class="panel" id="externalArchive" aria-labelledby="externalTitle">
+                <div class="bar">
+                  <h2 id="externalTitle">External archive</h2>
+                  <span id="externalState" class="state"></span>
+                  <div class="grow"></div>
+                  <button type="button" id="exportBatch" hidden>Export one batch</button>
+                </div>
+                <p id="externalSetup" hidden>Set <code>DEFNEX_ARCHIVE_S3_BUCKET</code> and credentials on the console server.
+                  For MinIO, also set <code>DEFNEX_ARCHIVE_S3_ENDPOINT</code>.</p>
+                <dl id="externalStats" hidden>
+                  <div><dt>Pending audit events</dt><dd id="pendingAudit"></dd></div>
+                  <div><dt>Pending runs</dt><dd id="pendingRuns"></dd></div>
+                  <div><dt>Verified objects</dt><dd id="verifiedObjects"></dd></div>
+                  <div><dt>Verified records</dt><dd id="verifiedRecords"></dd></div>
+                  <div><dt>Compressed size</dt><dd id="verifiedBytes"></dd></div>
+                  <div><dt>Last verification</dt><dd id="lastVerification"></dd></div>
+                </dl>
+                <p id="externalError" class="error" role="alert" hidden></p>
+                <p id="externalNote" hidden></p>
+              </section>
+              <form class="panel" id="cleanupForm" aria-labelledby="cleanupTitle" autocomplete="off" hidden>
+                <div class="bar">
+                  <h2 id="cleanupTitle">PostgreSQL archive cleanup</h2>
+                  <span id="cleanupState" class="state"></span>
+                </div>
+                <div class="fieldset">
+                  <p class="wide">Cleanup permanently deletes eligible records from the PostgreSQL archive. The retention period starts when records enter the archive. Each batch rechecks one object and keeps the S3 or MinIO copy.</p>
+                  <label>Keep archived records (days)
+                    <input type="number" id="cleanupDays" min="1" max="36500" required />
+                  </label>
+                  <label class="check"><input id="cleanupEnabled" type="checkbox" />Automatic cleanup</label>
+                  <p class="wide" id="cleanupNote"></p>
+                </div>
+                <dl id="cleanupStats">
+                  <div><dt>Last cleanup</dt><dd id="cleanupLast"></dd></div>
+                  <div><dt>Records deleted</dt><dd id="cleanupDeleted"></dd></div>
+                  <div><dt>Next cleanup</dt><dd id="cleanupNext"></dd></div>
+                </dl>
+                <p id="cleanupError" class="error" role="alert" hidden></p>
+                <div id="cleanupControls" hidden>
+                  <p id="cleanupPreview" role="status"></p>
+                  <div class="actions">
+                    <button type="submit">Preview cleanup</button>
+                    <button type="button" id="cleanupSave" class="primary">Save cleanup</button>
+                    <button type="button" id="cleanupRun" class="danger">Delete one batch</button>
+                  </div>
+                </div>
+              </form>
+              <section class="panel" id="legalHolds" aria-labelledby="holdsTitle" hidden>
+                <div class="bar">
+                  <h2 id="holdsTitle">Legal holds</h2>
+                  <span class="state" id="holdCount"></span>
+                </div>
+                <p>Holds protect matching records from PostgreSQL cleanup until released. Archiving and exports continue. Manage object retention separately in S3 or MinIO.</p>
+                <form id="holdForm" class="fieldset" autocomplete="off" hidden>
+                  <label>Scope
+                    <select id="holdScope">
+                      <option value="all">All records</option>
+                      <option value="audit">Audit events</option>
+                      <option value="runs">Runs and worker logs</option>
+                      <option value="job">One pipeline</option>
+                    </select>
+                  </label>
+                  <label>Case reference
+                    <input id="caseRef" required maxlength="80" pattern="[A-Za-z0-9._\-]+" placeholder="CASE-123" aria-describedby="caseHint" />
+                  </label>
+                  <small class="wide" id="caseHint">Use a case ID only, up to 80 letters (A–Z), digits, dots, hyphens or underscores.</small>
+                  <label class="wide" id="holdJobField" hidden>Pipeline ID
+                    <input id="holdJob" list="holdPipelines" aria-describedby="holdJobHint" required disabled />
+                    <datalist id="holdPipelines"></datalist>
+                    <small id="holdJobHint">Protects runs, worker logs and audit events that reference this pipeline ID.</small>
+                  </label>
+                  <div class="actions wide"><button type="submit">Place hold</button></div>
+                </form>
+                <ul id="activeHolds" aria-label="Active legal holds"></ul>
+              </section>
+            </div>
+          </section>
           <section id="list" class="panel">
             <div class="bar">
               <h2 id="listTitle"></h2>
               <span id="count"></span>
               <div class="grow"></div>
+              <select id="logSource" aria-label="Record source" hidden>
+                <option value="live">Live</option>
+                <option value="archive">Archive</option>
+              </select>
               <label class="search"><input type="search" id="search" aria-label="Search" /></label>
+              <select id="auditAction" aria-label="Filter by action" hidden></select>
               <select id="filter" aria-label="Filter"></select>
             </div>
             <div id="rows"></div>
@@ -93,7 +272,7 @@
             </div>
             <pre id="raw"></pre>
           </section>
-          <footer><span id="update"></span><span>DefneX CDC</span></footer>
+          <footer><span id="update"></span><span id="policyUpdated" hidden></span><span>DefneX CDC</span></footer>
         </main>
       </div>
     </div>
@@ -115,6 +294,7 @@
         <label>Password<input required name="password" type="password" autocomplete="current-password" /></label>
         <p class="error" id="loginError" role="alert"></p>
         <button class="primary">Sign in</button>
+        <button class="primary" id="oidcLogin" type="button" hidden>Sign in with SSO</button>
       </form>
     </section>
     <dialog id="drawer" aria-labelledby="drawerTitle">
@@ -129,7 +309,17 @@
         <div class="bar" id="buttons"></div>
       </form>
     </dialog>
-    <dialog id="confirm" aria-labelledby="question">
+    <dialog id="sessionDialog" aria-labelledby="sessionHeading">
+      <div class="bar">
+        <h2 id="sessionHeading">Active sessions</h2>
+        <div class="grow"></div>
+        <button id="sessionRefresh">Refresh</button>
+        <button id="sessionClose">Close</button>
+      </div>
+      <p id="sessionMessage" role="status"></p>
+      <ul id="sessionList"></ul>
+    </dialog>
+    <dialog id="confirm" aria-labelledby="question" aria-describedby="reason">
       <h2 id="question"></h2>
       <p id="reason"></p>
       <div class="actions"><button id="no">Cancel</button><button id="yes" class="danger"></button></div>

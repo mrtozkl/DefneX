@@ -266,6 +266,74 @@ impl XidTransactionBuffer {
             .unwrap_or(fallback_scn)
     }
 
+    /// Use the COMMIT redo record to order transactions, even when multiple
+    /// transactions share a commit SCN or their DML positions interleave.
+    pub(super) fn committed_rows(
+        &mut self,
+        mut row: LogMinerRow,
+        checkpoint: Option<&SourcePosition>,
+        seq: &mut u64,
+        require_catalog: bool,
+    ) -> Result<Vec<CdcEvent>> {
+        let scn = row.commit_scn.filter(|v| *v > 0).unwrap_or(row.scn);
+        row.commit_scn = Some(scn);
+        let marker = format!("commit:{}", row.rs_id);
+        let ssn = row.ssn;
+        if let Some(SourcePosition::OracleScn {
+            commit_scn,
+            rs_id,
+            ssn: old_ssn,
+            ..
+        }) = checkpoint
+        {
+            if (scn, marker.as_str(), ssn) <= (*commit_scn, rs_id.as_str(), *old_ssn) {
+                self.active_txs.remove(&row.xid);
+                return Ok(Vec::new());
+            }
+        }
+        let mut events = self.process_row(row, None, seq)?;
+        for event in &mut events {
+            let pk = self.lookup_pk(&event.entity);
+            if (require_catalog && pk.is_none())
+                || event.key.fields.is_empty()
+                || pk.is_some_and(|cols| cols.iter().any(|c| !event.key.fields.contains_key(c)))
+                || event
+                    .key
+                    .fields
+                    .values()
+                    .any(|v| matches!(v, CanonicalValue::Null))
+            {
+                return Err(ReplicatorError::protocol(
+                    "incomplete Oracle primary key in redo",
+                ));
+            }
+            if let ChangeOp::Update { before, .. } = &event.op {
+                for (col, value) in &event.key.fields {
+                    let original = before.as_ref().and_then(|old| {
+                        old.iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(col))
+                            .map(|(_, v)| v)
+                    });
+                    if original != Some(value) {
+                        return Err(ReplicatorError::fatal(
+                            "Oracle key change or missing before image requires reconciliation",
+                        ));
+                    }
+                }
+            }
+            if let SourcePosition::OracleScn {
+                rs_id,
+                ssn: operation,
+                ..
+            } = &mut event.position
+            {
+                rs_id.clone_from(&marker);
+                *operation = ssn;
+            }
+        }
+        Ok(events)
+    }
+
     pub fn process_row(
         &mut self,
         row: LogMinerRow,

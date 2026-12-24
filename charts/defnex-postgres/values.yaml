@@ -1,0 +1,18 @@
+# Install as a separate release. The release name becomes the Cluster name.
+image: ghcr.io/cloudnative-pg/postgresql:16
+storage:
+  size: 20Gi
+  storageClass: ""
+# Pick topology.kubernetes.io/zone only when three schedulable zones are available.
+topologyKey: kubernetes.io/hostname
+archive:
+  destination: "" # s3://bucket/unique-prefix/
+  existingSecret: "" # ACCESS_KEY_ID and SECRET_ACCESS_KEY
+  endpoint: "" # optional HTTPS origin for a custom S3 service
+  caSecret: "" # optional ca.crt
+  schedule: "0 0 2 * * *" # six fields, including seconds
+# Restore only into a separate new release. A recovery cluster reads the source
+# repository but does not archive into it or create a scheduled backup.
+recovery:
+  source: ""
+  targetTime: "" # quoted UTC, e.g. "2026-01-02 03:04:05+00"

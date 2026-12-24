@@ -1,5 +1,7 @@
 # Upgrading DefneX
 
+When using [management PostgreSQL](../README.md#management-postgresql), back up the dedicated database separately with all writers stopped. Verify each central cursor with `defnex metadata checkpoint --job JOB_ID`. The offline check below covers local files only and may see stale pre-migration files. Follow the [checkpoint migration and rollback procedure](../README.md#migrate-file-checkpoints) when switching storage backends.
+
 A replacement binary can only reuse files that survive the replacement. Keep the service working directory, configuration path, job IDs, checkpoint paths, environment and mounts stable. Keep the old binary or image digest until the new version has passed the checks below.
 
 ## Before switching versions
@@ -35,7 +37,7 @@ No database connection is made. The check cannot establish source log retention,
 
 **Docker.** The default image uses a workspace named `/etc/defnex/pipeline.toml`, local secrets at `/etc/defnex/secrets.env`, and working directory `/var/lib/defnex`. Reattach both persistent directories to the replacement container, plus any custom paths. The UI needs writable directories for atomic renames. Individual file mounts and read-only ConfigMaps are unsuitable for UI saves. If files are still in the old container's writable layer, copy them out and verify them before removing the container. A fresh volume will not contain the old files.
 
-**Helm.** Keep the release name, namespace, job IDs, PVCs, storage settings and Secret references stable. The chart's ConfigMap is read-only. Manage that workspace through Helm values or `workspace.rawToml`. Back up the actual release values and Secrets privately and snapshot the PVCs. Compare rendered settings and claim names before upgrading. For an image-only upgrade with the same chart settings, use `helm upgrade RELEASE ./charts/defnex -n NAMESPACE --reuse-values --set-string image.tag=NEW_TAG`. Check each worker against its own mounted volume. UI jobs and independent workers must not both run the same pipeline.
+**Helm.** Keep the release name, namespace, job IDs, PVCs, storage settings and Secret references stable. The chart's ConfigMap is read-only. In file mode, manage the workspace through Helm values or `workspace.rawToml`. With management PostgreSQL, the ConfigMap seeds the first revision. Use [versioned publication and rollback](metadata-operations.md) for later changes and provision credential references on each pod. Back up the actual release values and Secrets privately and snapshot the PVCs. Compare rendered settings and claim names before upgrading. For an image-only upgrade with the same chart settings, use `helm upgrade RELEASE ./charts/defnex -n NAMESPACE --reuse-values --set-string image.tag=NEW_TAG`. Check each worker against its own mounted volume. UI jobs and independent workers must not both run the same pipeline.
 
 The chart marks checkpoint claims with `helm.sh/resource-policy: keep`. First deploy the annotation with all existing claims present. A previous chart revision cannot protect a claim removed in that same upgrade. Retained claims can outlive the release and require manual management. Disabled persistence, deleted storage or an ephemeral volume cannot be recovered by an application update.
 

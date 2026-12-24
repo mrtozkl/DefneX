@@ -2,3 +2,8 @@ target/
 .git/
 charts/
 *.md
+*.env
+.env*
+**/*.env
+**/.env*
+deployment/observability/secrets/

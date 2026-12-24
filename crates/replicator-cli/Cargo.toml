@@ -9,21 +9,33 @@ name = "defnex"
 path = "src/main.rs"
 
 [dependencies]
+async-trait.workspace = true
+base64 = "0.22"
+jsonwebtoken = { version = "10", default-features = false, features = ["aws_lc_rs"] }
+reqwest.workspace = true
+url = "2"
+tokio-postgres.workspace = true
 replicator-core.workspace = true
 replicator-engine.workspace = true
 replicator-connectors.workspace = true
 axum.workspace = true
+chrono.workspace = true
 clap.workspace = true
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 getrandom = "0.3"
 hex.workspace = true
 hmac.workspace = true
+ipnet = "2"
+ldap3 = { version = "0.12", default-features = false, features = ["tls-native"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 tempfile = "3"
 toml.workspace = true
 tokio.workspace = true
-tokio-native-tls.workspace = true
 tokio-util = { workspace = true, features = ["io"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
+
+[dev-dependencies]
+aws-lc-rs = "1"
