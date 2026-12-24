@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow_array::builder::{BooleanBuilder, Float64Builder, Int64Builder, StringBuilder};
-use arrow_array::{Array, ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray};
+use arrow_array::{
+    Array, ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray,
+};
 use arrow_schema::{DataType, Field, Schema};
 use bytes::Bytes;
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -153,8 +155,8 @@ pub fn decode_parquet_to_events(
     let mut out = Vec::new();
 
     for batch_res in reader {
-        let batch = batch_res
-            .map_err(|e| ReplicatorError::fatal(format!("Parquet read error: {e}")))?;
+        let batch =
+            batch_res.map_err(|e| ReplicatorError::fatal(format!("Parquet read error: {e}")))?;
         let schema = batch.schema();
 
         for row_idx in 0..batch.num_rows() {
@@ -228,7 +230,10 @@ fn infer_col_kind(v: &CanonicalValue) -> ColKind {
 fn widen_kind(a: ColKind, b: ColKind) -> ColKind {
     if a == b {
         a
-    } else if matches!((a, b), (ColKind::Int64, ColKind::Float64) | (ColKind::Float64, ColKind::Int64)) {
+    } else if matches!(
+        (a, b),
+        (ColKind::Int64, ColKind::Float64) | (ColKind::Float64, ColKind::Int64)
+    ) {
         ColKind::Float64
     } else {
         ColKind::Utf8

@@ -10,7 +10,9 @@ use replicator_core::{
     MongoTargetConfig, MssqlTargetConfig, OracleTargetConfig, PostgresTargetConfig, SchemaMapper,
     TableMappingConfig, TargetConfig, TargetWriter, TlsConfig,
 };
-use replicator_engine::{FileCheckpointStore, PipelineRunOptions, PipelineRunner, PipelineStopReason};
+use replicator_engine::{
+    FileCheckpointStore, PipelineRunOptions, PipelineRunner, PipelineStopReason,
+};
 use replicator_tests::{
     build_canonical_harness_source, lookup_ci, print_coverage_summary, probe_all_live_endpoints,
     report_coverage, CoverageEntry, CoverageMode, LiveProbeResult, RecordingTargetWriter,
@@ -64,7 +66,8 @@ fn build_live_target_config(probe: &LiveProbeResult) -> Option<TargetConfig> {
             tls: TlsConfig::default(),
         })),
         EngineKind::Mssql => {
-            let (host, port, database, username, password) = parse_kv_dsn(raw, 1433, "master", "sa");
+            let (host, port, database, username, password) =
+                parse_kv_dsn(raw, 1433, "master", "sa");
             Some(TargetConfig::Mssql(MssqlTargetConfig {
                 host,
                 port,
@@ -154,10 +157,7 @@ fn parse_oracle_dsn(
     default_service: &str,
     default_user: &str,
 ) -> (String, u16, String, String, String) {
-    let trimmed = raw
-        .trim()
-        .strip_prefix("oracle://")
-        .unwrap_or(raw.trim());
+    let trimmed = raw.trim().strip_prefix("oracle://").unwrap_or(raw.trim());
     let (creds, host_part) = trimmed
         .rsplit_once('@')
         .map(|(c, h)| (Some(c), h))
@@ -218,11 +218,31 @@ async fn probe_live_databases_and_run_end_to_end_with_clean_harness_fallback() {
     }
 
     let pairs = [
-        (EngineKind::Postgres, EngineKind::Oracle, "live_or_harness_r2r_pg_oracle"),
-        (EngineKind::MongoDb, EngineKind::Couchbase, "live_or_harness_d2d_mongo_cb"),
-        (EngineKind::Mssql, EngineKind::MongoDb, "live_or_harness_r2d_mssql_mongo"),
-        (EngineKind::Oracle, EngineKind::Postgres, "live_or_harness_r2r_oracle_pg"),
-        (EngineKind::Couchbase, EngineKind::Mssql, "live_or_harness_d2r_cb_mssql"),
+        (
+            EngineKind::Postgres,
+            EngineKind::Oracle,
+            "live_or_harness_r2r_pg_oracle",
+        ),
+        (
+            EngineKind::MongoDb,
+            EngineKind::Couchbase,
+            "live_or_harness_d2d_mongo_cb",
+        ),
+        (
+            EngineKind::Mssql,
+            EngineKind::MongoDb,
+            "live_or_harness_r2d_mssql_mongo",
+        ),
+        (
+            EngineKind::Oracle,
+            EngineKind::Postgres,
+            "live_or_harness_r2r_oracle_pg",
+        ),
+        (
+            EngineKind::Couchbase,
+            EngineKind::Mssql,
+            "live_or_harness_d2r_cb_mssql",
+        ),
     ];
 
     let dir = TestTempDir::new("live_containers");
@@ -240,7 +260,11 @@ async fn probe_live_databases_and_run_end_to_end_with_clean_harness_fallback() {
             unflatten_dot_paths: true,
             ..Default::default()
         };
-        let mapper = Arc::new(SchemaMapper::new(src_engine, dst_engine, vec![mapping.clone()]));
+        let mapper = Arc::new(SchemaMapper::new(
+            src_engine,
+            dst_engine,
+            vec![mapping.clone()],
+        ));
         let mut source = build_canonical_harness_source(src_engine, Arc::clone(&mapper));
 
         let target_probe = probe_map.get(&dst_engine).expect("probe exists");
@@ -330,7 +354,8 @@ async fn live_s3_parquet_roundtrip_when_configured() {
         println!("[COVERAGE] test=live_s3_parquet_roundtrip source=s3 target=s3 mode=HARNESS (REPLICATOR_LIVE_S3_ENDPOINT not set)");
         return;
     };
-    let bucket = std::env::var("REPLICATOR_LIVE_S3_BUCKET").unwrap_or_else(|_| "defnex-lake".to_string());
+    let bucket =
+        std::env::var("REPLICATOR_LIVE_S3_BUCKET").unwrap_or_else(|_| "defnex-lake".to_string());
 
     let s3_cfg = replicator_core::S3TargetConfig {
         bucket: bucket.clone(),
@@ -350,7 +375,10 @@ async fn live_s3_parquet_roundtrip_when_configured() {
 
     let mut after = std::collections::BTreeMap::new();
     after.insert("id".to_string(), CanonicalValue::Int64(777));
-    after.insert("name".to_string(), CanonicalValue::String("DefneX-Parquet".to_string()));
+    after.insert(
+        "name".to_string(),
+        CanonicalValue::String("DefneX-Parquet".to_string()),
+    );
     after.insert("amount".to_string(), CanonicalValue::Float64(123.45));
 
     let pos = replicator_core::SourcePosition::PostgresLsn {
@@ -387,7 +415,10 @@ async fn live_s3_parquet_roundtrip_when_configured() {
         after.insert("id".into(), CanonicalValue::Int64(778));
     }
     batch.records.push(second);
-    let outcome = writer.apply_batch(&batch).await.expect("write live parquet batch to S3");
+    let outcome = writer
+        .apply_batch(&batch)
+        .await
+        .expect("write live parquet batch to S3");
     assert_eq!(outcome.applied_events, 2);
 
     let keys = writer
@@ -395,7 +426,8 @@ async fn live_s3_parquet_roundtrip_when_configured() {
         .await
         .expect("list live S3 objects");
     assert!(
-        keys.iter().any(|k| k.ends_with("batch_00000000000000000001.parquet")),
+        keys.iter()
+            .any(|k| k.ends_with("batch_00000000000000000001.parquet")),
         "expected parquet object in S3 listing, got {keys:?}"
     );
 

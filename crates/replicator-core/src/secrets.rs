@@ -31,9 +31,7 @@ pub fn resolve_placeholders(
         let resolved = if let Some(file_path) = expr.strip_prefix("file:") {
             let trimmed = file_path.trim();
             let content = std::fs::read_to_string(trimmed).map_err(|e| {
-                ReplicatorError::config(format!(
-                    "failed to read secret file '{trimmed}': {e}"
-                ))
+                ReplicatorError::config(format!("failed to read secret file '{trimmed}': {e}"))
             })?;
             content.trim_end_matches(['\r', '\n']).to_string()
         } else if let Some((var_name, default_val)) = expr.split_once(":-") {
@@ -59,10 +57,7 @@ pub fn resolve_placeholders(
     Ok(out)
 }
 
-fn resolve_opt(
-    field: &mut Option<String>,
-    lookup: &dyn Fn(&str) -> Option<String>,
-) -> Result<()> {
+fn resolve_opt(field: &mut Option<String>, lookup: &dyn Fn(&str) -> Option<String>) -> Result<()> {
     if let Some(val) = field.as_mut() {
         *val = resolve_placeholders(val, lookup)?;
     }
@@ -76,10 +71,7 @@ fn resolve_str(field: &mut String, lookup: &dyn Fn(&str) -> Option<String>) -> R
 
 impl PipelineConfig {
     /// Resolve `${VAR}` / `${file:...}` secret placeholders using a custom lookup function.
-    pub fn resolve_secrets_with(
-        &mut self,
-        lookup: &dyn Fn(&str) -> Option<String>,
-    ) -> Result<()> {
+    pub fn resolve_secrets_with(&mut self, lookup: &dyn Fn(&str) -> Option<String>) -> Result<()> {
         match &mut self.source {
             SourceConfig::Postgres(c) => {
                 resolve_opt(&mut c.connection_string, lookup)?;
@@ -207,10 +199,18 @@ impl PipelineConfig {
                 }
             }
             SourceConfig::Iceberg(c) => {
-                if c.catalog.client_secret.as_ref().is_some_and(|s| !s.is_empty()) {
+                if c.catalog
+                    .client_secret
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty())
+                {
                     c.catalog.client_secret = Some(MASKED_SECRET.to_string());
                 }
-                if c.catalog.bearer_token.as_ref().is_some_and(|s| !s.is_empty()) {
+                if c.catalog
+                    .bearer_token
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty())
+                {
                     c.catalog.bearer_token = Some(MASKED_SECRET.to_string());
                 }
                 if !c.s3.secret_access_key.is_empty() {
@@ -260,10 +260,18 @@ impl PipelineConfig {
                 }
             }
             TargetConfig::Iceberg(c) => {
-                if c.catalog.client_secret.as_ref().is_some_and(|s| !s.is_empty()) {
+                if c.catalog
+                    .client_secret
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty())
+                {
                     c.catalog.client_secret = Some(MASKED_SECRET.to_string());
                 }
-                if c.catalog.bearer_token.as_ref().is_some_and(|s| !s.is_empty()) {
+                if c.catalog
+                    .bearer_token
+                    .as_ref()
+                    .is_some_and(|s| !s.is_empty())
+                {
                     c.catalog.bearer_token = Some(MASKED_SECRET.to_string());
                 }
                 if !c.s3.secret_access_key.is_empty() {
@@ -449,11 +457,17 @@ impl PipelineConfig {
             }
             SourceConfig::S3(c) => {
                 if !c.access_key_id.is_empty() && !is_placeholder(&c.access_key_id) {
-                    secrets.insert("DEFNEX_SOURCE_S3_ACCESS_KEY".to_string(), c.access_key_id.clone());
+                    secrets.insert(
+                        "DEFNEX_SOURCE_S3_ACCESS_KEY".to_string(),
+                        c.access_key_id.clone(),
+                    );
                     c.access_key_id = "${DEFNEX_SOURCE_S3_ACCESS_KEY}".to_string();
                 }
                 if !c.secret_access_key.is_empty() && !is_placeholder(&c.secret_access_key) {
-                    secrets.insert("DEFNEX_SOURCE_S3_SECRET_KEY".to_string(), c.secret_access_key.clone());
+                    secrets.insert(
+                        "DEFNEX_SOURCE_S3_SECRET_KEY".to_string(),
+                        c.secret_access_key.clone(),
+                    );
                     c.secret_access_key = "${DEFNEX_SOURCE_S3_SECRET_KEY}".to_string();
                 }
             }
@@ -462,7 +476,8 @@ impl PipelineConfig {
                     if !is_placeholder(&cs) {
                         secrets.insert("DEFNEX_SOURCE_POLARIS_CLIENT_SECRET".to_string(), cs);
                     }
-                    c.catalog.client_secret = Some("${DEFNEX_SOURCE_POLARIS_CLIENT_SECRET}".to_string());
+                    c.catalog.client_secret =
+                        Some("${DEFNEX_SOURCE_POLARIS_CLIENT_SECRET}".to_string());
                 }
                 if let Some(bt) = c.catalog.bearer_token.take().filter(|s| !s.is_empty()) {
                     if !is_placeholder(&bt) {
@@ -471,11 +486,17 @@ impl PipelineConfig {
                     c.catalog.bearer_token = Some("${DEFNEX_SOURCE_POLARIS_TOKEN}".to_string());
                 }
                 if !c.s3.access_key_id.is_empty() && !is_placeholder(&c.s3.access_key_id) {
-                    secrets.insert("DEFNEX_SOURCE_S3_ACCESS_KEY".to_string(), c.s3.access_key_id.clone());
+                    secrets.insert(
+                        "DEFNEX_SOURCE_S3_ACCESS_KEY".to_string(),
+                        c.s3.access_key_id.clone(),
+                    );
                     c.s3.access_key_id = "${DEFNEX_SOURCE_S3_ACCESS_KEY}".to_string();
                 }
                 if !c.s3.secret_access_key.is_empty() && !is_placeholder(&c.s3.secret_access_key) {
-                    secrets.insert("DEFNEX_SOURCE_S3_SECRET_KEY".to_string(), c.s3.secret_access_key.clone());
+                    secrets.insert(
+                        "DEFNEX_SOURCE_S3_SECRET_KEY".to_string(),
+                        c.s3.secret_access_key.clone(),
+                    );
                     c.s3.secret_access_key = "${DEFNEX_SOURCE_S3_SECRET_KEY}".to_string();
                 }
             }
@@ -530,11 +551,17 @@ impl PipelineConfig {
             }
             TargetConfig::S3(c) => {
                 if !c.access_key_id.is_empty() && !is_placeholder(&c.access_key_id) {
-                    secrets.insert("DEFNEX_TARGET_S3_ACCESS_KEY".to_string(), c.access_key_id.clone());
+                    secrets.insert(
+                        "DEFNEX_TARGET_S3_ACCESS_KEY".to_string(),
+                        c.access_key_id.clone(),
+                    );
                     c.access_key_id = "${DEFNEX_TARGET_S3_ACCESS_KEY}".to_string();
                 }
                 if !c.secret_access_key.is_empty() && !is_placeholder(&c.secret_access_key) {
-                    secrets.insert("DEFNEX_TARGET_S3_SECRET_KEY".to_string(), c.secret_access_key.clone());
+                    secrets.insert(
+                        "DEFNEX_TARGET_S3_SECRET_KEY".to_string(),
+                        c.secret_access_key.clone(),
+                    );
                     c.secret_access_key = "${DEFNEX_TARGET_S3_SECRET_KEY}".to_string();
                 }
             }
@@ -543,7 +570,8 @@ impl PipelineConfig {
                     if !is_placeholder(&cs) {
                         secrets.insert("DEFNEX_TARGET_POLARIS_CLIENT_SECRET".to_string(), cs);
                     }
-                    c.catalog.client_secret = Some("${DEFNEX_TARGET_POLARIS_CLIENT_SECRET}".to_string());
+                    c.catalog.client_secret =
+                        Some("${DEFNEX_TARGET_POLARIS_CLIENT_SECRET}".to_string());
                 }
                 if let Some(bt) = c.catalog.bearer_token.take().filter(|s| !s.is_empty()) {
                     if !is_placeholder(&bt) {
@@ -552,11 +580,17 @@ impl PipelineConfig {
                     c.catalog.bearer_token = Some("${DEFNEX_TARGET_POLARIS_TOKEN}".to_string());
                 }
                 if !c.s3.access_key_id.is_empty() && !is_placeholder(&c.s3.access_key_id) {
-                    secrets.insert("DEFNEX_TARGET_S3_ACCESS_KEY".to_string(), c.s3.access_key_id.clone());
+                    secrets.insert(
+                        "DEFNEX_TARGET_S3_ACCESS_KEY".to_string(),
+                        c.s3.access_key_id.clone(),
+                    );
                     c.s3.access_key_id = "${DEFNEX_TARGET_S3_ACCESS_KEY}".to_string();
                 }
                 if !c.s3.secret_access_key.is_empty() && !is_placeholder(&c.s3.secret_access_key) {
-                    secrets.insert("DEFNEX_TARGET_S3_SECRET_KEY".to_string(), c.s3.secret_access_key.clone());
+                    secrets.insert(
+                        "DEFNEX_TARGET_S3_SECRET_KEY".to_string(),
+                        c.s3.secret_access_key.clone(),
+                    );
                     c.s3.secret_access_key = "${DEFNEX_TARGET_S3_SECRET_KEY}".to_string();
                 }
             }
@@ -790,4 +824,3 @@ mod tests {
         assert!(err.to_string().contains("DEFINITELY_MISSING"));
     }
 }
-

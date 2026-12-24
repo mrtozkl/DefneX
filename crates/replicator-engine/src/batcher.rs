@@ -63,8 +63,7 @@ impl BatchAccumulator {
         self.byte_size_estimate = self.byte_size_estimate.saturating_add(ev_bytes);
         self.buffer.push(event);
 
-        if self.buffer.len() >= self.batch_size || self.byte_size_estimate >= self.max_batch_bytes
-        {
+        if self.buffer.len() >= self.batch_size || self.byte_size_estimate >= self.max_batch_bytes {
             self.flush()
         } else {
             None

@@ -394,7 +394,10 @@ mod tests {
     #[test]
     fn partial_update_specs_separate_upserts_and_removes() {
         let mut after = BTreeMap::new();
-        after.insert("name".to_string(), CanonicalValue::String("Ada".to_string()));
+        after.insert(
+            "name".to_string(),
+            CanonicalValue::String("Ada".to_string()),
+        );
         after.insert(
             "profile".to_string(),
             CanonicalValue::Document(BTreeMap::from([(
@@ -402,7 +405,11 @@ mod tests {
                 CanonicalValue::String("Ankara".to_string()),
             )])),
         );
-        let unsets = vec!["legacy".to_string(), "profile.old_zip".to_string(), String::new()];
+        let unsets = vec![
+            "legacy".to_string(),
+            "profile.old_zip".to_string(),
+            String::new(),
+        ];
 
         let (upserts, removes) = build_partial_update_specs(&after, &unsets).unwrap();
         assert_eq!(upserts.len(), 2);

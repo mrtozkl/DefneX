@@ -109,9 +109,10 @@ impl PolarisCatalogClient {
             )));
         }
 
-        let parsed: OAuthTokenResponse = resp.json().await.map_err(|e| {
-            ReplicatorError::fatal(format!("invalid Polaris OAuth2 response: {e}"))
-        })?;
+        let parsed: OAuthTokenResponse = resp
+            .json()
+            .await
+            .map_err(|e| ReplicatorError::fatal(format!("invalid Polaris OAuth2 response: {e}")))?;
         *self.token.write().await = Some(parsed.access_token.clone());
         Ok(parsed.access_token)
     }
@@ -145,7 +146,11 @@ impl PolarisCatalogClient {
             )));
         }
 
-        let create_url = format!("{}/v1/{}/namespaces", self.base_url(), self.catalog_prefix());
+        let create_url = format!(
+            "{}/v1/{}/namespaces",
+            self.base_url(),
+            self.catalog_prefix()
+        );
         let resp = self
             .client
             .post(&create_url)
@@ -225,9 +230,7 @@ impl PolarisCatalogClient {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| {
-                ReplicatorError::transient(format!("Polaris createTable failed: {e}"))
-            })?;
+            .map_err(|e| ReplicatorError::transient(format!("Polaris createTable failed: {e}")))?;
 
         if !create_resp.status().is_success() {
             let status = create_resp.status();
@@ -278,9 +281,7 @@ impl PolarisCatalogClient {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| {
-                ReplicatorError::transient(format!("Polaris commitTable failed: {e}"))
-            })?;
+            .map_err(|e| ReplicatorError::transient(format!("Polaris commitTable failed: {e}")))?;
 
         if !resp.status().is_success() {
             let status = resp.status();
@@ -330,9 +331,10 @@ impl PolarisCatalogClient {
             });
         }
 
-        let body: Value = resp.json().await.map_err(|e| {
-            ReplicatorError::fatal(format!("invalid Polaris loadTable JSON: {e}"))
-        })?;
+        let body: Value = resp
+            .json()
+            .await
+            .map_err(|e| ReplicatorError::fatal(format!("invalid Polaris loadTable JSON: {e}")))?;
 
         let mut snapshots = Vec::new();
         if let Some(arr) = body
