@@ -66,8 +66,14 @@ def s3_repo():
                     "-keyout", "key.pem", "-out", "cert.pem", "-days", "1",
                     "-subj", "/CN=storage.test", "-addext", "subjectAltName=DNS:storage.test"],
                    cwd=certs, check=True, stderr=subprocess.DEVNULL)
-    server = start("--network-alias", "storage.test", "-v", f"{certs}:/certs:ro",
+    # The image drops privileges to seaweed. Give that user a private tmpfs
+    # copy without changing the host temporary directory or key permissions.
+    server = start("--network-alias", "storage.test", "-v", f"{certs}:/fixture:ro",
+                   "--tmpfs", "/certs:mode=0700", "--entrypoint", "/bin/sh",
                    "chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168",
+                   "-ec", 'cp /fixture/cert.pem /fixture/key.pem /certs/; '
+                   'chmod 600 /certs/*.pem; chown -R seaweed:seaweed /certs; '
+                   'exec /entrypoint.sh "$@"', "pitr-fixture",
                    "server", "-s3", "-master.volumeSizeLimitMB=100", "-s3.port.https=9443",
                    "-s3.cert.file=/certs/cert.pem", "-s3.key.file=/certs/key.pem")
     for _ in range(40):
