@@ -693,8 +693,15 @@ CREATE TRIGGER guard_wait BEFORE INSERT ON guard_dst FOR EACH ROW EXECUTE FUNCTI
         )
         try:
             sql("INSERT INTO guard_src VALUES(5,'five')")
+            # A disconnected reconciliation client can leave a sleeping backend
+            # in another database. Cut the link only during this target write.
             wait(
-                lambda: sql("SELECT count(*) FROM pg_stat_activity WHERE wait_event='PgSleep'") == "1",
+                lambda: sql(
+                    """SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname=current_database() AND wait_event='PgSleep'
+                    AND query ILIKE '%guard_dst%')"""
+                )
+                == "t",
                 20,
             )
             cut.set()
