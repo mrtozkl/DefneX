@@ -214,7 +214,16 @@ key_columns=["id"]
                 {
                     "apiVersion": "v1",
                     "kind": "Pod",
-                    "metadata": {"name": pod},
+                    "metadata": {
+                        "name": pod,
+                        # Match the Helm worker selector required by the bundled
+                        # PostgreSQL ingress policy on network-policy-aware CNIs.
+                        "labels": {
+                            "app.kubernetes.io/name": "defnex",
+                            "app.kubernetes.io/instance": "defnex",
+                            "app.kubernetes.io/component": "worker",
+                        },
+                    },
                     "spec": {
                         "automountServiceAccountToken": False,
                         "enableServiceLinks": False,
