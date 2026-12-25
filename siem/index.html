@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protected audit forwarding | DefneX documentation</title>
+<meta name="description" content="Configure signed HTTPS audit delivery, verify receiver behavior and recover after an outage.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/siem/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Protected audit forwarding | DefneX documentation">
+<meta property="og:description" content="Configure signed HTTPS audit delivery, verify receiver behavior and recover after an outage.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/siem/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Protected audit forwarding","description":"Configure signed HTTPS audit delivery, verify receiver behavior and recover after an outage.","url":"https://mrtozkl.github.io/DefneX/siem/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/" aria-current="page">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Security and access</div>
+    <article><h1 id="protected-audit-forwarding">Protected audit forwarding</h1>
+<p>DefneX can forward a single ordered stream of management events to an HTTPS collector. The collector must implement the <a href="/DefneX/siem/#receiver-contract">receiver contract</a> or translate it into your SIEM's native format. Forwarding is off by default. The console, CLI and workers never need the collector signing key.</p>
+<h2 id="rollout">Rollout</h2>
+<ol>
+<li>Verify a backup of the management database, stop older binaries and run <code>defnex metadata init</code> as the schema owner. Version 8 adds the audit triggers, delivery state and pending queue. Leave the exporter disconnected from a recovery environment.</li>
+<li>Prepare the HTTPS receiver and a dedicated sender process. Use separate access controls for the collector and its retained event history. Provide the existing <code>DEFNEX_METADATA_*</code> settings to the sender.</li>
+<li>Set the URL and mount an independently generated random 32-byte key as 64 hexadecimal characters. Share that key only with the receiver. Use absolute file paths. The CA and bearer token are optional. The URL must have no embedded credentials, query or fragment. The HTTP client rejects redirects and bypasses system HTTP proxies.</li>
+<li>Enable capture only when the receiver, data classification and capacity plan are ready. Enabling stores a fingerprint of the normalized URL and queues the enable event. It does not contact the receiver. Starting the sender will transmit queued data. Changing the registered destination requires an operator-reviewed migration.</li>
+</ol>
+<pre><code class="language-sh"><span class="hljs-built_in">export</span> DEFNEX_SIEM_URL=https://collector.example.org/defnex/events
+<span class="hljs-built_in">export</span> DEFNEX_SIEM_HMAC_KEY_FILE=/etc/defnex/siem/hmac-key
+<span class="hljs-comment"># Set these only when required by the receiver.</span>
+<span class="hljs-built_in">export</span> DEFNEX_SIEM_TOKEN_FILE=/etc/defnex/siem/token
+<span class="hljs-built_in">export</span> DEFNEX_SIEM_CA_FILE=/etc/defnex/siem/ca.crt
+
+defnex metadata siem <span class="hljs-built_in">enable</span>
+defnex metadata siem verify
+defnex metadata siem status
+defnex metadata siem send <span class="hljs-attr">--limit</span> 10
+defnex metadata siem serve
+</code></pre>
+<p>Only <code>send</code> and <code>serve</code> need key files. A manual send accepts 1 to 1,000 events and defaults to 100. Continuous service reloads settings between groups of 100, checks an idle queue every five seconds and backs off from 2 to 60 seconds on failure. Coordinate key changes with the receiver so it can accept both signatures during rollout. One sender holds a <a href="https://www.postgresql.org/docs/16/explicit-locking.html#ADVISORY-LOCKS">PostgreSQL session lock</a> for each group. Use a direct database connection or session pooling.</p>
+<h2 id="what-enters-the-stream">What enters the stream</h2>
+<ul>
+<li>New console audit events and maintenance journal entries enter the outbox in the same transaction as the audit insert. Existing history remains in the original retention system.</li>
+<li>After capture is enabled, managed worker state changes, stop requests, first batch failures and first DLQ activity generate events in the same transaction as the run update. Repeated heartbeats do not generate events. Takeovers include the predecessor ID. A lost session is recorded as interrupted when the stored run state is updated.</li>
+<li>After capture is enabled, managed CLI operations record a success or failure on completion. The event contains canonical command names and an optional bounded job ID. Covered commands include <code>run</code>, <code>dlq</code>, <code>synthetic</code>, <code>export-k8s</code> and metadata commands. Offline tools, backup verification and restore are excluded. SIEM enable and pause have their own transactional records. Inspecting or delivering the queue never recursively enqueues an event.</li>
+<li>CLI and worker identity is the PostgreSQL session login. A shared service role cannot identify the individual at the terminal. Console records retain the authenticated user. Audit payloads may include usernames, groups, job and resource identifiers. Keep them within the approved trust boundary.</li>
+</ul>
+<p>CLI completion logging is best effort and emits a warning on database failure. A process killed before completion can lack this event. The console retains its local audit fallback. The sender only sees events committed in PostgreSQL. Local fallback records require separate reconciliation.</p>
+<h2 id="receiver-contract">Receiver contract</h2>
+<p>Expect one UTF-8 JSON POST per event. The envelope has <code>type=defnex.siem.v1</code>, <code>stream_id</code> (UUID), <code>sequence</code> (positive integer), <code>previous_sha256</code>, <code>sha256</code> and a nested <code>event</code> object. The event is the final member and its exact original JSON bytes are preserved.</p>
+<ol>
+<li>Verify <code>X-Defnex-Signature</code> using a constant-time comparison with <code>sha256=</code> followed by lowercase hexadecimal HMAC-SHA-256 of the <strong>exact request bytes</strong>. Decode the key file from hex first. Validate the optional bearer credential separately.</li>
+<li>Deduplicate by <code>Idempotency-Key</code>, formatted as the stream UUID, a colon and the decimal sequence. A repeated ID with the same hash must be safe to accept. Reject a divergent hash or a gap and alert the operator. A sender crash or lost response can cause repeated delivery.</li>
+<li>Check the prior digest against an independent receipt. The first event uses 32 zero bytes. Compute <a href="https://www.postgresql.org/docs/16/functions-binarystring.html">SHA-256</a> over the previous 32 raw digest bytes, the sequence as eight big-endian bytes and the exact original UTF-8 event bytes, in that order. Reformatting the JSON changes the digest. The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-siem.py">loopback integration test</a> implements these checks.</li>
+<li>Persist the event and receipt before returning any HTTP 2xx status. On a timeout, redirect or other status, the sender leaves the event pending and stops the group. Each accepted event advances the database cursor and removes its pending copy atomically. Live and archived audit history follow the existing retention policy.</li>
+</ol>
+<h2 id="operations-and-recovery">Operations and recovery</h2>
+<p><code>defnex metadata siem pause</code> stops new sends after the in-flight request and continues capturing events. Resume with <code>enable</code> and the original URL. Pending records have no time-based deletion. Monitor disk use during outages. Events exceeding 8 MiB stop delivery at that sequence. Investigate the event with an authorized operator before resuming.</p>
+<p><code>status</code> reports the stream, issued and delivered counts, head and acknowledged digests, the oldest pending time and last successful delivery. <code>verify</code> scans the pending chain in one database snapshot. It does not verify the receiver or deleted history. Compare the acknowledged digest with independently retained receipts. Keep the receiver's records and signing keys outside the management database. <a href="https://www.postgresql.org/docs/16/sql-createtrigger.html">Database triggers</a> restrict ordinary changes and enforce the archival path. A database owner or superuser can disable triggers and rewrite local data. External receipts and independently protected storage are essential for detecting privileged changes. Follow the <a href="https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html">OWASP guidance on log protection</a>.</p>
+<p>Logical restores preserve the pending queue and pause delivery. For physical recovery isolate the sender before bringing the database online. Never run two writable copies of one stream. Compare the restored checkpoint with receiver receipts before resuming. If the receiver has a later sequence, reconcile missing history and divergent events first. A restored copy can reuse IDs already observed by the receiver.</p>
+<p>The managed UI exposes <code>defnex_siem_pending</code>, <code>defnex_siem_paused</code>, <code>defnex_siem_oldest_pending_seconds</code> and <code>defnex_siem_queue_bytes</code> on its cached metrics endpoint. With the exporter configured and Prometheus alerts enabled, <code>DefnexSiemDelayed</code> signals paused delivery or an event waiting more than five minutes, subject to the configured alert grace period.</p>
+<h2 id="helm">Helm</h2>
+<p>Set <code>siem.existingSecret</code> to a dedicated Secret with keys <code>DEFNEX_SIEM_URL</code> and <code>hmac-key</code>. Use <code>siem.token=true</code> for a <code>token</code> key and <code>siem.privateCA=true</code> for <code>ca.crt</code>. The chart starts a separate sender deployment and allows it to reach bundled PostgreSQL. It does not enable capture automatically. Use <code>defnex metadata siem enable</code> once from a trusted administrative environment with the same URL. Keep sender keys out of workspace Secrets and allow outbound traffic only to the intended receiver and management database.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/siem.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/console-security/"><small>← Previous</small>Sessions and secrets</a><a href="/DefneX/release-security/"><small>Next →</small>Release security</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#rollout">Rollout</a>
+<a class="h2" href="#what-enters-the-stream">What enters the stream</a>
+<a class="h2" href="#receiver-contract">Receiver contract</a>
+<a class="h2" href="#operations-and-recovery">Operations and recovery</a>
+<a class="h2" href="#helm">Helm</a></aside>
+</div></body></html>

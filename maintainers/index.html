@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maintaining DefneX | DefneX documentation</title>
+<meta name="description" content="Review pull requests, configure repository rules and prepare a release.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/maintainers/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Maintaining DefneX | DefneX documentation">
+<meta property="og:description" content="Review pull requests, configure repository rules and prepare a release.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/maintainers/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Maintaining DefneX","description":"Review pull requests, configure repository rules and prepare a release.","url":"https://mrtozkl.github.io/DefneX/maintainers/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/" aria-current="page">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Project</div>
+    <article><h1 id="maintaining-defnex">Maintaining DefneX</h1>
+<h2 id="review-and-merge">Review and merge</h2>
+<p>Triage bugs by reproducibility and risk of lost or duplicated events. Ask for a synthetic example before requesting more logs. For proposals agree on scope and acceptance tests before splitting the work into issues. Apply <code>bug</code> or <code>enhancement</code> as appropriate. The labeler maintains <code>area/*</code> from changed paths after its workflow lands on the default branch.</p>
+<p>Review the diff, tests and operator documentation. Check that a restart preserves source positions, a batch is durable before acknowledgement, and monitoring distinguishes applied events from failed ones. For a dependency update, read the upstream changes and inspect the lockfile.</p>
+<p>The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/.github/rulesets/main.json">main ruleset</a> applies to everyone, including the repository owner.</p>
+<ul>
+<li>Open a pull request, bring the branch up to date with <code>main</code> and resolve all review conversations. Direct pushes, force pushes and deletion of <code>main</code> are blocked.</li>
+<li><strong>CI gate</strong> combines Rust quality, Linux and Windows tests, the live S3 check on Linux and deployment checks. Failed, cancelled or skipped prerequisites block the gate.</li>
+<li><strong>PR description</strong> checks the title and three sections on every edit. Dependabot uses its generated description. Merge groups run the validator tests and the full CI suite.</li>
+</ul>
+<p>The separate <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/.github/rulesets/review.json">independent review ruleset</a> requires one approval from another reviewer with write access. New reviewable commits dismiss stale approvals. The repository owner is the default reviewer in <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/.github/CODEOWNERS">CODEOWNERS</a>.</p>
+<p>GitHub prevents authors from approving their own changes. As the sole maintainer, <code>@mrtozkl</code> can use the pull request bypass for the independent review rule after the checks pass and conversations are resolved. Mark a draft ready for review first. The exception follows the person merging, so it also works on other authors' PRs. Review those changes normally. Remove this exception when another maintainer can review the owner's work.</p>
+<h2 id="configure-a-repository">Configure a repository</h2>
+<p>GitHub does not apply ruleset files automatically. After both check names appear on a PR, open <strong>Settings → Rules → Rulesets</strong>. Compare the existing rules with both JSON files and import any missing ones. Confirm the branch, both GitHub Actions checks and the approval count. Keep the main ruleset's bypass list empty. The review file names a specific GitHub user by ID. When setting up another repository, remove that entry or replace it with its own maintainer before importing. Keep the live rules and JSON in sync when changing job names.</p>
+<p>Only the labeler runs on <code>pull_request_target</code>. Keep it isolated from PR code and use the base branch configuration. The other workflows need read access only. Test description changes with <code>python3 -B -m unittest discover -s .github/scripts</code>.</p>
+<h2 id="prepare-a-release">Prepare a release</h2>
+<ol>
+<li>Review merged PRs since the last tag. Add <code>breaking-change</code> to incompatible changes and <code>skip-changelog</code> only for internal changes that can be omitted. Create these labels on first use.</li>
+<li>Update the workspace version, lockfile, Helm chart version, app version and image tag together in a reviewed PR.</li>
+<li>Verify CI on the release commit and build with <code>cargo build --release --locked --bin defnex</code>. Smoke-test the container and render the chart with the intended image tag.</li>
+<li>Draft a GitHub release for the reviewed commit. Use <strong>Generate release notes</strong> with the <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/.github/release.yml">category configuration</a>. Edit the result using the PR release notes, especially checkpoint compatibility, migration steps and known limitations. Check that every user-facing change appears before publishing.</li>
+</ol>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/maintainers.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/initial-copy-tests/"><small>← Previous</small>Initial copy tests</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#review-and-merge">Review and merge</a>
+<a class="h2" href="#configure-a-repository">Configure a repository</a>
+<a class="h2" href="#prepare-a-release">Prepare a release</a></aside>
+</div></body></html>

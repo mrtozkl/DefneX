@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DefneX documentation | Change data capture and replication in Rust</title>
+<meta name="description" content="Learn DefneX, a Rust change data capture and database replication engine. Run a PostgreSQL tutorial, compare connectors and operate reliable CDC pipelines.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="DefneX documentation | Change data capture and replication in Rust">
+<meta property="og:description" content="Learn DefneX, a Rust change data capture and database replication engine. Run a PostgreSQL tutorial, compare connectors and operate reliable CDC pipelines.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"DefneX documentation","description":"Learn DefneX, a Rust change data capture and database replication engine. Run a PostgreSQL tutorial, compare connectors and operate reliable CDC pipelines.","url":"https://mrtozkl.github.io/DefneX/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell home">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/" aria-current="page">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="hero">
+    <div><div class="eyebrow">Change data capture</div>
+    <h1>DefneX documentation</h1>
+    <p>Replicate database changes with a Rust worker. Learn how to capture the first row, map data across systems and resume a pipeline after an interruption.</p>
+    <div class="actions"><a href="/DefneX/quickstart/">Run the quickstart <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></a>
+    <a href="/DefneX/connectors/">Explore connectors</a></div></div>
+    <img width="320" height="208" src="/DefneX/assets/flow.svg" alt="Changes from multiple sources flow through one replication worker to separate targets.">
+  </div><div class="catalog"><h2 id="get-started">Get started</h2>
+<ul>
+<li><a href="/DefneX/quickstart/"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v16H3zM7 9l3 3-3 3m6 0h4"/></svg>PostgreSQL quickstart</a> Capture an insert and an update, restart a worker and inspect its checkpoint in a disposable Docker environment.</li>
+<li><a href="/DefneX/architecture/"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6v5H9zM3 16h6v5H3zm12 0h6v5h-6zm-3-8v4m-6 4v-4h12v4"/></svg>Architecture</a> Follow a change from the source log to the destination and learn where DefneX saves progress.</li>
+<li><a href="/DefneX/console/"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18v13H3zM3 8h18m-9 9v4m-4 0h8"/></svg>Web console</a> Start the built-in UI, map columns, run a job and export Kubernetes manifests.</li>
+</ul>
+<h2 id="build-pipelines">Build pipelines</h2>
+<ul>
+<li><a href="/DefneX/connectors/">Connectors</a> Compare PostgreSQL, Oracle, SQL Server, MongoDB, Couchbase, Apache Kafka, S3, MinIO and Apache Iceberg.</li>
+<li><a href="/DefneX/pipeline-operations/">Pipeline operations</a> Schedule jobs, set rate limits, resume a snapshot, assign Kafka partitions and compare rows.</li>
+<li><a href="/DefneX/synthetic-data/">Synthetic data</a> Generate related PostgreSQL and Oracle tables with constraints, masking rules and privacy controls.</li>
+<li><a href="/DefneX/cli/">CLI reference</a> Choose between a pipeline and a workspace, inspect checkpoints and find management commands.</li>
+</ul>
+<h2 id="data-integrity">Data integrity</h2>
+<ul>
+<li><a href="/DefneX/recovery/">Restart and initial copy</a> Check source prerequisites and recover from interrupted snapshots or missing log positions.</li>
+<li><a href="/DefneX/transaction-recovery/">Transactions and dead letters</a> Buffer large PostgreSQL transactions, verify receipts and review encrypted dead letters.</li>
+<li><a href="/DefneX/enterprise-controls/">Delivery controls</a> Compare data, guard target writes, review schema changes and prevent stale workers from writing.</li>
+<li><a href="/DefneX/troubleshooting/">Troubleshooting</a> Investigate stalled jobs, Kafka authentication, uncertain writes, storage pressure and replication lag.</li>
+</ul>
+<h2 id="deploy-and-operate">Deploy and operate</h2>
+<ul>
+<li><a href="/DefneX/management/">Management PostgreSQL</a> Choose where workspace state lives and migrate existing file checkpoints.</li>
+<li><a href="/DefneX/metadata-deployment/">Docker and Helm</a> Deploy a dedicated PostgreSQL service or connect DefneX to an existing management database.</li>
+<li><a href="/DefneX/metadata-operations/">Workers and log retention</a> Operate workers, roll back configuration, archive logs to S3 or MinIO and manage retention holds.</li>
+<li><a href="/DefneX/observability/">Monitoring and alerts</a> Inspect Prometheus metrics, use Grafana dashboards and route alerts with Alertmanager.</li>
+<li><a href="/DefneX/metadata-backup/">Backup and restore</a> Create and verify a logical management backup, then restore it into an empty database.</li>
+<li><a href="/DefneX/metadata-resilience/">Failover and recovery</a> Plan point-in-time recovery with pgBackRest and exercise PostgreSQL failover on Kubernetes.</li>
+<li><a href="/DefneX/upgrades/">Upgrades</a> Check compatibility, prepare a rollback and update binary, Docker or Helm installations.</li>
+</ul>
+<h2 id="security-and-access">Security and access</h2>
+<ul>
+<li><a href="/DefneX/permissions/">Roles and permissions</a> Assign console roles, map LDAP groups to permissions and inspect the operation audit log.</li>
+<li><a href="/DefneX/console-security/">Sessions and secrets</a> Manage login policy, session revocation, secret providers and credential rotation.</li>
+<li><a href="/DefneX/siem/">Audit forwarding</a> Configure signed HTTPS audit delivery, verify receiver behavior and recover after an outage.</li>
+<li><a href="/DefneX/release-security/">Release security</a> Check software bills of materials, security scans and release signatures.</li>
+</ul>
+<h2 id="project">Project</h2>
+<ul>
+<li><a href="/DefneX/development/">Build and test</a> Find the Rust crates, run local tests, build the documentation and prepare a contribution.</li>
+<li><a href="/DefneX/clean-install/">Clean installation</a> Exercise real database connectors, fault injection and long-running PostgreSQL checks on disposable services.</li>
+<li><a href="/DefneX/initial-copy-tests/">Initial copy tests</a> Reproduce snapshot handoffs and restart tests using disposable database instances.</li>
+<li><a href="/DefneX/maintainers/">Maintainer guide</a> Review pull requests, configure repository rules and prepare a release.</li>
+</ul>
+</div>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+
+</div></body></html>

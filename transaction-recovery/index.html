@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CDC transaction safety and dead letter recovery | DefneX documentation</title>
+<meta name="description" content="Buffer large PostgreSQL transactions, verify receipts and review encrypted dead letters.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/transaction-recovery/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="CDC transaction safety and dead letter recovery | DefneX documentation">
+<meta property="og:description" content="Buffer large PostgreSQL transactions, verify receipts and review encrypted dead letters.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/transaction-recovery/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"CDC transaction safety and dead letter recovery","description":"Buffer large PostgreSQL transactions, verify receipts and review encrypted dead letters.","url":"https://mrtozkl.github.io/DefneX/transaction-recovery/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/" aria-current="page">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Data integrity</div>
+    <article><h1 id="cdc-transaction-safety-and-dead-letter-recovery">CDC transaction safety and dead letter recovery</h1>
+<h2 id="postgresql-to-postgresql">PostgreSQL to PostgreSQL</h2>
+<p>Use a dedicated publication, slot and pipeline ID. Start at a verified transaction boundary. The settings below apply to pgoutput CDC. Initial copies still use snapshot batches. Put the same fields under <code>[jobs.engine]</code> for a workspace.</p>
+<pre><code class="language-toml"><span class="hljs-section">[engine]</span>
+<span class="hljs-attr">preserve_transactions</span> = <span class="hljs-literal">true</span>
+<span class="hljs-attr">max_batch_bytes</span> = <span class="hljs-number">8388608</span>
+<span class="hljs-attr">transaction_spool_bytes</span> = <span class="hljs-number">268435456</span>
+<span class="hljs-attr">transaction_spool_dir</span> = <span class="hljs-string">&quot;/var/lib/defnex/spool&quot;</span>
+<span class="hljs-attr">transaction_receipts</span> = <span class="hljs-literal">true</span>
+</code></pre>
+<p>The default spool limit is zero and receipts are off. Both options require transaction mode, fixed target columns and the dead letter queue disabled. The pipeline editor offers the spill limit and receipt switch. Set the directory in TOML or Helm. Create it first with permissions restricted to the worker. Omitting the directory uses the OS temporary directory. In containers use a disk-backed mount with enough free space for all concurrent jobs.</p>
+<p><strong>Memory and disk.</strong> The worker estimates decoded event sizes. A transaction larger than the memory threshold spills chunks to one encrypted <a href="https://docs.rs/tempfile/latest/tempfile/fn.tempfile_in.html">temporary file</a> per active source. Its key lives in the process. The disk budget counts the encoded data, authentication tags and record headers. An individual event must fit <code>max_batch_bytes</code>. Leave additional memory for decoding, serialization, mapping, database buffers and the process itself. This setting cannot guarantee a process-wide memory ceiling.</p>
+<p>On COMMIT the writer reads chunks sequentially inside a single destination transaction. A transient retry rereads from the first chunk. Cancellation, a missing COMMIT, a corrupt chunk, quota exhaustion or a failed target statement prevents the checkpoint and source acknowledgement. A lost process reloads the transaction from WAL. The temporary file closes after delivery or failure. Monitor slot lag and free space before retrying a large transaction.</p>
+<p><strong>Target-side receipts.</strong> Before enabling <code>transaction_receipts</code>, have the target database owner apply <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/postgres/transaction-receipts.sql">the receipt schema</a> in the <strong>business destination</strong>. For example, grant a dedicated writer role these privileges.</p>
+<pre><code class="language-sql"><span class="hljs-keyword">GRANT</span> USAGE <span class="hljs-keyword">ON</span> SCHEMA defnex_control <span class="hljs-keyword">TO</span> replicator_writer;
+<span class="hljs-keyword">GRANT</span> <span class="hljs-keyword">SELECT</span>, <span class="hljs-keyword">INSERT</span>, <span class="hljs-keyword">UPDATE</span> <span class="hljs-keyword">ON</span> defnex_control.transaction_receipts <span class="hljs-keyword">TO</span> replicator_writer;
+<span class="hljs-keyword">GRANT</span> <span class="hljs-keyword">SELECT</span>, <span class="hljs-keyword">INSERT</span> <span class="hljs-keyword">ON</span> defnex_control.source_relations <span class="hljs-keyword">TO</span> replicator_writer;
+</code></pre>
+<p>Exclude this schema from publications and user mappings. A locked row keeps the last commit LSN, slot and digest of the mapped records for each pipeline. The receipt commits with the destination DML. If checkpoint storage fails after commit, the next attempt verifies the complete replay and skips destination DML for a matching receipt. Chunk size can change. A different slot, older commit or mismatched digest stops the job. Keep the target tables and control schema together during backup and restore.</p>
+<p>Receipts cover the commit-to-checkpoint gap for this CDC path. They cannot establish that an independently restored source has the same identity or that a slot has retained all required WAL. Keep the original source and target identities stable. External side effects outside the PostgreSQL transaction, snapshots and other connectors require their own reconciliation and replay strategy.</p>
+<p><strong>Schema changes.</strong> In transaction mode use a primary key or an explicit replica identity index. The decoder checks relation layout, tuple width and key availability. It accepts supported built-in boolean, integer, OID, floating, numeric, text, character, bytea, UUID, date, timestamp and JSON types. Unsupported OIDs, missing keys, unresolved unchanged TOAST data and key changes stop the transaction. With receipts enabled each observed relation is also bound to its OID, namespace, name, column order, names, type OIDs, modifiers and key flags across restarts. The first accepted commit establishes the baseline.</p>
+<p>PostgreSQL publishes <a href="https://www.postgresql.org/docs/16/protocol-logicalrep-message-formats.html">relation and row messages</a>. These checks run when changes become visible through pgoutput. DDL that leaves the published layout unchanged may go undetected. They do not propagate DDL. Before an intentional change, stop writers, compare schemas, migrate the destination and reconcile the affected data. Preserve existing receipts. For a new baseline use a new pipeline identity, dedicated slot and consistent snapshot after review.</p>
+<h2 id="encrypted-dead-letter-queue">Encrypted dead letter queue</h2>
+<p>Use this mode for jobs that can tolerate skipping a failed batch. Successful later writes can overtake a quarantined change. Verify destination ordering and conflicts before replay. Transaction preservation rejects DLQ mode.</p>
+<pre><code class="language-toml"><span class="hljs-section">[engine.dlq]</span>
+<span class="hljs-attr">enabled</span> = <span class="hljs-literal">true</span>
+<span class="hljs-attr">path</span> = <span class="hljs-string">&quot;/var/lib/defnex/quarantine/orders&quot;</span>
+</code></pre>
+<ul>
+<li>Give each pipeline an exclusive, persistent directory. Supply a private random 32-byte key as 64 hexadecimal characters in the worker process environment variable <code>DEFNEX_DLQ_KEY</code>. Keep a separate recoverable copy in the secret manager. CLI <code>--secrets</code> resolves connector placeholders. The DLQ key comes from the process environment. Helm accepts <code>dlqKeySecret</code> with key <code>DEFNEX_DLQ_KEY</code>. Compose passes the variable to the console that hosts jobs.</li>
+<li>Use a new directory for legacy JSONL migration. The default directory uses a digest of the pipeline ID. Losing the key prevents replay.</li>
+<li>The worker encrypts the original events with <a href="https://docs.rs/ring/0.17.14/ring/aead/struct.LessSafeKey.html">authenticated encryption</a> and writes a file per batch. It stores the error category, omitting raw driver messages. A missing key, invalid record, persistence failure or encoded record larger than 128 MiB stops progress. Keep the directory, adjacent lock and backups on storage with reliable locking and restricted write access. Protect against file deletion or replacement with independent backups.</li>
+<li>The worker can advance its main checkpoint after durable quarantine. A queue is local to its volume. Stop all job owners and standby workers before operating on it. Use the same pipeline, credentials, directory and key. A file lock protects the shared path while the worker or recovery command holds it.</li>
+</ul>
+<h3 id="import-jsonl-and-rotate-keys">Import JSONL and rotate keys</h3>
+<p>Stop every owner of this volume and keep an independent backup. Set the configured DLQ path to an unused directory. Provide <code>DEFNEX_DLQ_KEY</code> through the process secret store.</p>
+<pre><code class="language-sh">defnex dlq <span class="hljs-attr">--config</span> orders.toml import-legacy <span class="hljs-attr">--input</span> /secure/legacy/orders.jsonl
+defnex dlq <span class="hljs-attr">--config</span> orders.toml inspect
+</code></pre>
+<p>Import validates the complete newline-terminated file, pipeline, engine, increasing batch numbers and event counts, then reads back the staged encrypted records before publishing the directory. Every imported batch starts as <code>uncertain</code>. Reconcile each batch in order. The old plaintext remains in place. Restrict and retire that copy under the applicable retention policy.</p>
+<p>For rotation, supply the current key and a distinct 64-hex-character <code>DEFNEX_DLQ_NEW_KEY</code>. Select an unused directory outside the current queue.</p>
+<pre><code class="language-sh">defnex dlq <span class="hljs-attr">--config</span> orders.toml rotate-key <span class="hljs-attr">--output</span> /secure/queues/orders-next
+</code></pre>
+<p>The command preserves order, states and timestamps and verifies the new queue before publishing it. It keeps the original path and key active. Switch the configured path and <code>DEFNEX_DLQ_KEY</code> together, remove the temporary new-key variable and run <code>inspect</code> before restarting. Confirmation IDs change with re-encryption. Prevent both copies from being replayed.</p>
+<h3 id="inspect-and-replay-one-batch">Inspect and replay one batch</h3>
+<pre><code class="language-sh">defnex dlq <span class="hljs-attr">--config</span> orders.toml inspect
+defnex dlq <span class="hljs-attr">--config</span> orders.toml replay <span class="hljs-attr">--confirm-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$HEAD_ID</span>&quot;</span>
+</code></pre>
+<p>Replace <code>--config orders.toml</code> with <code>--workspace workspace.toml --job orders</code> or <code>--job orders</code> for a management workspace. Inspect returns record IDs, state, sequence, times, event counts, engine names and error categories. It never returns the original rows or column values. Confirm the current destination and mapping before replay. The ID must match the oldest unresolved entry and changes with each state transition.</p>
+<p>Replay uses the current mapping and configured writer. It does not advance the main pipeline checkpoint or issue a source ACK. A write enters <code>uncertain</code> before calling the target. On success the record becomes <code>applied</code>. A failure or crash can leave the outcome unknown. Inspect the target, reconcile any partial side effects, then choose one command with the new ID.</p>
+<pre><code class="language-sh">defnex dlq <span class="hljs-attr">--config</span> orders.toml resolve <span class="hljs-attr">--confirm-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$CURRENT_ID</span>&quot;</span> <span class="hljs-attr">--outcome</span> applied
+defnex dlq <span class="hljs-attr">--config</span> orders.toml resolve <span class="hljs-attr">--confirm-id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$CURRENT_ID</span>&quot;</span> <span class="hljs-attr">--outcome</span> retry
+</code></pre>
+<p>Use <code>applied</code> after verifying all changes. Use <code>retry</code> only after confirming the batch can be submitted safely. This returns the record to <code>pending</code> and issues a fresh ID for a separate replay. Later entries stay blocked until the head is resolved.</p>
+<h3 id="retention">Retention</h3>
+<p>Preview and then explicitly execute cleanup on a stopped queue. The default is 30 days from the applied state. The minimum is one day. Pending and uncertain records never expire. Schedule this command in an offline maintenance window if required.</p>
+<pre><code class="language-sh">defnex dlq <span class="hljs-attr">--config</span> orders.toml prune <span class="hljs-attr">--older-than-days</span> 30
+defnex dlq <span class="hljs-attr">--config</span> orders.toml prune <span class="hljs-attr">--older-than-days</span> 30 <span class="hljs-attr">--execute</span>
+</code></pre>
+<p>The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-pg-transactions.py">PostgreSQL integration exercise</a> runs against a disposable PostgreSQL 16 instance. It checks rollback across disk chunks, a failed checkpoint after target commit, duplicate-trigger prevention, schema drift and ordered recovery with encrypted files.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/transaction-recovery.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/recovery/"><small>← Previous</small>Restart and initial copy</a><a href="/DefneX/enterprise-controls/"><small>Next →</small>Delivery controls</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#postgresql-to-postgresql">PostgreSQL to PostgreSQL</a>
+<a class="h2" href="#encrypted-dead-letter-queue">Encrypted dead letter queue</a>
+<a class="h3" href="#import-jsonl-and-rotate-keys">Import JSONL and rotate keys</a>
+<a class="h3" href="#inspect-and-replay-one-batch">Inspect and replay one batch</a>
+<a class="h3" href="#retention">Retention</a></aside>
+</div></body></html>

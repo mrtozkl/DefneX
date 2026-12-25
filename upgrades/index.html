@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Upgrading DefneX | DefneX documentation</title>
+<meta name="description" content="Check compatibility, prepare a rollback and update binary, Docker or Helm installations.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/upgrades/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Upgrading DefneX | DefneX documentation">
+<meta property="og:description" content="Check compatibility, prepare a rollback and update binary, Docker or Helm installations.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/upgrades/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Upgrading DefneX","description":"Check compatibility, prepare a rollback and update binary, Docker or Helm installations.","url":"https://mrtozkl.github.io/DefneX/upgrades/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/" aria-current="page">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Deploy and operate</div>
+    <article><h1 id="upgrading-defnex">Upgrading DefneX</h1>
+<p>When using <a href="/DefneX/management/">management PostgreSQL</a>, back up the dedicated database separately with all writers stopped. Verify each central cursor with <code>defnex metadata checkpoint --job JOB_ID</code>. The offline check below covers local files only and may see stale pre-migration files. Follow the <a href="/DefneX/management/#migrate-file-checkpoints">checkpoint migration and rollback procedure</a> when switching storage backends.</p>
+<p>A replacement binary can only reuse files that survive the replacement. Keep the service working directory, configuration path, job IDs, checkpoint paths, environment and mounts stable. Keep the old binary or image digest until the new version has passed the checks below.</p>
+<h2 id="before-switching-versions">Before switching versions</h2>
+<ol>
+<li>Stop writers, including UI-managed jobs and independent workers. Wait for shutdown and prevent edits while copying files. Keep an independent snapshot of the persistent volumes.</li>
+<li>Run the <strong>candidate binary</strong> in the same working directory, with the same mounted paths, account and environment as the service. Relative checkpoint and secret file paths are relative to the process working directory. Use a new backup directory each time, outside the install tree.</li>
+<li>Compare the reported job IDs, checkpoint paths and batch sequences with the old installation. Investigate missing or backup-only cursors before starting replication.</li>
+</ol>
+<p>For a UI workspace or a worker using a workspace, run the following command with your actual paths.</p>
+<pre><code class="language-sh">/opt/defnex-next/defnex upgrade-check \
+  <span class="hljs-attr">--workspace</span> /etc/defnex/defnex.toml <span class="hljs-attr">--secrets</span> /etc/defnex/secrets.env \
+  <span class="hljs-attr">--require-checkpoints</span> <span class="hljs-attr">--backup-dir</span> /backups/defnex-before-upgrade
+</code></pre>
+<p>For a standalone worker, use <code>--config /etc/defnex/pipeline.toml</code> in place of <code>--workspace</code>. Omit <code>--secrets</code> if credentials are provided entirely by the environment or external files. Use <code>--job JOB_ID</code> with a workspace to check one worker's mounted checkpoint. By default the check includes paused jobs. Omit <code>--require-checkpoints</code> for new jobs that have never committed a batch. Missing cursors then appear as <code>missing</code>.</p>
+<p>The command reads local configuration, resolves references and validates the selected cursor's schema, checksum, pipeline ID and engine. It compares PostgreSQL slots, Kafka topics and S3 buckets where recorded. A missing primary can use a valid <code>.bak</code>. A corrupt primary fails preflight so an operator can assess replay before rollout. A future primary schema blocks normal startup of the affected pipeline even if a previous backup is readable. Never reset a checkpoint as part of an upgrade.</p>
+<p>No database connection is made. The check cannot establish source log retention, target schema compatibility, replay safety, or that the source behind a host name has stayed the same. Review the <a href="/DefneX/recovery/#initial-copy-and-recovery">source-specific recovery notes</a> before moving older S3 or Iceberg cursors.</p>
+<h2 id="what-is-preserved">What is preserved</h2>
+<ul>
+<li>Unversioned workspace and single-pipeline TOML use schema 1. The UI writes <code>schema_version = 1</code> on an explicit save. Loading and checking leave the files unchanged. Unsupported versions, unknown settings and a single-pipeline file passed as a workspace fail validation. Review obsolete or misspelled options before rollout.</li>
+<li>The UI stages files beside their destinations and keeps the previous workspace as <code>&lt;config&gt;.defnex.bak</code>. An explicit save can reformat TOML and remove comments. Unchanged placeholder bindings stay in place. A changed credential is appended under a free key before publishing the new TOML. An interrupted save can leave an unused key. Old credentials remain available for rollback. Retire unused keys after the rollback window and restrict access to backups as you would to the originals.</li>
+<li>With <code>--backup-dir</code>, the check copies the original TOML, the supplied local secrets file, and each selected checkpoint and its existing <code>.bak</code>. Only use a backup containing the final <code>manifest.json</code>. It records the working directory and original paths. Existing backup directories are refused.</li>
+<li>Preserve external secret providers, TLS files, authentication and role settings, session keys, DLQ files, audit logs, service definitions and deployment values separately. A configuration backup does not capture those resources or any database rows.</li>
+</ul>
+<h2 id="installation-types">Installation types</h2>
+<p><strong>Binary and service installs.</strong> Replace only the executable. Preserve the working directory and existing arguments. On configured services add <code>ui --require-existing</code> alongside the original UI flags to fail startup on a missing or invalid workspace or unresolved secret. Leave off <code>--auto-start</code> for the first inspection. On Windows use the same service identity and paths and stop the service before replacing its executable.</p>
+<p><strong>Docker.</strong> The default image uses a workspace named <code>/etc/defnex/pipeline.toml</code>, local secrets at <code>/etc/defnex/secrets.env</code>, and working directory <code>/var/lib/defnex</code>. Reattach both persistent directories to the replacement container, plus any custom paths. The UI needs writable directories for atomic renames. Individual file mounts and read-only ConfigMaps are unsuitable for UI saves. If files are still in the old container's writable layer, copy them out and verify them before removing the container. A fresh volume will not contain the old files.</p>
+<p><strong>Helm.</strong> Keep the release name, namespace, job IDs, PVCs, storage settings and Secret references stable. The chart's ConfigMap is read-only. In file mode, manage the workspace through Helm values or <code>workspace.rawToml</code>. With management PostgreSQL, the ConfigMap seeds the first revision. Use <a href="/DefneX/metadata-operations/">versioned publication and rollback</a> for later changes and provision credential references on each pod. Back up the actual release values and Secrets privately and snapshot the PVCs. Compare rendered settings and claim names before upgrading. For an image-only upgrade with the same chart settings, use <code>helm upgrade RELEASE ./charts/defnex -n NAMESPACE --reuse-values --set-string image.tag=NEW_TAG</code>. Check each worker against its own mounted volume. UI jobs and independent workers must not both run the same pipeline.</p>
+<p>The chart marks checkpoint claims with <code>helm.sh/resource-policy: keep</code>. First deploy the annotation with all existing claims present. A previous chart revision cannot protect a claim removed in that same upgrade. Retained claims can outlive the release and require manual management. Disabled persistence, deleted storage or an ephemeral volume cannot be recovered by an application update.</p>
+<h2 id="rollback">Rollback</h2>
+<p>Stop the new processes. Before any new writes, restore the previous binary and the matching files from the manifest to their original locations, with their original access controls and external dependencies. Check the job list and run <code>defnex checkpoint inspect --path PATH</code> before resuming. If the new version has already replicated data, preserve its latest checkpoints and reconcile them with source and target progress before considering older cursors. Restoring a stale cursor can replay writes. An older binary may ignore new options or reject a new cursor format.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/upgrades.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/metadata-resilience/"><small>← Previous</small>Failover and recovery</a><a href="/DefneX/permissions/"><small>Next →</small>Roles and permissions</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#before-switching-versions">Before switching versions</a>
+<a class="h2" href="#what-is-preserved">What is preserved</a>
+<a class="h2" href="#installation-types">Installation types</a>
+<a class="h2" href="#rollback">Rollback</a></aside>
+</div></body></html>

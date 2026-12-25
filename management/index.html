@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Management PostgreSQL | DefneX documentation</title>
+<meta name="description" content="Choose where workspace state lives and migrate existing file checkpoints.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/management/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Management PostgreSQL | DefneX documentation">
+<meta property="og:description" content="Choose where workspace state lives and migrate existing file checkpoints.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/management/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Management PostgreSQL","description":"Choose where workspace state lives and migrate existing file checkpoints.","url":"https://mrtozkl.github.io/DefneX/management/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/" aria-current="page">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Deploy and operate</div>
+    <article><h1 id="management-postgresql">Management PostgreSQL</h1>
+<p>DefneX can run its own dedicated PostgreSQL service or use a separate managed PostgreSQL database. See <a href="/DefneX/enterprise-controls/#native-destination-receipts">native MongoDB, SQL Server and Oracle receipts</a> for automatic replay protection and <a href="/DefneX/enterprise-controls/#verify-a-recent-source-snapshot">source WAL verification</a> for recent historical comparisons. Schema version 11 stores <a href="/DefneX/enterprise-controls/#guard-cdc-deliveries">unresolved deliveries and schema contracts</a>, reconciliation reports, job schedules, schema baselines, the audit delivery queue, session digests, login counters, backup operations, the workspace, run history, worker events, console audit, checkpoints, retention and cleanup policies, holds and external archive receipts. The UI and workspace workers use the latest committed revision. See <a href="/DefneX/metadata-operations/">workspace operations and recovery</a>. Keep the local credential store, LLM profiles, audit fallback and DLQ files on protected storage. Use one database per DefneX installation, unique pipeline IDs and a direct PostgreSQL connection. Session locks require a stable backend for the entire run.</p>
+<p><strong>Operations → Log retention</strong> previews eligible audit events and finished runs. Automatic archiving is off until enabled. The initial policy keeps 90 days live. An optional <a href="/DefneX/metadata-operations/#copy-archives-to-s3-or-minio">S3 or MinIO export</a> writes verified gzip files. PostgreSQL keeps its archive copies by default. Optional <a href="/DefneX/metadata-operations/#clean-up-postgresql-archives-and-place-holds">archive cleanup and holds</a> control local deletion after a fresh check of the external object. Automatic cleanup starts disabled with a separate 90-day archive window. See <a href="/DefneX/metadata-operations/#configure-log-retention">retention, alerts and restore checks</a>.</p>
+<p><a href="/DefneX/metadata-backup/">Scheduled database backups</a> use a separate S3 or MinIO destination and credentials. Use <code>defnex metadata backup run</code> to create a recovery point, <code>backup verify</code> to check it without the source database and <code>backup restore</code> to recover into an empty database. The optional Compose backup profile and Helm CronJob start disabled. With a dedicated agent, authenticated administrators can queue and monitor these operations in <strong>Backups</strong>. See <a href="/DefneX/metadata-resilience/">continuous WAL archiving, time recovery and PostgreSQL failover</a> for the optional pgBackRest and CloudNativePG deployments.</p>
+<p>For a new install see <a href="/DefneX/metadata-deployment/">Compose and Helm setup</a>. For a binary install set these <strong>process environment variables</strong> on the UI and every worker. The local workspace secrets file is for connector settings. The managed UI requires <code>--auth-enabled</code> or <code>DEFNEX_AUTH_ENABLED=true</code> and a configured local or LDAP login.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Variable</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DEFNEX_METADATA_HOST</code></td>
+<td>Dedicated PostgreSQL host</td>
+</tr>
+<tr>
+<td><code>DEFNEX_METADATA_PASSWORD</code></td>
+<td>Application role password, injected from a secret</td>
+</tr>
+<tr>
+<td><code>DEFNEX_METADATA_PORT</code></td>
+<td>Defaults to <code>5432</code></td>
+</tr>
+<tr>
+<td><code>DEFNEX_METADATA_DATABASE</code>, <code>DEFNEX_METADATA_USER</code></td>
+<td>Both default to <code>defnex</code></td>
+</tr>
+<tr>
+<td><code>DEFNEX_METADATA_TLS</code></td>
+<td>Defaults to <code>true</code> with certificate verification. The bundled private service sets <code>false</code> explicitly.</td>
+</tr>
+<tr>
+<td><code>DEFNEX_METADATA_CA_FILE</code></td>
+<td>Optional path to the CA certificate for TLS</td>
+</tr>
+</tbody>
+</table></div><p>With all these variables unset, file mode remains the default. Partial settings, inaccessible databases and unsupported schema versions fail startup. Both <code>ui</code> and <code>run</code> apply migrations under a transaction lock. The login needs CONNECT and CREATE on the dedicated database. Verify startup and inspect a pipeline with the following commands.</p>
+<pre><code class="language-sh">defnex metadata init
+defnex metadata checkpoint <span class="hljs-attr">--job</span> orders
+defnex metadata <span class="hljs-built_in">history</span> <span class="hljs-attr">--job</span> orders
+</code></pre>
+<p>History returns the 50 most recent runs. Active workers publish counters every five seconds. The Workers page can request a stop for a specific run. A PostgreSQL session lock blocks competing starts, UI resets and edits of that running job. An optional standby can take over after loss of that session. A target write already in flight may still commit and replay. To reject stale writers after takeover, enable <a href="/DefneX/enterprise-controls/#fence-worker-writes">target fencing</a> on managed PostgreSQL destinations. For a stopped PostgreSQL pair, <a href="/DefneX/enterprise-controls/#compare-mapped-content">compare mapped content</a> with <code>defnex metadata reconcile --job orders --content</code>.</p>
+<p>Use the Helm chart for metadata-enabled Kubernetes installations. The standalone <code>export-k8s</code> manifests omit the metadata connection. Supply the same environment and Secret references before starting any exported workers.</p>
+<h2 id="migrate-file-checkpoints">Migrate file checkpoints</h2>
+<ol>
+<li>Stop <strong>all</strong> writers, disable auto-start and preserve the workspace, secrets, primary checkpoints and backups. Use <a href="/DefneX/upgrades/">upgrade-check</a> to verify the original files. Confirm the same source and target identities. Keep the job IDs unchanged.</li>
+<li>Configure the management database and run <code>defnex metadata init</code>. Before the first managed run, import each existing cursor from the actual worker volume, for example <code>defnex metadata import --job orders --path /var/lib/defnex/orders.json</code>. Specify a validated backup explicitly if necessary. Compare <code>defnex metadata checkpoint --job orders</code> with <code>defnex checkpoint inspect --path /var/lib/defnex/orders.json</code>. An import verifies the version, CRC and job ID. It leaves files unchanged and refuses to replace an existing pipeline.</li>
+<li>Enable metadata on every process, then start one owner per job. A new registration with a visible primary or backup checkpoint refuses to start until migrated. A worker cannot detect files on other volumes. Never mix file and database owners. Keep the configured checkpoint path for compatibility. All subsequent progress and UI resets use PostgreSQL exclusively. The file-only <code>checkpoint</code> and <code>upgrade-check</code> commands do not inspect PostgreSQL.</li>
+<li>For rollback, stop writers and back up PostgreSQL. Before any new progress you can restore the original file installation. After progress, export the latest central checkpoint for each stopped job as UTF-8 JSON without a BOM to a <strong>new</strong> file, validate it with <code>defnex checkpoint inspect</code>, and reconcile the destination before pointing the file configuration at it. A <code>null</code> result means no checkpoint exists. Do not resume from an outdated local backup.</li>
+</ol>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/management.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/troubleshooting/"><small>← Previous</small>Troubleshooting</a><a href="/DefneX/metadata-deployment/"><small>Next →</small>Docker and Helm</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#migrate-file-checkpoints">Migrate file checkpoints</a></aside>
+</div></body></html>

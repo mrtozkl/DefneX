@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Replication monitoring and alerts | DefneX documentation</title>
+<meta name="description" content="Inspect Prometheus metrics, use Grafana dashboards and route alerts with Alertmanager.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/observability/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Replication monitoring and alerts | DefneX documentation">
+<meta property="og:description" content="Inspect Prometheus metrics, use Grafana dashboards and route alerts with Alertmanager.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/observability/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Replication monitoring and alerts","description":"Inspect Prometheus metrics, use Grafana dashboards and route alerts with Alertmanager.","url":"https://mrtozkl.github.io/DefneX/observability/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/" aria-current="page">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Deploy and operate</div>
+    <article><h1 id="replication-monitoring-and-alerts">Replication monitoring and alerts</h1>
+<p>Use the <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/observability/compose.yaml">local Compose stack</a> for a single continuous worker, or use the <a href="/DefneX/observability/#kubernetes">Helm options</a> with an existing monitoring installation. The two paths share the same Grafana dashboards. Nothing sends notifications outside the local stack by default.</p>
+<h2 id="run-the-local-stack">Run the local stack</h2>
+<p>Start a continuous job using <code>defnex run --workspace defnex.toml --job orders-sync --secrets secrets.env --metrics-bind &lt;private-ip&gt;:9090</code>. Replace <code>&lt;private-ip&gt;</code> with a private interface reachable from Docker and choose the correct job ID. The Collector connects to <code>host.docker.internal:9090</code> by default. The unauthenticated worker endpoint should only be reachable from trusted collectors. Test connectivity to <code>/metrics</code> from the collector network, particularly on Linux where host loopback is separate from the bridge.</p>
+<p>From the repository root in Bash, with Docker Compose v2 installed, set the worker address as a host and port without a scheme or path.</p>
+<pre><code class="language-bash"><span class="hljs-built_in">export</span> DEFNEX_WORKER_TARGET=host.docker.internal:9090
+<span class="hljs-built_in">read</span> <span class="hljs-attr">-rs</span> <span class="hljs-attr">-p</span> <span class="hljs-string">&quot;Initial Grafana admin password &quot;</span> DEFNEX_GRAFANA_PASSWORD
+<span class="hljs-built_in">export</span> DEFNEX_GRAFANA_PASSWORD
+docker compose <span class="hljs-attr">-f</span> deployment/observability/compose.yaml up <span class="hljs-attr">-d</span>
+</code></pre>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Service</th>
+<th>Local URL</th>
+<th>What to check</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Grafana</td>
+<td><a href="http://127.0.0.1:13000/d/defnex-replication">Replication</a> and <a href="http://127.0.0.1:13000/d/defnex-sla">Availability and incidents</a></td>
+<td>Sign in as <code>admin</code> with the initial password. Select the DefneX Prometheus data source, namespace <code>local</code> and service <code>defnex-worker</code>.</td>
+</tr>
+<tr>
+<td>Prometheus</td>
+<td><a href="http://127.0.0.1:19090">Queries</a></td>
+<td>Check <code>defnex_pipeline_up</code>, then <code>defnex:worker_available</code> after a rule evaluation. Rates need multiple samples.</td>
+</tr>
+<tr>
+<td>Alertmanager</td>
+<td><a href="http://127.0.0.1:19093">Active alerts and silences</a></td>
+<td>Check labels, active alerts and expiry times before changing notification routes.</td>
+</tr>
+</tbody>
+</table></div><p>Published ports bind to host loopback. The Prometheus OTLP receiver and Alertmanager API are writable and have no login in this stack. Keep the Docker network private. Restrict access to the Docker daemon, the password environment and all three volumes. The Grafana password initializes a new volume. Change an existing password in Grafana.</p>
+<p>Run <code>docker compose -f deployment/observability/compose.yaml down</code> with the same environment to stop the services. Named volumes retain Grafana data, silences and 35 days of Prometheus samples. Use a separate Compose project per worker to keep local service identities and history separate. Set <code>DEFNEX_GRAFANA_PORT</code>, <code>DEFNEX_PROMETHEUS_PORT</code> and <code>DEFNEX_ALERTMANAGER_PORT</code> to avoid host port conflicts.</p>
+<h2 id="metrics-and-opentelemetry">Metrics and OpenTelemetry</h2>
+<p>The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/observability/collector.yml">Collector configuration</a> uses the <a href="https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/prometheusreceiver">Prometheus receiver</a> to scrape the worker every 10 seconds and retain DefneX metrics. The <a href="https://opentelemetry.io/docs/collector/configuration/">metrics pipeline</a> limits memory, batches samples and sends OTLP/HTTP to the <a href="https://prometheus.io/docs/guides/opentelemetry/">Prometheus OTLP endpoint</a> at <code>http://prometheus:9090/api/v1/otlp</code>. The exporter adds <code>/v1/metrics</code>. The integration covers metrics only. For an existing Collector, merge the receiver, processors, exporter and service pipeline into its configuration. Provide <code>DEFNEX_WORKER_TARGET</code> and <code>DEFNEX_OTLP_ENDPOINT</code>, configure authenticated TLS for remote exporters and preserve the <code>namespace</code> and <code>service</code> labels. Avoid ingesting a second copy of the same worker.</p>
+<p>The worker exposes Prometheus text on <code>/metrics</code>. Its labels are <code>pipeline_id</code>, <code>source</code> and <code>target</code>. Scope queries by namespace and service if more than one installation has the same pipeline IDs.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Metric</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>defnex_replication_lag_seconds</code></td>
+<td>At the last successful write, elapsed time from the oldest positive event timestamp in that delivery. Absent until a usable timestamp exists. A future-only or undated delivery clears the gauge. Clock skew affects this measure. Kafka and S3 stamp events at read time, so upstream waiting time is excluded.</td>
+</tr>
+<tr>
+<td><code>defnex_checkpoint_timestamp_seconds</code> and <code>defnex_checkpoint_age_seconds</code></td>
+<td>Unix time and current age of the durable checkpoint loaded at startup or saved before source acknowledgement. Absent until one exists. An idle source can have an old checkpoint.</td>
+</tr>
+<tr>
+<td><code>defnex_queue_depth</code>, <code>defnex_queue_capacity</code> and <code>defnex_queue_fill_ratio</code></td>
+<td>Local bounded channel occupancy in events or transactions according to the reader. Sampled at stream startup, around writes and every 250 ms during a pending write. Does not cover the source database or broker backlog.</td>
+</tr>
+<tr>
+<td><code>defnex_applied_bytes_total</code></td>
+<td>Estimated event bytes for successful target writes. Excludes failed attempts, dead letters and PostgreSQL receipt replays. Estimates can differ from wire bytes and target storage.</td>
+</tr>
+<tr>
+<td><code>defnex_retries_total</code></td>
+<td>Additional apply attempts that actually started. The first attempt is excluded.</td>
+</tr>
+<tr>
+<td><code>defnex_last_write_timestamp_seconds</code></td>
+<td>Unix time of the latest successful target write in the current run, absent before the first write.</td>
+</tr>
+<tr>
+<td><code>defnex_write_in_progress_seconds</code></td>
+<td>Elapsed time in the current apply, including retry backoff. Zero while idle.</td>
+</tr>
+</tbody>
+</table></div><p>Calculate throughput with counter rates. For example, use <code>sum by (namespace, service, pipeline_id) (rate(defnex_events_applied_total[5m]))</code> for events per second and <code>sum by (namespace, service, pipeline_id) (rate(defnex_applied_bytes_total[5m]))</code> for estimated bytes per second. The event counter includes successful batch outcomes and acknowledged receipt replays. During an initial copy it can advance ahead of the final checkpoint. The byte counter measures writes. A write followed by a failed checkpoint can advance only the byte counter.</p>
+<h2 id="availability-and-incidents">Availability and incidents</h2>
+<p><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/observability/rules.yml">Local rules</a> run once a minute. The dashboard shows observed worker availability. This measures whether a continuous pipeline is running, independently of delivery lag and data correctness.</p>
+<ul>
+<li><code>defnex:worker_available</code> is 1 if at least one pipeline for the service reports up with a sample less than 60 seconds old. Missing or stopped workers count as 0. A collector outage can therefore lower availability. Time when Prometheus itself did not evaluate rules is absent from the denominator.</li>
+<li><code>defnex:availability_ratio</code> averages these observations over the most recent 30 days, including partial windows on a new installation. <code>defnex:sla_target_ratio</code> defaults to 99.9%. The remaining error budget is <code>(availability - target) / (1 - target)</code>. A negative result means the budget is exhausted. A 100% target has no budget.</li>
+<li><code>DefnexAvailabilityBelowSLA</code> requires at least 30 evaluation samples. <code>DefnexWorkerUnavailable</code> reports outages separately. <code>DefnexReplicationLagHigh</code> requires a lag above 30 seconds with a write in the last 60 seconds. This prevents a single slow write on an idle source from triggering repeatedly.</li>
+<li><code>DefnexQueueSaturated</code> requires at least 90% fill. <code>DefnexWriteStalled</code> requires an in-flight write over 60 seconds. All five conditions must persist for another five minutes to fire. Batch errors and new DLQ records use counter increases over ten minutes.</li>
+<li>Review pending and firing intervals in <strong>Availability and incidents</strong>. The timeline uses Prometheus <a href="https://prometheus.io/docs/prometheus/latest/configuration/alerting_rules/">ALERTS series</a> within sample retention. It includes silenced events. It does not record delivery receipts or who changed a silence.</li>
+</ul>
+<h3 id="notifications-and-silences">Notifications and silences</h3>
+<p>Use <a href="https://prometheus.io/docs/alerting/latest/alertmanager/">Alertmanager</a> to create a time-limited silence. Match <code>namespace</code>, <code>service</code> and <code>alertname</code>, include an owner and reason, then verify the affected alerts. Expire it after maintenance. Rule evaluation and the history panel continue while notifications are muted.</p>
+<p>The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/observability/alertmanager.yml">default receiver</a> has no destination. To opt in, set <code>DEFNEX_ALERT_CONFIG</code> to the absolute path of one of the following <a href="https://prometheus.io/docs/alerting/latest/configuration/">Alertmanager configurations</a>. Set <code>DEFNEX_ALERT_SECRETS</code> to an absolute directory containing only the corresponding secret file. Grant read access to the Alertmanager container user. Keep live credentials outside the repository.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Channel</th>
+<th>Configuration</th>
+<th>Secret file</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Webhook</td>
+<td><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/observability/alertmanager-webhook.yml">Webhook example</a> with redirects disabled</td>
+<td><code>webhook-url</code> containing a trusted HTTPS receiver URL for Alertmanager payloads</td>
+</tr>
+<tr>
+<td>Email</td>
+<td>Copy the <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/observability/alertmanager-email.yml">SMTP example</a> and replace the server, user, sender and recipient. TLS is required.</td>
+<td><code>smtp-password</code> containing the SMTP password</td>
+</tr>
+</tbody>
+</table></div><p>Run <code>docker compose -f deployment/observability/compose.yaml up -d --force-recreate alertmanager</code> after configuration changes. Both examples group by namespace, service and alert name, wait 30 seconds, repeat every four hours and send resolution updates. Test with a controlled destination before enabling production delivery.</p>
+<h2 id="kubernetes">Kubernetes</h2>
+<p>Merge these settings into the DefneX Helm values for a cluster with Prometheus Operator and Grafana.</p>
+<pre><code class="language-yaml"><span class="hljs-attr">prometheus:</span>
+  <span class="hljs-attr">serviceMonitor:</span>
+    <span class="hljs-attr">enabled:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">interval:</span> <span class="hljs-string">15s</span>
+  <span class="hljs-attr">alerts:</span>
+    <span class="hljs-attr">enabled:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">unavailableFor:</span> <span class="hljs-string">5m</span>
+    <span class="hljs-attr">sla:</span>
+      <span class="hljs-attr">enabled:</span> <span class="hljs-literal">true</span>
+      <span class="hljs-attr">window:</span> <span class="hljs-string">30d</span>
+      <span class="hljs-attr">targetRatio:</span> <span class="hljs-number">0.999</span>
+      <span class="hljs-attr">freshSeconds:</span> <span class="hljs-number">60</span>
+      <span class="hljs-attr">lagSeconds:</span> <span class="hljs-number">30</span>
+      <span class="hljs-attr">queueFillRatio:</span> <span class="hljs-number">0.9</span>
+      <span class="hljs-attr">writeSeconds:</span> <span class="hljs-number">60</span>
+<span class="hljs-attr">grafana:</span>
+  <span class="hljs-attr">dashboards:</span> <span class="hljs-literal">true</span>
+</code></pre>
+<p>Match Operator selectors with the chart's <code>additionalLabels</code>. Keep the scrape interval below <code>freshSeconds</code>, provide retention covering the full window and check the rule evaluation interval. The chart creates per-service SLA rules for enabled continuous jobs only. Paused and <code>initial_only</code> jobs have no availability target. The chart does not install the monitoring services. Route these rules through your cluster Alertmanager.</p>
+<p>Use a Grafana sidecar watching the dashboard ConfigMap label <code>grafana_dashboard: &quot;1&quot;</code> or customize <code>grafana.dashboardLabels</code>. Alternatively, import the <a href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/charts/defnex/files/dashboards/">two JSON files</a> via <a href="https://grafana.com/docs/grafana/latest/administration/provisioning/">Grafana provisioning</a>. Select a Prometheus data source with the worker metrics and recording rules.</p>
+<h2 id="isolated-check">Isolated check</h2>
+<p>Run <code>DEFNEX_TEST_MONITORING=1 python3 -B scripts/check-observability.py</code> with Docker Compose. The script uses a unique project, temporary volumes, dynamic loopback ports, synthetic worker data and an internal webhook. It shortens rule intervals, queries both provisioned dashboards, verifies firing and recovery, checks history, tests a silence and removes its test project. It never needs production credentials.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/observability.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/metadata-operations/"><small>← Previous</small>Workers and log retention</a><a href="/DefneX/metadata-backup/"><small>Next →</small>Backup and restore</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#run-the-local-stack">Run the local stack</a>
+<a class="h2" href="#metrics-and-opentelemetry">Metrics and OpenTelemetry</a>
+<a class="h2" href="#availability-and-incidents">Availability and incidents</a>
+<a class="h3" href="#notifications-and-silences">Notifications and silences</a>
+<a class="h2" href="#kubernetes">Kubernetes</a>
+<a class="h2" href="#isolated-check">Isolated check</a></aside>
+</div></body></html>

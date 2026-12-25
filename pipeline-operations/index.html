@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Operating pipelines | DefneX documentation</title>
+<meta name="description" content="Schedule jobs, set rate limits, resume a snapshot, assign Kafka partitions and compare rows.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/pipeline-operations/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Operating pipelines | DefneX documentation">
+<meta property="og:description" content="Schedule jobs, set rate limits, resume a snapshot, assign Kafka partitions and compare rows.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/pipeline-operations/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Operating pipelines","description":"Schedule jobs, set rate limits, resume a snapshot, assign Kafka partitions and compare rows.","url":"https://mrtozkl.github.io/DefneX/pipeline-operations/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/" aria-current="page">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Build pipelines</div>
+    <article><h1 id="operating-pipelines">Operating pipelines</h1>
+<h2 id="scheduled-starts">Scheduled starts</h2>
+<p>Use the authenticated console connected to <a href="/DefneX/metadata-deployment/">management PostgreSQL</a>. Upgrade the schema to v11 with <code>defnex metadata init</code> after stopping older workers and consoles and taking a verified backup. Schedules and schema baselines remain in the database across console restarts. File-only installations keep manual starts.</p>
+<ol>
+<li>Save an enabled pipeline and open <strong>Schedules</strong>. The editor requires unscoped <code>workspace.save</code> and <code>job.start</code> access.</li>
+<li>Select a pipeline and a future local date and time. Use 0 for a single start or a fixed interval of 1–525600 minutes. Confirm the time. PostgreSQL stores an absolute timestamp. A 1440-minute interval can change local time across daylight saving transitions.</li>
+<li>Review the last attempt and <strong>Run history</strong>. <strong>Pause</strong> prevents future claims. Use <strong>Workers</strong> to stop a running job. Each new workspace version suspends existing schedules until an administrator reviews and saves them for the new version.</li>
+</ol>
+<p>A running console polls about every ten seconds. Competing consoles use a locked PostgreSQL row to claim one due start at a time. A missed series of intervals produces one attempt and retains the original cadence. A worker already running, inaccessible credentials or a conflicting launch can cause a skipped attempt. If the console dies between claiming and reporting a start, check the run history before manually retrying. A claim is consumed once. A start is independent of subsequent job success.</p>
+<p>A schedule starts the existing job with its saved cursor. It never resets the checkpoint. A completed <code>initial_only</code> job with a checkpoint returns immediately. Continuous jobs normally need one start. Avoid a second owner through CLI auto-start or a dedicated worker Deployment for the same pipeline. Restoring an agent-generated logical backup pauses launches. Review <a href="/DefneX/metadata-operations/">manual restore precautions</a> for raw dumps.</p>
+<h2 id="schema-changes">Schema changes</h2>
+<p>Select <strong>Schema changes</strong> with unscoped <code>workspace.save</code> and <code>catalog.read</code> access. Choose a saved PostgreSQL, Oracle or SQL Server connection and enter the schema and table. Compare, review the returned column definitions, then save a baseline. Repeat <strong>Compare</strong> after a change to see added and removed columns, type differences and key positions. A rename appears as removal and addition.</p>
+<p>Each baseline belongs to a workspace version, connection, schema and table. Saving reads the catalog again, checks the baseline revision and replaces the previous reference. No data rows or passwords are saved in the baseline. Empty or inaccessible results cannot become a baseline. Confirm privileges if a table appears empty. The screen performs on-demand review only. It does not execute DDL or change the worker's <a href="/DefneX/transaction-recovery/">transaction safeguards</a>.</p>
+<h2 id="resumable-postgresql-copy">Resumable PostgreSQL copy</h2>
+<p>This optional mode stages an initial copy on a PostgreSQL target. Supported sources include PostgreSQL, SQL Server, Oracle, MongoDB, Couchbase and Kafka. Set <code>snapshot_chunk_rows = 0</code> for the existing direct streaming path. Before enabling staging, provision the target tables with stable unique keys and apply <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/postgres/snapshot-parts.sql">snapshot-parts.sql</a> <strong>on the destination</strong> as its owner. Grant the worker access only to the required control and mapped tables. For a dedicated worker role called <code>orders_worker</code>, use the following control grants.</p>
+<pre><code class="language-sql"><span class="hljs-keyword">GRANT</span> USAGE <span class="hljs-keyword">ON</span> SCHEMA defnex_control <span class="hljs-keyword">TO</span> orders_worker;
+<span class="hljs-keyword">GRANT</span> <span class="hljs-keyword">SELECT</span>, <span class="hljs-keyword">INSERT</span>, <span class="hljs-keyword">UPDATE</span>, <span class="hljs-keyword">DELETE</span>
+<span class="hljs-keyword">ON</span> defnex_control.snapshot_plans, defnex_control.snapshot_parts <span class="hljs-keyword">TO</span> orders_worker;
+</code></pre>
+<p>Supply a dedicated, random 32-byte key as 64 hexadecimal characters in the process environment variable <code>DEFNEX_SNAPSHOT_KEY</code>. Helm accepts the Secret name in <code>snapshotKeySecret</code> with a key of the same name as the environment variable. The console needs the key for scheduled and manual starts. Protect and back up this key separately. Retain it until the copy finishes.</p>
+<p>Configure a saved pipeline in the editor or merge the following into its workspace TOML. Use <code>[engine]</code> for an individual pipeline file.</p>
+<pre><code class="language-toml"><span class="hljs-section">[jobs.engine]</span>
+<span class="hljs-attr">snapshot_mode</span> = <span class="hljs-string">&quot;initial_and_cdc&quot;</span>
+<span class="hljs-attr">snapshot_chunk_rows</span> = <span class="hljs-number">5000</span>
+<span class="hljs-attr">snapshot_parallelism</span> = <span class="hljs-number">3</span>
+<span class="hljs-attr">snapshot_max_bytes</span> = <span class="hljs-number">8589934592</span>
+<span class="hljs-attr">max_batch_bytes</span> = <span class="hljs-number">8388608</span>
+<span class="hljs-attr">max_events_per_second</span> = <span class="hljs-number">20000</span>
+</code></pre>
+<p>Use <code>initial_only</code> to stop after the copy. Configure explicit keyed mappings, disable schema evolution and the DLQ and keep source, mapping and target identities stable. Set parallelism to 1–16. Parallel parts can commit out of order, so use independent rows with distinct target keys and no cross-part ordering requirements. Plan for one extra target connection per writer. Use one writer when dependencies require order.</p>
+<p>Use the <a href="/DefneX/recovery/#initial-copy-and-recovery">source-specific initial copy prerequisites</a>. SQL Server uses a snapshot transaction and a CDC floor that can overlap the snapshot. Oracle uses a shared flashback SCN. MongoDB uses a replica set and a shared oplog timestamp. Keep source history available through the entire apply. Couchbase captures a separate boundary per vBucket in the default collection. Kafka captures the end of each explicit partition. Neither stream supplies a global transaction boundary. Set <code>snapshot_parallelism = 1</code> for Couchbase and Kafka to preserve the order of repeated keys. Ensure all records for a Kafka key go to one partition.</p>
+<ul>
+<li><strong>Capture.</strong> A complete source scan supplies the records and the CDC boundary. DefneX maps and encrypts parts, then commits the complete staging set on the target before writing business rows. An interrupted capture restarts from a fresh snapshot. The encrypted payload ceiling defaults to 8 GiB. Each serialized part must fit in 128 MiB. Allow extra space for indexes, transaction logs and retained source WAL. Keep a consistent source slot available through handoff.</li>
+<li><strong>Apply.</strong> Writers claim distinct pending parts. Each target transaction commits row changes and marks its part complete together, clearing its encrypted payload. A failed write rolls back both changes. Restart the same pipeline to continue pending parts. <code>--max-batches</code> can stop after a subset. A changed key or mapping blocks resume. Avoid resetting or deleting the stage while a copy is in progress.</li>
+<li><strong>Finish.</strong> The final checkpoint includes the original boundary and total row count. Only then does the worker remove the plan and optionally start CDC. Protect the target database and the management database together during recovery. A management backup alone does not contain staged parts.</li>
+</ul>
+<p>Inspect progress on the target without reading payloads.</p>
+<pre><code class="language-sql"><span class="hljs-keyword">SELECT</span> p.pipeline_id, p.created_at, <span class="hljs-built_in">count</span>(s.part_no) <span class="hljs-keyword">AS</span> total,
+       <span class="hljs-built_in">count</span>(s.completed_at) <span class="hljs-keyword">AS</span> complete, <span class="hljs-built_in">count</span>(s.payload) <span class="hljs-keyword">AS</span> pending
+<span class="hljs-keyword">FROM</span> defnex_control.snapshot_plans p
+<span class="hljs-keyword">LEFT</span> <span class="hljs-keyword">JOIN</span> defnex_control.snapshot_parts s <span class="hljs-keyword">USING</span> (plan_id)
+<span class="hljs-keyword">GROUP</span> <span class="hljs-keyword">BY</span> p.pipeline_id, p.created_at;
+</code></pre>
+<h2 id="kafka-workers">Kafka workers</h2>
+<p>For a saved workspace, give each worker its own job ID, checkpoint and index. Each job uses the same explicit set of partition IDs, broker connection and worker count. For two workers use the settings below on the first job, and index 1 on the second.</p>
+<pre><code class="language-toml"><span class="hljs-section">[jobs.source_options]</span>
+<span class="hljs-attr">partitions</span> = [<span class="hljs-number">0</span>, <span class="hljs-number">1</span>, <span class="hljs-number">2</span>, <span class="hljs-number">3</span>, <span class="hljs-number">4</span>]
+<span class="hljs-attr">partition_workers</span> = <span class="hljs-number">2</span>
+<span class="hljs-attr">partition_index</span> = <span class="hljs-number">0</span>
+</code></pre>
+<p>Worker 0 owns 0, 2 and 4. Worker 1 owns 1 and 3. Sorting the list before distribution makes the result independent of input order. Configure every index once. The workspace checks overlapping assignments among enabled sharded jobs for the same source, topic and destination. A paused worker leaves its partitions idle. Direct launches use fixed assignments. Use the pool below to move jobs between processes. Without worker settings the selected list belongs to one job. Omitting the list selects partition zero.</p>
+<p>A saved Kafka offset vector must cover exactly the selected partitions. Before changing assignments, stop affected workers, verify retained offsets and reconcile the migration to independent cursors. Starting from a fresh cursor can replay retained records. For single-pipeline files supply the already assigned list in <code>source.partitions</code>.</p>
+<h3 id="dynamic-worker-pool">Dynamic worker pool</h3>
+<p>After installing <a href="/DefneX/enterprise-controls/#fence-worker-writes">target fencing</a>, configure one or more enabled jobs for one Kafka connection and one PostgreSQL destination in the central workspace. Set <code>target_fencing = true</code>, <code>snapshot_mode = &quot;cdc_only&quot;</code> and <code>auto_create_target = false</code>. Use the same list of partitions on every job and cover every index exactly once. One job per partition gives the finest distribution. Keep the job IDs stable.</p>
+<p>Run the same command on each member, using workspace connection IDs. Use a different metrics address for each process on the same machine.</p>
+<pre><code class="language-sh">defnex kafka-pool <span class="hljs-attr">--source</span> broker <span class="hljs-attr">--target</span> pg <span class="hljs-attr">--metrics-bind</span> 127.0.0.1:9911
+</code></pre>
+<p>Each process holds a membership lock in management PostgreSQL and checks the sorted membership about every two seconds. It gracefully releases departing jobs and tries to acquire incoming jobs. Session ownership, target fencing and the existing job checkpoint protect each handover. An interrupted write can replay. Use keyed idempotent targets. A lost database connection can take longer to detect than the polling interval. Keep a direct PostgreSQL session for each member and each local job.</p>
+<p>A stop request holds the job out of the pool. To resume it, start it explicitly as a managed job and then return ownership by a graceful process shutdown. Avoid concurrent UI schedules and independent deployments for these jobs. Restart the pool after workspace changes. This mode distributes configured jobs across live processes. It does not discover new topic partitions or commit broker consumer-group offsets.</p>
+<h2 id="incremental-reconciliation">Incremental reconciliation</h2>
+<p>Pause application writes, let replication catch up, then stop the managed PostgreSQL job. Use an untransformed one-to-one mapping with one matching integer primary key. Both tables must have identical names and types for all columns. Supported types are integer, smallint, bigint, text, varchar, boolean and UUID. Generated columns, always-identity columns, masking, inheritance and row-level security are excluded. Use the existing full content comparison for renamed and masked columns.</p>
+<pre><code class="language-sh">defnex metadata reconcile-window <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--mapping</span> 1 <span class="hljs-attr">--limit</span> 500
+defnex metadata reconcile-window <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--mapping</span> 1 <span class="hljs-attr">--history</span>
+defnex metadata reconcile-window <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--mapping</span> 1 <span class="hljs-attr">--every-seconds</span> 900
+</code></pre>
+<p>Each call processes up to 5,000 distinct keys from the union of both tables. The default is 500. A page and its lookahead are capped at 16 MiB on each side. Use <code>--after</code> for an exclusive lower bound or <code>--restart</code> to begin again. The next invocation uses the latest saved cursor for that job, mapping and workspace version. A null next key ends a sweep. The next sweep starts at the first key. The repeating process sleeps between checks and releases ownership while sleeping. It exits on a failed check. Each window takes table share locks and can briefly block writers. Different windows have separate observation times.</p>
+<p>Review the report ID, key range, table names and missing, changed and extra counts. History returns the latest 50 reports. Management PostgreSQL retains key boundaries, summaries and a fingerprint. Restrict access to these records and monitor growth. Periodic checks never repair data.</p>
+<pre><code class="language-sh">defnex metadata reconcile-window <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--mapping</span> 1 <span class="hljs-attr">--approve</span> 42
+</code></pre>
+<p>Supply the reviewed report ID. Approval requires operator access to the CLI, the management database and target write privileges. This is explicit operator confirmation, with no separate second approver. The CLI rechecks the workspace, checkpoint and data under locks. Reports expire for approval after 24 hours. The command refuses pages with target-only keys, never deletes rows, and applies inserts and updates in one target transaction. It verifies the repaired page before commit. A consumed approval cannot be reused. If a failure leaves a report in <code>applying</code>, run a fresh comparison before taking further action.</p>
+<h2 id="rate-limits">Rate limits</h2>
+<p>Set <code>max_events_per_second</code> under the job's engine or <strong>Events per second</strong> in the editor. Zero disables pacing. The worker charges one budget per delivery before a target write, shared across its parallel snapshot writers. A batch or atomic source transaction stays intact, so short windows can see bursts. Time spent capturing a snapshot and individual byte sizes are outside the event limit. Independent Kafka jobs have independent budgets. Allow for larger delays when the batch size exceeds the per-second limit.</p>
+<p>The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-snapshot-copy.py">PostgreSQL integration check</a> covers a failed part, restart, parallel sessions, rate limiting, CDC handoff and a scheduled start through the console API. The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/crates/replicator-connectors/src/kafka/source.rs">Kafka live test</a> verifies independent partition assignments and resume.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/pipeline-operations.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/connectors/"><small>← Previous</small>Connectors</a><a href="/DefneX/synthetic-data/"><small>Next →</small>Synthetic data</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#scheduled-starts">Scheduled starts</a>
+<a class="h2" href="#schema-changes">Schema changes</a>
+<a class="h2" href="#resumable-postgresql-copy">Resumable PostgreSQL copy</a>
+<a class="h2" href="#kafka-workers">Kafka workers</a>
+<a class="h3" href="#dynamic-worker-pool">Dynamic worker pool</a>
+<a class="h2" href="#incremental-reconciliation">Incremental reconciliation</a>
+<a class="h2" href="#rate-limits">Rate limits</a></aside>
+</div></body></html>

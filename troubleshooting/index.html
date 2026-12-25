@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Troubleshooting replication | DefneX documentation</title>
+<meta name="description" content="Investigate stalled jobs, Kafka authentication, uncertain writes, storage pressure and replication lag.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/troubleshooting/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Troubleshooting replication | DefneX documentation">
+<meta property="og:description" content="Investigate stalled jobs, Kafka authentication, uncertain writes, storage pressure and replication lag.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/troubleshooting/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Troubleshooting replication","description":"Investigate stalled jobs, Kafka authentication, uncertain writes, storage pressure and replication lag.","url":"https://mrtozkl.github.io/DefneX/troubleshooting/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/" aria-current="page">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Data integrity</div>
+    <article><h1 id="troubleshooting-replication">Troubleshooting replication</h1>
+<p>Start with the job ID, times in UTC, worker status, last successful checkpoint and the first error. Keep the previous configuration and evidence before restarting. Treat identifiers, exported manifests and logs as sensitive.</p>
+<h2 id="the-worker-starts-but-no-rows-arrive">The worker starts but no rows arrive</h2>
+<p>Check the selected database, publication or topic, mappings and key columns. In CDC-only mode, a quiet source may have no changes after the saved position. Check whether you needed an <a href="/DefneX/recovery/#initial-copy-and-recovery">initial copy</a>. For Kafka, confirm the correct partition assignment. Omitting partitions selects partition zero.</p>
+<p>For PostgreSQL, inspect the slot on the <strong>source</strong> with a monitoring account. Replace <code>demo_slot</code> with the pipeline's slot.</p>
+<pre><code class="language-sql"><span class="hljs-keyword">SELECT</span> slot_name, database, active, restart_lsn, confirmed_flush_lsn
+<span class="hljs-keyword">FROM</span> pg_replication_slots
+<span class="hljs-keyword">WHERE</span> slot_name <span class="hljs-operator">=</span> <span class="hljs-string">&#x27;demo_slot&#x27;</span>;
+</code></pre>
+<p>Check the database, whether a worker owns the slot and whether the position advances when new changes commit. Do not drop or advance a slot to clear an error. An expired or missing position requires <a href="/DefneX/recovery/">continuity checks</a> before resuming.</p>
+<h2 id="the-destination-committed-but-the-checkpoint-failed">The destination committed but the checkpoint failed</h2>
+<p>Stop competing writers. Preserve the checkpoint, source position and target receipts. Compare the affected keys and any side effects such as triggers. An automatic retry may repeat a write. For a guarded job use <a href="/DefneX/enterprise-controls/#guard-cdc-deliveries">delivery review</a>. A matching <a href="/DefneX/enterprise-controls/#native-destination-receipts">native receipt</a> can allow a supported destination to skip a replay.</p>
+<h2 id="a-worker-lost-ownership-or-the-catalog-changed">A worker lost ownership or the catalog changed</h2>
+<p>Inspect <code>defnex metadata workers</code> and the job logs. Confirm the previous worker can no longer write before attempting a takeover. Check the direct management connection and database session lifetime. For schema changes, compare columns, keys, constraints and triggers with the reviewed baseline before approving a new digest. See <a href="/DefneX/enterprise-controls/#guard-schema-changes">catalog review</a>.</p>
+<h2 id="kafka-connection-times-out">Kafka connection times out</h2>
+<p>Check the advertised broker addresses from the worker network. Initial discovery times out after 15 seconds. Check the server name and trust chain, then confirm that the client certificate matches its key. For SASL/PLAIN, enable TLS and provide both credentials. Check the broker log for handshake or authentication failures. See <a href="/DefneX/connectors/#kafka-transport">connector settings</a>.</p>
+<h2 id="lag-grows-or-the-disk-fills-up">Lag grows or the disk fills up</h2>
+<p>Compare <a href="/DefneX/observability/#metrics-and-opentelemetry">checkpoint age, throughput and retries</a>. Check destination latency and locks before tuning batch sizes. Check retained source WAL, checkpoint storage, the transaction spool and the dead letter queue separately. Restore capacity before retrying. Deleting checkpoints or queues can destroy recovery information.</p>
+<h2 id="ask-for-help">Ask for help</h2>
+<p>Include the DefneX version, connector versions, deployment mode, reproducible steps with synthetic data and the expected and actual outcome in a <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">GitHub issue</a>. Remove credentials, customer rows, private URLs and raw logs.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/troubleshooting.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/enterprise-controls/"><small>← Previous</small>Delivery controls</a><a href="/DefneX/management/"><small>Next →</small>Management PostgreSQL</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#the-worker-starts-but-no-rows-arrive">The worker starts but no rows arrive</a>
+<a class="h2" href="#the-destination-committed-but-the-checkpoint-failed">The destination committed but the checkpoint failed</a>
+<a class="h2" href="#a-worker-lost-ownership-or-the-catalog-changed">A worker lost ownership or the catalog changed</a>
+<a class="h2" href="#kafka-connection-times-out">Kafka connection times out</a>
+<a class="h2" href="#lag-grows-or-the-disk-fills-up">Lag grows or the disk fills up</a>
+<a class="h2" href="#ask-for-help">Ask for help</a></aside>
+</div></body></html>

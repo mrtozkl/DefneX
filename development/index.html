@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Build, test and contribute | DefneX documentation</title>
+<meta name="description" content="Find the Rust crates, run local tests, build the documentation and prepare a contribution.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/development/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Build, test and contribute | DefneX documentation">
+<meta property="og:description" content="Find the Rust crates, run local tests, build the documentation and prepare a contribution.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/development/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Build, test and contribute","description":"Find the Rust crates, run local tests, build the documentation and prepare a contribution.","url":"https://mrtozkl.github.io/DefneX/development/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/" aria-current="page">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Project</div>
+    <article><h1 id="build-test-and-contribute">Build, test and contribute</h1>
+<p>See the <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">contribution guide</a> for checklists and review expectations. Start with a disposable fixture when testing connectors.</p>
+<h2 id="documentation">Documentation</h2>
+<p>Use Node.js 22 or newer to build the static documentation from the repository root.</p>
+<pre><code class="language-sh">npm ci <span class="hljs-attr">--prefix</span> website <span class="hljs-attr">--ignore-scripts</span>
+npm <span class="hljs-built_in">test</span> <span class="hljs-attr">--prefix</span> website
+python3 <span class="hljs-attr">-m</span> http.server 8000 <span class="hljs-attr">--bind</span> 127.0.0.1 <span class="hljs-attr">--directory</span> target/docs-preview
+</code></pre>
+<p>Visit <a href="http://127.0.0.1:8000/DefneX/">the local documentation</a>. See <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/website/README.md">site maintenance</a> for navigation, browser checks and GitHub Pages configuration.</p>
+<h2 id="workspace-structure">Workspace Structure</h2>
+<pre><code class="language-text">├── crates/
+│   ├── replicator-core/        # Canonical CDC models, SchemaMapper, Config, Secrets, WorkspaceConfig
+│   ├── replicator-engine/      # BatchAccumulator, FileCheckpointStore, PipelineRunner, Prometheus Metrics
+│   ├── replicator-connectors/  # Oracle, Postgres, MSSQL, MongoDB, Couchbase, S3, Iceberg/Polaris, Kafka
+│   ├── replicator-cli/         # `defnex` binary, CLI subcommands, Axum Web Control UI
+│   └── replicator-tests/       # Protocol decoders, 25-pair matrix, checkpoint/resume, benchmarks
+├── charts/defnex/              # Helm chart (Control Plane UI + per-job independent worker Pods)
+└── Dockerfile                  # Multi-stage production container image
+</code></pre>
+<h2 id="testing--benchmarks">Testing &amp; Benchmarks</h2>
+<pre><code class="language-bash"><span class="hljs-comment"># Clippy check</span>
+cargo clippy <span class="hljs-attr">--workspace</span> <span class="hljs-attr">--all-targets</span> <span class="hljs-attr">--</span> <span class="hljs-attr">-D</span> warnings
+
+<span class="hljs-comment"># Run all unit &amp; integration tests</span>
+cargo <span class="hljs-built_in">test</span> <span class="hljs-attr">--workspace</span>
+
+<span class="hljs-comment"># Optional console smoke test with Node.js 22 and a local Chrome installation</span>
+cargo build <span class="hljs-attr">--locked</span> <span class="hljs-attr">--bin</span> defnex
+npm install <span class="hljs-attr">--prefix</span> target/ui-check <span class="hljs-attr">--no-save</span> <span class="hljs-attr">--ignore-scripts</span> playwright-core@1.66.0
+NODE_PATH=<span class="hljs-string">&quot;<span class="hljs-variable">$PWD</span>/target/ui-check/node_modules&quot;</span> node scripts/ui-smoke.cjs
+
+<span class="hljs-comment"># Optional live S3 restart test. Use a fresh, disposable Compose project.</span>
+docker compose <span class="hljs-attr">-p</span> defnex-test <span class="hljs-attr">-f</span> docker-compose.test.yml up <span class="hljs-attr">-d</span> <span class="hljs-attr">--wait</span> s3
+curl <span class="hljs-attr">-fsS</span> <span class="hljs-attr">-X</span> PUT http://127.0.0.1:19000/defnex-lake
+REPLICATOR_LIVE_S3_ENDPOINT=http://127.0.0.1:19000 REPLICATOR_LIVE_S3_BUCKET=defnex-lake \
+  cargo <span class="hljs-built_in">test</span> <span class="hljs-attr">--locked</span> <span class="hljs-attr">-p</span> replicator-tests <span class="hljs-attr">--test</span> live_containers live_s3_parquet_roundtrip_when_configured <span class="hljs-attr">--</span> <span class="hljs-attr">--exact</span> <span class="hljs-attr">--nocapture</span>
+docker compose <span class="hljs-attr">-p</span> defnex-test <span class="hljs-attr">-f</span> docker-compose.test.yml down <span class="hljs-attr">-v</span>
+
+<span class="hljs-comment"># Run mini-batch pipeline benchmarks</span>
+cargo bench <span class="hljs-attr">-p</span> replicator-tests <span class="hljs-attr">--bench</span> pipeline_bench
+</code></pre>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/development.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/release-security/"><small>← Previous</small>Release security</a><a href="/DefneX/clean-install/"><small>Next →</small>Clean installation</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#documentation">Documentation</a>
+<a class="h2" href="#workspace-structure">Workspace Structure</a>
+<a class="h2" href="#testing--benchmarks">Testing &amp; Benchmarks</a></aside>
+</div></body></html>

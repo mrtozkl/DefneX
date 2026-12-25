@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Management PostgreSQL recovery and failover | DefneX documentation</title>
+<meta name="description" content="Plan point-in-time recovery with pgBackRest and exercise PostgreSQL failover on Kubernetes.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/metadata-resilience/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Management PostgreSQL recovery and failover | DefneX documentation">
+<meta property="og:description" content="Plan point-in-time recovery with pgBackRest and exercise PostgreSQL failover on Kubernetes.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/metadata-resilience/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Management PostgreSQL recovery and failover","description":"Plan point-in-time recovery with pgBackRest and exercise PostgreSQL failover on Kubernetes.","url":"https://mrtozkl.github.io/DefneX/metadata-resilience/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/" aria-current="page">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Deploy and operate</div>
+    <article><h1 id="management-postgresql-recovery-and-failover">Management PostgreSQL recovery and failover</h1>
+<p>Choose the deployment that runs your management database. The <a href="/DefneX/metadata-backup/">logical backup agent</a> works independently with either deployment. Each repository needs a dedicated prefix, storage credentials, encryption and retention rules. Keep pgBackRest, Barman, log exports and logical backup manifests separate. Database recovery does not roll back replicated business data or recover local secrets.</p>
+<h2 id="compose-with-pgbackrest">Compose with pgBackRest</h2>
+<p>The optional <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/compose.pitr.yaml">PITR overlay</a> runs PostgreSQL 16 with <a href="https://pgbackrest.org/user-guide.html">pgBackRest</a>. Use it with the PostgreSQL 16 volume from <a href="/DefneX/metadata-deployment/">the base deployment</a>. Stop writers and take a verified backup before changing an existing database. Keep the Compose project name and data volume unchanged. Check available WAL and backup space.</p>
+<p>Create a private environment file outside the repository. Only the PostgreSQL service and the physical backup job read it. Use the storage hostname without a scheme. For example, these are the <a href="https://pgbackrest.org/configuration.html">repository settings</a> for a path-style HTTPS service.</p>
+<pre><code class="language-dotenv">PGBACKREST_REPO1_S3_BUCKET=management-dr
+PGBACKREST_REPO1_PATH=/site-a/cluster-01
+PGBACKREST_REPO1_S3_ENDPOINT=minio.example.internal
+PGBACKREST_REPO1_STORAGE_PORT=9000
+PGBACKREST_REPO1_S3_REGION=us-east-1
+PGBACKREST_REPO1_S3_URI_STYLE=path
+PGBACKREST_REPO1_S3_KEY=replace-with-dedicated-key
+PGBACKREST_REPO1_S3_KEY_SECRET=replace-with-dedicated-secret
+</code></pre>
+<p>Use the regional endpoint and matching region for AWS. Omit the custom port and path style when using the standard HTTPS port and virtual-hosted requests. For private certificates mount the CA file read-only into both services and the recovery container and set <code>PGBACKREST_REPO1_STORAGE_CA_FILE</code> to its container path. Allow listing, reading, writing and expiry within the dedicated repository. Use read-only credentials for a restore drill.</p>
+<p>With the base deployment variables supplied, start the overlay and wait for a completed full backup.</p>
+<pre><code class="language-sh"><span class="hljs-built_in">export</span> DEFNEX_PITR_ENV_FILE=/protected/pgbackrest.env
+docker compose <span class="hljs-attr">-f</span> compose.metadata.yaml <span class="hljs-attr">-f</span> compose.pitr.yaml up <span class="hljs-attr">-d</span> <span class="hljs-attr">--build</span>
+docker compose <span class="hljs-attr">-f</span> compose.metadata.yaml <span class="hljs-attr">-f</span> compose.pitr.yaml logs pitr-backup
+docker compose <span class="hljs-attr">-f</span> compose.metadata.yaml <span class="hljs-attr">-f</span> compose.pitr.yaml <span class="hljs-built_in">exec</span> <span class="hljs-attr">-u</span> postgres metadata \
+  pgbackrest <span class="hljs-attr">--stanza</span>=defnex info
+</code></pre>
+<p>Include both files on future Compose updates. Add <code>--profile backup</code> when also using the logical agent. The backup service creates the stanza, checks WAL delivery, takes an immediate full backup, then waits <code>DEFNEX_PITR_INTERVAL_MINUTES</code> minutes between successful runs (default 1440). Each restart can create a new full backup. Retention is seven full backups. Check the earliest recoverable point after restarts and verify repository expiration against storage retention rules.</p>
+<p>PostgreSQL archives completed segments and uses <code>archive_timeout=60s</code>. The interval alone cannot guarantee a recovery point. Monitor <code>pg_stat_archiver</code>, last successful base backup, archive failures, queued WAL and free space on the primary. A failing archive command can fill the WAL volume. Restore connectivity and check delivery before resuming normal traffic. Never delete WAL manually. See <a href="https://www.postgresql.org/docs/16/continuous-archiving.html">PostgreSQL continuous archiving</a>.</p>
+<h3 id="recover-into-a-separate-directory">Recover into a separate directory</h3>
+<p>Choose a completed full backup before the target and confirm archived WAL extends past the target on that timeline. Use UTC with a <code>+00</code> suffix. Set <code>LABEL</code> and <code>TARGET</code> from the actual backup list and incident timeline. Prepare an empty directory on separate storage writable by the image's <code>postgres</code> user. Mount only the new directory. The container needs outbound access to the repository. It exposes no PostgreSQL TCP listener.</p>
+<pre><code class="language-sh">docker run <span class="hljs-attr">-d</span> <span class="hljs-attr">--name</span> defnex-recovery <span class="hljs-attr">--user</span> postgres \
+  <span class="hljs-attr">--mount</span> <span class="hljs-built_in">type</span>=<span class="hljs-built_in">bind</span>,<span class="hljs-built_in">source</span>=/srv/defnex-dr/new-restore,target=/recovery \
+  <span class="hljs-attr">--env-file</span> /protected/pgbackrest-readonly.env <span class="hljs-attr">-e</span> PGBACKREST_REPO1_TYPE=s3 \
+  <span class="hljs-attr">--entrypoint</span> defnex-pitr defnex-pitr:pg16 recover <span class="hljs-string">&quot;<span class="hljs-variable">$LABEL</span>&quot;</span> <span class="hljs-string">&quot;<span class="hljs-variable">$TARGET</span>&quot;</span>
+docker logs defnex-recovery
+docker <span class="hljs-built_in">exec</span> <span class="hljs-attr">-u</span> postgres defnex-recovery psql <span class="hljs-attr">-h</span> /recovery/socket <span class="hljs-attr">-U</span> postgres <span class="hljs-attr">-d</span> defnex \
+  <span class="hljs-attr">-c</span> <span class="hljs-string">&quot;SELECT pg_is_in_recovery(), pg_get_wal_replay_pause_state(), pg_last_xact_replay_timestamp()&quot;</span>
+</code></pre>
+<p>Require <code>true</code> and <code>paused</code>. A responding socket alone is insufficient. The helper refuses an existing <code>/recovery/pgdata</code>. It leaves replay paused and archiving disabled. Inspect the data, export verified records or take a logical dump for a separately provisioned replacement. Keep the recovered instance isolated. A physical restore retains the old schedules and permissions.</p>
+<h2 id="kubernetes-with-cloudnativepg">Kubernetes with CloudNativePG</h2>
+<p>Use the separate <a href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/charts/defnex-postgres">database chart</a> with the CloudNativePG operator, its CRDs and the <a href="https://cloudnative-pg.io/plugin-barman-cloud/docs/usage/">Barman Cloud plugin</a> installed. The template targets the CloudNativePG 1.28 API and Barman <code>ObjectStore</code> v1. Confirm compatibility with the installed versions. Provision three schedulable nodes, durable storage and a dedicated Secret <code>metadata-wal</code> containing <code>ACCESS_KEY_ID</code> and <code>SECRET_ACCESS_KEY</code> in the release namespace. Select a unique prefix. The optional <code>archive.endpoint</code> accepts an HTTPS origin, and <code>archive.caSecret</code> uses key <code>ca.crt</code>.</p>
+<pre><code class="language-sh">helm install defnex-db charts/defnex-postgres \
+  <span class="hljs-attr">--set</span> archive.destination=s3://management-dr/site-b/ \
+  <span class="hljs-attr">--set</span> archive.existingSecret=metadata-wal
+kubectl get clusters.postgresql.cnpg.io,backups.postgresql.cnpg.io
+kubectl get service defnex-db-rw
+</code></pre>
+<p>Verify three ready instances, a successful initial base backup and continuous archival before connecting the application. The default six-field schedule runs daily at 02:00. Configure the retention window and verify cleanup in your object store. The chart keeps Cluster and ObjectStore resources when the release is removed.</p>
+<p>Merge the following into the existing authenticated DefneX Helm values. Keep both releases in the same namespace. The application reads the generated application password and public CA certificate. It follows the operator's writable service.</p>
+<pre><code class="language-yaml"><span class="hljs-attr">metadataPostgres:</span>
+  <span class="hljs-attr">mode:</span> <span class="hljs-string">external</span>
+  <span class="hljs-attr">existingSecret:</span> <span class="hljs-string">defnex-db-app</span>
+  <span class="hljs-attr">external:</span>
+    <span class="hljs-attr">host:</span> <span class="hljs-string">defnex-db-rw</span>
+    <span class="hljs-attr">passwordKey:</span> <span class="hljs-string">password</span>
+    <span class="hljs-attr">database:</span> <span class="hljs-string">defnex</span>
+    <span class="hljs-attr">user:</span> <span class="hljs-string">defnex</span>
+    <span class="hljs-attr">tls:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">caSecret:</span> <span class="hljs-string">defnex-db-ca</span>
+</code></pre>
+<p>The cluster requires one synchronous replica for writes and uses required pod anti-affinity. Missing synchronous standbys can block commits. The operator controls promotion with a 10-second failover delay. Its <a href="https://cloudnative-pg.io/docs/1.28/failover/">failover quorum feature</a> is experimental. Validate the feature in staging before production. During a controlled primary outage check that the old primary cannot write, the service selects one new primary, the last acknowledged marker survives and new synchronous writes succeed. Existing sessions and advisory locks need to be re-established. Verify worker ownership and checkpoint reconciliation before restarting jobs.</p>
+<p>For a <a href="https://cloudnative-pg.io/docs/1.28/recovery/">time recovery</a> install a <strong>new release</strong>. Supply the original prefix and server name with a read-only Secret. Repeat the original endpoint and CA settings as appropriate.</p>
+<pre><code class="language-sh">helm install defnex-dr charts/defnex-postgres \
+  <span class="hljs-attr">--set</span> archive.destination=s3://management-dr/site-b/ \
+  <span class="hljs-attr">--set</span> archive.existingSecret=metadata-wal-reader \
+  <span class="hljs-attr">--set</span> recovery.source=defnex-db <span class="hljs-attr">--set-string</span> <span class="hljs-string">&quot;recovery.targetTime=<span class="hljs-variable">$TARGET</span>&quot;</span>
+</code></pre>
+<p>The recovery template omits the scheduled backup and WAL writer for the source repository. The recovered cluster may become writable. Restrict access, review timers, and provision a new backup destination before any cutover. Keep the original installation fenced until the replacement is verified.</p>
+<h2 id="drill-acceptance">Drill acceptance</h2>
+<p>Record the time of the simulated failure, the newest recovered committed marker, first readable data and first successful application write. Use these to measure actual data loss and service restoration time. Check job positions against source slots and destination data, confirm audit history and retention holds, and resolve any later changes before re-enabling writers. Preserve the original database and independent recovery evidence.</p>
+<p><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-pitr.py">The PITR fixture</a> verifies a local repository and, with <code>--s3</code>, a private TLS SeaweedFS endpoint. <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-postgres-ha.py">The PostgreSQL failover fixture</a> uses three processes with scripted promotion. <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-postgres-chart.py">The chart check</a> validates rendered resources. Operator election, storage-provider behavior and end-to-end service recovery need a staging drill on the intended infrastructure.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/metadata-resilience.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/metadata-backup/"><small>← Previous</small>Backup and restore</a><a href="/DefneX/upgrades/"><small>Next →</small>Upgrades</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#compose-with-pgbackrest">Compose with pgBackRest</a>
+<a class="h3" href="#recover-into-a-separate-directory">Recover into a separate directory</a>
+<a class="h2" href="#kubernetes-with-cloudnativepg">Kubernetes with CloudNativePG</a>
+<a class="h2" href="#drill-acceptance">Drill acceptance</a></aside>
+</div></body></html>

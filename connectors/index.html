@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Source and target connectors | DefneX documentation</title>
+<meta name="description" content="Compare PostgreSQL, Oracle, SQL Server, MongoDB, Couchbase, Apache Kafka, S3, MinIO and Apache Iceberg.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/connectors/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Source and target connectors | DefneX documentation">
+<meta property="og:description" content="Compare PostgreSQL, Oracle, SQL Server, MongoDB, Couchbase, Apache Kafka, S3, MinIO and Apache Iceberg.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/connectors/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Source and target connectors","description":"Compare PostgreSQL, Oracle, SQL Server, MongoDB, Couchbase, Apache Kafka, S3, MinIO and Apache Iceberg.","url":"https://mrtozkl.github.io/DefneX/connectors/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/" aria-current="page">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Build pipelines</div>
+    <article><h1 id="source-and-target-connectors">Source and target connectors</h1>
+<p>A connector can read a source or write to a target. Start with the source's position and retention requirements, then choose a target write strategy. A driver version alone does not establish compatibility with your schema, authentication policy or recovery requirements.</p>
+<h2 id="source-positions-and-data-models">Source positions and data models</h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Engine</th>
+<th>Source mechanism</th>
+<th>Data Model</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Oracle</strong></td>
+<td>LogMiner (<code>V$LOGMNR_CONTENTS</code>) + <code>SQL_REDO</code> parser (pure Rust via <code>oracle-rs</code>)</td>
+<td>Relational</td>
+</tr>
+<tr>
+<td><strong>PostgreSQL</strong></td>
+<td>Logical Replication WAL (<code>pgoutput</code> / <code>test_decoding</code> + <code>StandbyStatusUpdate</code>)</td>
+<td>Relational</td>
+</tr>
+<tr>
+<td><strong>MSSQL</strong></td>
+<td>SQL Server CDC (<code>tiberius</code> polling + LSN tracking)</td>
+<td>Relational</td>
+</tr>
+<tr>
+<td><strong>MongoDB</strong></td>
+<td>Oplog (<code>local.oplog.rs</code> tailable cursor)</td>
+<td>Document</td>
+</tr>
+<tr>
+<td><strong>Couchbase</strong></td>
+<td>Custom async Memcached Binary DCP client (with Snappy &amp; XATTR support)</td>
+<td>Document</td>
+</tr>
+<tr>
+<td><strong>Amazon S3 / MinIO</strong></td>
+<td>Incremental <code>ListObjectsV2</code> + <code>GetObject</code> (Parquet &amp; JSONL, AWS SigV4)</td>
+<td>Document</td>
+</tr>
+<tr>
+<td><strong>Apache Iceberg (Polaris)</strong></td>
+<td>Polaris REST Catalog snapshot polling + S3 Parquet/JSONL reading</td>
+<td>Relational</td>
+</tr>
+<tr>
+<td><strong>Apache Kafka</strong></td>
+<td>Pure-Rust <code>rskafka</code> partition-offset polling (SASL/Snappy)</td>
+<td>Document</td>
+</tr>
+</tbody>
+</table></div><h2 id="target-formats">Target formats</h2>
+<ul>
+<li><strong>Databases</strong>: Oracle, PostgreSQL, MSSQL, MongoDB, Couchbase (supporting <code>R2R</code>, <code>D2D</code>, <code>R2D</code>, and <code>D2R</code> cross-model mapping)</li>
+<li><strong>Object Storage</strong>: <strong>Amazon S3 / MinIO / S3-compatible</strong> (pure-Rust AWS SigV4 <code>PutObject</code>, Snappy <strong>Apache Parquet</strong> &amp; JSONL CDC batches)</li>
+<li><strong>Lakehouse</strong>: <strong>Apache Iceberg</strong> backed by <strong>Apache Polaris REST Catalog</strong> (OAuth2 <code>client_credentials</code>, auto-create namespaces/tables, S3 Parquet/manifest upload, Iceberg v2 atomic snapshot commits)</li>
+<li><strong>Streaming</strong>: <strong>Apache Kafka</strong> (pure-Rust <code>rskafka</code> batch producer with Snappy compression &amp; SASL Plain auth)</li>
+</ul>
+<h2 id="connector-versions-and-drivers">Connector versions and drivers</h2>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Connector</th>
+<th>Supported Engine Versions</th>
+<th>Rust Driver / Protocol</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Oracle</strong></td>
+<td><code>11g R2</code>, <code>12c</code>, <code>19c</code>, <code>21c</code>, <code>23ai</code></td>
+<td><code>oracle-rs 0.1.7</code> (LogMiner <code>V$LOGMNR_CONTENTS</code> + <code>MERGE</code>)</td>
+<td>Source &amp; Target</td>
+</tr>
+<tr>
+<td><strong>PostgreSQL</strong></td>
+<td><code>12</code> – <code>17</code> <em>(live-tested on <code>16-alpine</code>)</em></td>
+<td><code>tokio-postgres 0.7</code>, <code>pgoutput</code> / <code>test_decoding</code> WAL</td>
+<td>Source &amp; Target</td>
+</tr>
+<tr>
+<td><strong>MSSQL</strong></td>
+<td><code>2016</code>, <code>2017</code>, <code>2019</code>, <code>2022</code></td>
+<td><code>tiberius 0.13</code> (TDS 7.3 / 8.0, native CDC + <code>MERGE</code>)</td>
+<td>Source &amp; Target</td>
+</tr>
+<tr>
+<td><strong>MongoDB</strong></td>
+<td><code>5.0</code>, <code>6.0</code>, <code>7.0</code>, <code>8.0</code></td>
+<td><code>mongodb 3.11</code>, <code>bson 3.1</code> (<code>local.oplog.rs</code>)</td>
+<td>Source &amp; Target</td>
+</tr>
+<tr>
+<td><strong>Couchbase</strong></td>
+<td><code>6.5+</code>, <code>7.x</code></td>
+<td><code>couchbase 1.1.2</code> + custom Binary DCP (Snappy/XATTR)</td>
+<td>Source &amp; Target</td>
+</tr>
+<tr>
+<td><strong>Amazon S3 / S3-Compatible</strong></td>
+<td>AWS S3, SeaweedFS <em>(live-tested)</em>, MinIO, Ceph, R2</td>
+<td>Pure-Rust AWS SigV4 + <code>parquet 59.3.3</code> / JSONL</td>
+<td>Source &amp; Target</td>
+</tr>
+<tr>
+<td><strong>Apache Iceberg / Polaris</strong></td>
+<td>Iceberg Spec <code>v2</code>, Polaris REST Catalog <code>/v1</code></td>
+<td><code>reqwest 0.13</code> (OAuth2 + REST Catalog) + S3 Parquet</td>
+<td>Source &amp; Target</td>
+</tr>
+<tr>
+<td><strong>Apache Kafka</strong></td>
+<td><code>2.8+</code>, <code>3.x</code></td>
+<td><code>rskafka 0.6</code> (Snappy + SASL Plain)</td>
+<td>Source &amp; Target</td>
+</tr>
+</tbody>
+</table></div><p>The driver versions above refer to <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/Cargo.toml">workspace dependencies</a>. Check <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/Cargo.lock">Cargo.lock</a> for the exact resolved versions. Use the <a href="/DefneX/initial-copy-tests/">integration fixtures</a> to test your version and permissions.</p>
+<h2 id="kafka-transport">Kafka transport</h2>
+<p>Kafka sources and targets require <code>tls.enabled = true</code> for SASL/PLAIN. Configure both username and password. The client verifies server certificates and rejects <code>danger_accept_invalid_certs</code>. A custom <code>ca_cert_path</code> replaces public roots. For mutual TLS supply both <code>client_cert_path</code> and <code>client_key_path</code>. Unauthenticated plaintext remains available for private test brokers. Initial broker discovery times out after 15 seconds. This limit only applies during connection setup.</p>
+<p>See <a href="/DefneX/pipeline-operations/#kafka-workers">Kafka partition assignment</a> for multiple workers and <a href="/DefneX/console-security/#managed-connector-refresh">credential refresh</a> for managed jobs.</p>
+<h2 id="delivery-and-replay">Delivery and replay</h2>
+<p>For PostgreSQL logical replication, choose a dedicated slot and publication. Review <a href="/DefneX/recovery/#initial-copy-and-recovery">initial copy prerequisites</a> for PostgreSQL, SQL Server, Oracle, MongoDB and Couchbase. For object storage, preserve object identities and inspect the checkpoint before scheduling a replay.</p>
+<p>PostgreSQL transaction receipts and <a href="/DefneX/enterprise-controls/#native-destination-receipts">native target receipts</a> have different prerequisites. For Kafka, Couchbase, S3 and Iceberg, plan how to <a href="/DefneX/enterprise-controls/#guard-cdc-deliveries">review an ambiguous write</a> before restarting a guarded job.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/connectors.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/console/"><small>← Previous</small>Web console</a><a href="/DefneX/pipeline-operations/"><small>Next →</small>Pipeline operations</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#source-positions-and-data-models">Source positions and data models</a>
+<a class="h2" href="#target-formats">Target formats</a>
+<a class="h2" href="#connector-versions-and-drivers">Connector versions and drivers</a>
+<a class="h2" href="#kafka-transport">Kafka transport</a>
+<a class="h2" href="#delivery-and-replay">Delivery and replay</a></aside>
+</div></body></html>

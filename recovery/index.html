@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Restart and recovery | DefneX documentation</title>
+<meta name="description" content="Check source prerequisites and recover from interrupted snapshots or missing log positions.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/recovery/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Restart and recovery | DefneX documentation">
+<meta property="og:description" content="Check source prerequisites and recover from interrupted snapshots or missing log positions.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/recovery/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Restart and recovery","description":"Check source prerequisites and recover from interrupted snapshots or missing log positions.","url":"https://mrtozkl.github.io/DefneX/recovery/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/" aria-current="page">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Data integrity</div>
+    <article><h1 id="restart-and-recovery">Restart and recovery</h1>
+<p>Use a separate checkpoint path for each pipeline. A restart checks the pipeline ID and source engine. If the destination commits before a crash but the checkpoint has not been saved, a batch can replay. Use idempotent writes or deduplicate at the destination.</p>
+<p>PostgreSQL uses the <a href="https://www.postgresql.org/docs/16/protocol-replication.html">logical slot's confirmed position</a> when no checkpoint or explicit <code>start_lsn</code> exists. This includes retained commits from before the first connection. Use a dedicated slot for each pipeline. With a saved checkpoint DefneX rejects a different slot and refuses to create a missing one. If someone advances, drops or recreates the slot outside DefneX, check continuity and reconcile the destination before resuming.</p>
+<h2 id="preserve-postgresql-transactions">Preserve PostgreSQL transactions</h2>
+<p>The <strong>Keep source transactions together</strong> option supports <a href="/DefneX/enterprise-controls/#relational-transactions">PostgreSQL, SQL Server and Oracle</a>. For a PostgreSQL to PostgreSQL pipeline, enable it in the UI or set these fields under <code>[engine]</code> (workspace <code>[jobs.engine]</code>).</p>
+<pre><code class="language-toml"><span class="hljs-section">[engine]</span>
+<span class="hljs-attr">preserve_transactions</span> = <span class="hljs-literal">true</span>
+<span class="hljs-attr">max_batch_bytes</span> = <span class="hljs-number">8388608</span>
+</code></pre>
+<p>This mode is off by default. It requires <code>pgoutput</code> and a disabled dead letter queue. Each published CDC transaction becomes one PostgreSQL target transaction, even when it spans multiple SQL statements. The engine saves progress after a successful commit and acknowledges the source after saving. A single row count or timeout cannot split the transaction. <code>--once</code> processes one nonempty transaction during CDC. Initial snapshots keep their configured batch sizes.</p>
+<p>The byte limit applies to the estimated size of each in-memory chunk. Set <code>transaction_spool_bytes</code> to a positive disk budget to spill large transactions to an encrypted temporary file. A single event must fit in memory. For protection across the target commit and checkpoint gap, provision the <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/postgres/transaction-receipts.sql">target tables</a> and enable <code>transaction_receipts</code>. The writer checks the last mapped commit and the observed source schema across restarts. Both settings default to off. See <a href="/DefneX/transaction-recovery/">transaction safety, supported types and recovery procedures</a>.</p>
+<p>A partial legacy checkpoint encountered in a replayed transaction stops the job. Migrate at a confirmed transaction boundary or reconcile and resnapshot.</p>
+<p>When PostgreSQL <code>pgoutput</code> sends a <code>TRUNCATE</code>, DefneX stops before emitting that transaction. It never automatically truncates a target. Stop automatic restarts, verify the affected relations, reconcile the target and establish a fresh consistent snapshot before continuing. This applies to every published relation, including tables outside the mapping.</p>
+<ul>
+<li><strong>Kafka</strong> restores partition offsets for the configured topic. Changing the topic requires a separate checkpoint.</li>
+<li><strong>S3</strong> expects immutable objects with increasing keys. A partial object has a one-based <code>record_offset</code>. The reader reopens it, skips the committed rows, then lists later keys. Older checkpoints lack this offset and resume after the saved key. If an older run stopped mid-object, reconcile that object with the destination before upgrading.</li>
+<li><strong>Iceberg</strong> tracks the snapshot and row offset for each table in catalog order. Keep the checkpointed snapshot and its files available. The reader supports Defnex JSON manifests containing a single <code>data_file</code>. Missing history and unsupported manifests stop the job.</li>
+<li><strong>Initial scans</strong> are available for the sources listed in <a href="/DefneX/recovery/#initial-copy-and-recovery">Initial copy and recovery</a>. Set <code>snapshot_mode = &quot;initial_and_cdc&quot;</code> or <code>&quot;initial_only&quot;</code> under <code>[engine]</code> (or <code>[jobs.engine]</code> in a workspace). Other sources use the default <code>&quot;cdc_only&quot;</code>. A scan publishes a checkpoint only at clean completion. Interrupted or batch-limited scans can replay from the beginning. A completed <code>initial_only</code> job with a checkpoint exits on restart.</li>
+<li><strong>Dead letter queue</strong> recovery now requires a dedicated directory and the worker environment variable <code>DEFNEX_DLQ_KEY</code>. Secure any historical plaintext JSONL files separately. The worker encrypts and syncs each rejected batch before advancing the checkpoint. Use <a href="/DefneX/transaction-recovery/#encrypted-dead-letter-queue">DLQ inspection, ordered replay and retention</a> with a stopped pipeline. Track quarantined events with <code>defnex_dlq_records_total</code>.</li>
+</ul>
+<h2 id="initial-copy-and-recovery">Initial copy and recovery</h2>
+<p>Use the <a href="/DefneX/assets/ui-initial-copy.png">Start mode selector</a> on a stopped or new pipeline. Keep <code>cdc_only</code> for existing CDC jobs. For a new copy use a fresh checkpoint and an empty or reconciled target that can safely replay writes by key. Changing the mode with an existing checkpoint resumes that checkpoint. Keep mappings and source schemas stable through the handoff.</p>
+<p><strong>Oracle</strong> reads all mapped tables in primary key order at one flashback SCN. Use ordinary unquoted names and supply a source schema per mapping or one entry in <code>schemas</code>. Match the CDC schema and table filters to the mappings. Grant access to table data, primary key metadata, flashback queries, <code>V$DATABASE</code>, <a href="https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-TRANSACTION.html">GV$TRANSACTION</a> and LogMiner. Enable supplemental logging. Retain undo for the scan and redo from the oldest open transaction through restart. Resumed mining buffers open transactions and emits committed changes only. Verify capacity for long-running transactions. An unavailable SCN or a reported gap stops replication.</p>
+<p><strong>SQL Server</strong> requires CDC, a working capture job, <code>ALLOW_SNAPSHOT_ISOLATION ON</code>, and read access to the source tables and CDC metadata. Select one capture instance per table with all key columns captured. The scan samples the <a href="https://learn.microsoft.com/en-us/sql/relational-databases/system-functions/sys-fn-cdc-get-max-lsn-transact-sql?view=sql-server-ver16">captured high LSN</a> before reading the tables in one snapshot transaction. Asynchronous capture can replay changes already visible in that snapshot. Use an idempotent upsert target and allow CDC to catch up before comparing data. Keep CDC history for the full scan and downtime. An expired checkpoint stops the job.</p>
+<p><strong>Couchbase</strong> supports the default scope and collection for initial copy. Leave the filters empty or use <code>_default</code>. Provide access to cluster configuration, DCP and <code>STAT vbucket-seqno</code> on every active KV node. The backfill uses an independent visible sequence number for each vBucket. There is no global point-in-time view across vBuckets. The checkpoint includes empty vBuckets. Lost history, an incomplete stream or a changed UUID during backfill invalidates the copy. Reconcile the target before starting over after a rollback.</p>
+<p>See <a href="/DefneX/initial-copy-tests/">disposable live test fixtures</a> to reproduce these three handoffs.</p>
+<p>MongoDB requires a replica set (5.0+) with permission to read <code>local.oplog.rs</code> and the selected collections. Set <code>database</code> on the source and list unique unqualified <code>collections</code> (in a workspace use <code>jobs.source_options.collections</code>). Choose <code>initial_and_cdc</code> to continue after the copy. All selected collections are read in <code>_id</code> order at <a href="https://www.mongodb.com/docs/manual/reference/read-concern-snapshot/">one snapshot timestamp</a>. Keep collections stable and retain enough snapshot and oplog history for the scan. If the stored oplog timestamp or term is no longer present, reconcile the destination before using a new checkpoint.</p>
+<p>To test on a disposable replica set, set <code>DEFNEX_TEST_MONGO</code> to its URI and run <code>cargo test -p replicator-connectors mongo_live_snapshot_and_resume -- --ignored</code>. The test creates and removes a uniquely named database.</p>
+<p>PostgreSQL requires logical replication, permission to read the mapped tables, explicit source table names and non-null source key columns in <code>key_columns</code>. Specify the schema or use <code>public</code>. Use a dedicated slot and a publication covering the same tables and rows. The scan reads all mapped rows, including any rows excluded by publication filters. It uses a temporary logical slot in a read-only repeatable-read transaction. For ongoing CDC the configured persistent slot retains WAL during the scan. Provision space for both slots and monitor retained WAL after an interrupted job. The <a href="https://www.postgresql.org/docs/16/protocol-replication.html">PostgreSQL replication protocol</a> describes the snapshot boundary. A standalone initial copy creates no persistent slot. Use a fresh initial-and-CDC job if continuous replication is needed later.</p>
+<p>Kafka replays retained records from the earliest available offset through each configured partition's end captured at startup. An empty partition list selects partition 0. These boundaries are per partition. Later appends are read by CDC. As in streaming mode, null values advance the read offset without emitting a delete. Use an explicit <code>_cdc_op</code> of <code>DELETE</code> for a deletion. The reader fails if the saved next offset falls outside the retained range or a scan stalls before the captured end. Check topic retention and reconcile the destination before resetting. For records without a Kafka key or payload ID, the new generated identity combines topic, partition and offset. Reconcile older sequence-based destination keys before replaying or rolling back.</p>
+<p>To test on a disposable broker, set <code>DEFNEX_TEST_KAFKA</code> to a broker address and run <code>cargo test -p replicator-connectors kafka_live_snapshot_and_resume -- --ignored</code>. The test creates a unique three-partition topic.</p>
+<p>S3 lists pages until the first non-truncated page. Iceberg reads the available snapshot history once per table. These scans depend on immutable objects and do not lock the entire bucket or catalog. Empty object scans with no position are retried at the next start.</p>
+<p>If an older S3 worker stopped mid-file, stop the worker and inspect its checkpoint. When replaying an entire object is safe for the destination, use the exact saved key. This advances the checkpoint sequence, preserves the previous file as <code>.bak</code> and schedules a read from row one. Already delivered rows can be duplicated. The command rejects checkpoints with a known partial offset.</p>
+<pre><code class="language-sh">defnex checkpoint inspect <span class="hljs-attr">--path</span> orders.json
+defnex checkpoint replay-s3-object <span class="hljs-attr">--path</span> orders.json <span class="hljs-attr">--key</span> cdc/orders/batch_001.parquet <span class="hljs-attr">--yes</span>
+</code></pre>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/recovery.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/cli/"><small>← Previous</small>CLI reference</a><a href="/DefneX/transaction-recovery/"><small>Next →</small>Transactions and dead letters</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#preserve-postgresql-transactions">Preserve PostgreSQL transactions</a>
+<a class="h2" href="#initial-copy-and-recovery">Initial copy and recovery</a></aside>
+</div></body></html>

@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console roles, LDAP groups and audit | DefneX documentation</title>
+<meta name="description" content="Assign console roles, map LDAP groups to permissions and inspect the operation audit log.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/permissions/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Console roles, LDAP groups and audit | DefneX documentation">
+<meta property="og:description" content="Assign console roles, map LDAP groups to permissions and inspect the operation audit log.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/permissions/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Console roles, LDAP groups and audit","description":"Assign console roles, map LDAP groups to permissions and inspect the operation audit log.","url":"https://mrtozkl.github.io/DefneX/permissions/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/" aria-current="page">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Security and access</div>
+    <article><h1 id="console-roles-ldap-groups-and-audit">Console roles, LDAP groups and audit</h1>
+<p>See <a href="/DefneX/console-security/">session revocation, login limits, network access, team isolation and managed secret providers</a> for console access. Users upgrading from schema 6 or earlier must sign in again.</p>
+<p><a href="/DefneX/siem/">Protected audit forwarding</a> adds a PostgreSQL queue, signed HTTPS delivery and Prometheus alerts for console, CLI and worker events. Enable capture explicitly after configuring the collector.</p>
+<p>For managed PostgreSQL jobs, see <a href="/DefneX/console-security/#live-postgresql-password-rotation">live source and target password rotation</a>. Polling is disabled by default.</p>
+<p>For <a href="/DefneX/enterprise-controls/#oidc-sign-in-with-mandatory-mfa">OIDC single sign-on with mandatory provider MFA</a>, configure the issuer, confidential client, callback and explicit subject roles. OIDC mode disables password and LDAP logins.</p>
+<p>For password authentication, launch <code>defnex ui --auth-enabled</code> with local credentials (<code>DEFNEX_UI_USER</code> / <code>DEFNEX_UI_PASSWORD</code>) and/or LDAP (<code>DEFNEX_LDAP_URL</code>, <code>DEFNEX_LDAP_BIND_DN_TEMPLATE</code>). The sidebar shows the current user, provider and sign-out control.</p>
+<p><img src="/DefneX/assets/ui-login.png" alt="Sign-in screen for the DefneX console" loading="lazy"></p>
+<h2 id="console-roles-and-audit">Console roles and audit</h2>
+<p>Set <code>DEFNEX_UI_ROLES</code> to a JSON object keyed by the exact provider and login name. For example, <code>{&quot;local:admin&quot;:&quot;admin&quot;,&quot;ldap:deniz&quot;:&quot;operator&quot;,&quot;ldap:ada&quot;:&quot;viewer&quot;}</code>. Restart the UI after changing assignments. In password mode only the configured local login and identities authenticated by the configured directory can sign in.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Role</th>
+<th>Access</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>viewer</td>
+<td>Read pipeline status, connection names and engines, mapping names, metrics and checkpoints</td>
+</tr>
+<tr>
+<td>operator</td>
+<td>Viewer permissions plus start and stop</td>
+</tr>
+<tr>
+<td>admin</td>
+<td>Operator permissions plus configuration, validation, synthetic data generation, checkpoint reset, Kubernetes export and audit review</td>
+</tr>
+</tbody>
+</table></div><p>The configured local account remains an administrator by default. <strong>LDAP users default to viewer when group mapping is unset.</strong> Assign any LDAP operators and administrators before rolling out the upgrade. In file mode, disabling authentication retains anonymous administrator access for local use except for the audit viewer. The managed console requires authentication. Role mappings require authentication. With no <code>DEFNEX_SESSION_SECRET</code>, the UI generates a temporary key at startup, so restarting requires signing in again. A stable private key and PostgreSQL session registry allow sessions to survive a UI restart. File mode clears its sessions on restart.</p>
+<p><a href="/DefneX/assets/ui-operator.png">Operator view</a></p>
+<h2 id="ldap-group-permissions">LDAP group permissions</h2>
+<p>Enable authentication and set <code>DEFNEX_LDAP_GROUP_PERMISSIONS</code> to a JSON object. Each key is a full group DN. Values are lists of roles, individual permissions or both. For example, in PowerShell:</p>
+<pre><code class="language-powershell"><span class="hljs-variable">$env:DEFNEX_LDAP_URL</span> = <span class="hljs-string">&#x27;ldaps://directory.corp.local:636&#x27;</span>
+<span class="hljs-variable">$env:DEFNEX_LDAP_BIND_DN_TEMPLATE</span> = <span class="hljs-string">&#x27;uid={username},ou=People,dc=corp,dc=local&#x27;</span>
+<span class="hljs-variable">$env:DEFNEX_LDAP_GROUP_PERMISSIONS</span> = <span class="hljs-string">@&#x27;
+{
+  &quot;CN=Monitoring,OU=Groups,DC=corp,DC=local&quot;: [&quot;viewer&quot;],
+  &quot;CN=Auditors,OU=Groups,DC=corp,DC=local&quot;: [&quot;audit.read&quot;],
+  &quot;CN=OnCall,OU=Groups,DC=corp,DC=local&quot;: [&quot;job.stop&quot;, &quot;checkpoint.read&quot;],
+  &quot;CN=QA,OU=Groups,DC=corp,DC=local&quot;: [&quot;catalog.read&quot;, &quot;synthetic.generate&quot;],
+  &quot;CN=Platform,OU=Groups,DC=corp,DC=local&quot;: [&quot;admin&quot;]
+}
+&#x27;@</span>
+defnex ui <span class="hljs-literal">--auth-enabled</span>
+</code></pre>
+<p>For Helm, set <code>controlPlane.auth.enabled</code>, <code>ldapUrl</code> and <code>ldapBindDnTemplate</code> under <code>controlPlane.auth</code>. Put the same mapping in <code>controlPlane.auth.ldapGroupPermissions</code> as a YAML map. An empty Helm map leaves the environment variable unset. The server rejects an explicitly empty JSON map, empty grant lists and unknown permissions at startup.</p>
+<p>After a successful bind the console reads <code>memberOf</code> directly from the bound user's entry. The template must produce the user's full DN, e.g. <code>CN={username},OU=People,DC=corp,DC=local</code> when the login is the CN. UPN-only binds and recursive group expansion are unsupported in group mode. Allow users to read their own directory-managed memberships. Copy the DNs as returned by the directory. Matching ignores ASCII case and surrounding whitespace and compares the entire DN.</p>
+<p><strong>Group mode replaces all LDAP user assignments in <code>DEFNEX_UI_ROLES</code>.</strong> Local roles are unchanged. The server unions all matching grants. No match or missing memberships deny login, and a failed directory lookup grants no access. A user in Monitoring and OnCall can inspect checkpoints and stop pipelines. Starting pipelines requires a separate grant. Group sessions expire after 15 minutes at most. Directory membership changes take effect on the next login. Restart the UI after changing the mapping. The new configuration invalidates old group sessions even with a persistent session key.</p>
+<p>Every matched user gets <code>console.read</code>. The API enforces the following permissions across the workspace. <code>GET /api/auth/session</code> lists the effective permissions and reports <code>custom</code> for combinations outside the three standard roles. The session response omits group names. Audit reviewers can see the groups that granted each checked permission.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Permission</th>
+<th>Access</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>console.read</code></td>
+<td>View status, connection names and engines, jobs and mapping names</td>
+</tr>
+<tr>
+<td><code>session.manage</code></td>
+<td>List and revoke console sessions across the installation. Requires unrestricted authenticated access</td>
+</tr>
+<tr>
+<td><code>audit.read</code></td>
+<td>Review live and archived console events and worker logs. Inspect the retention policy and storage usage. Requires authentication</td>
+</tr>
+<tr>
+<td><code>retention.manage</code></td>
+<td>Preview or save retention settings, archive one batch and export to configured object storage. Include <code>audit.read</code> for access to the Log retention page</td>
+</tr>
+<tr>
+<td><code>retention.purge</code></td>
+<td>Preview, configure and run permanent cleanup of verified PostgreSQL archive copies</td>
+</tr>
+<tr>
+<td><code>retention.hold</code></td>
+<td>Place and release holds that exempt records from PostgreSQL cleanup</td>
+</tr>
+<tr>
+<td><code>backup.read</code></td>
+<td>View logical backup jobs, agent availability, WAL archival and replica status</td>
+</tr>
+<tr>
+<td><code>backup.manage</code></td>
+<td>Request a new logical backup or verify a recorded backup</td>
+</tr>
+<tr>
+<td><code>backup.restore</code></td>
+<td>Restore a recorded backup into the agent's configured empty recovery database</td>
+</tr>
+<tr>
+<td><code>checkpoint.read</code>, <code>checkpoint.reset</code></td>
+<td>Inspect or reset a pipeline checkpoint independently</td>
+</tr>
+<tr>
+<td><code>job.start</code>, <code>job.stop</code></td>
+<td>Start or stop a pipeline independently</td>
+</tr>
+<tr>
+<td><code>workspace.validate</code></td>
+<td>Read masked configuration and validate a workspace</td>
+</tr>
+<tr>
+<td><code>workspace.save</code></td>
+<td>Read masked configuration, file paths and secret names, edit all connections and pipelines, and save</td>
+</tr>
+<tr>
+<td><code>catalog.read</code></td>
+<td>Browse saved connection metadata</td>
+</tr>
+<tr>
+<td><code>deployment.export</code></td>
+<td>Export Kubernetes manifests <strong>including credentials</strong></td>
+</tr>
+<tr>
+<td><code>synthetic.generate</code>, <code>synthetic.start</code></td>
+<td>Generate synchronously or start a background job, respectively</td>
+</tr>
+<tr>
+<td><code>synthetic.write</code></td>
+<td>Additionally allow a generation request to write to an output schema</td>
+</tr>
+<tr>
+<td><code>synthetic.read</code>, <code>synthetic.control</code></td>
+<td>List and download all background results or control jobs, respectively. Grant both to manage jobs in the drawer</td>
+</tr>
+<tr>
+<td><code>synthetic.provider.read</code>, <code>synthetic.provider.add</code>, <code>synthetic.provider.test</code></td>
+<td>List and use saved LLM profiles, save new profiles or test endpoints, respectively</td>
+</tr>
+</tbody>
+</table></div><p>Only grant workspace editing, deployment export and external endpoint access to trusted groups. Health, readiness and Prometheus endpoints remain public for probes and scraping. Group policies apply to the web console and its API. Standalone CLI operations and worker processes are outside this policy.</p>
+<h2 id="operation-audit">Operation audit</h2>
+<p>Open <strong>Operations → Audit log</strong> as an authenticated administrator or an LDAP user with <code>audit.read</code>. Search for a user, resource, permission, group or changed field and select an action and outcome. Select an action in the table to review the exact UTC time, permission checks and changes. The table uses local time. <strong>Refresh log</strong> reloads the latest events. The viewer and <code>GET /api/audit</code> show up to 500 events newest first within 2 MiB. In file mode this view covers the current process. With management PostgreSQL it spans console restarts and instances. Reading the log is itself audited and appears on the next refresh. Anonymous mode cannot read the log.</p>
+<p>The UI server records sign-in attempts, session checks, sign-out, API reads, catalog lookups, validation, exports, configuration and worker actions, synthetic jobs, LLM profile operations and access denials. This includes automatic status refreshes and requests to the UI's metrics endpoint. A successful read means the API returned a response. The server cannot tell whether a person inspected that data. A successful background job or worker start records acceptance. Check the worker or job for its eventual result. Scheduled archive jobs, retention policy changes and CLI exports and verifications have separate PostgreSQL audit entries. Health checks, the static UI shell, other standalone CLI commands and the independent metrics server are outside this log.</p>
+<p>Each <code>defnex.audit</code> JSON line includes UTC time and epoch milliseconds, actor, provider, role, action, HTTP method, registered route, target, permission checks, HTTP status and outcome. Each check lists only the matching LDAP groups that grant that permission. Failed logins keep the submitted name in <code>target.attempted_user</code> separately from verified identities. Workspace reads identify returned connections and pipelines and the level of detail. Successful saves list created, deleted and updated objects, including changed field names such as <code>engine.batch_size</code> or <code>password</code>. Arrays such as <code>mappings</code> are reported as a single field. The journal omits field values, credentials, raw request and response bodies, query strings and failure messages. Treat identifiers and group names as sensitive. Users with older LDAP group sessions must sign in again so that the server can identify which groups granted access.</p>
+<p>By default, look for <code>defnex.audit</code> in stderr. To keep a local journal, set <code>DEFNEX_AUDIT_PATH</code> to a dedicated file in an existing writable directory, separate from workspace, secret and checkpoint files. Use one file per process. <code>DEFNEX_AUDIT_MAX_BYTES</code> defaults to 10485760. One previous file with suffix <code>.1</code> is retained. Forward logs for longer retention. Startup fails if the file cannot be opened. Runtime write errors fall back to stderr. To inspect recent entries on Windows use <code>Get-Content $env:DEFNEX_AUDIT_PATH -Tail 20 | ConvertFrom-Json</code>.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/permissions.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/upgrades/"><small>← Previous</small>Upgrades</a><a href="/DefneX/console-security/"><small>Next →</small>Sessions and secrets</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#console-roles-and-audit">Console roles and audit</a>
+<a class="h2" href="#ldap-group-permissions">LDAP group permissions</a>
+<a class="h2" href="#operation-audit">Operation audit</a></aside>
+</div></body></html>

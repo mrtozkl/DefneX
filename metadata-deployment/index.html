@@ -1,0 +1,232 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Deploy the DefneX management database | DefneX documentation</title>
+<meta name="description" content="Deploy a dedicated PostgreSQL service or connect DefneX to an existing management database.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/metadata-deployment/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Deploy the DefneX management database | DefneX documentation">
+<meta property="og:description" content="Deploy a dedicated PostgreSQL service or connect DefneX to an existing management database.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/metadata-deployment/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Deploy the DefneX management database","description":"Deploy a dedicated PostgreSQL service or connect DefneX to an existing management database.","url":"https://mrtozkl.github.io/DefneX/metadata-deployment/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/" aria-current="page">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Deploy and operate</div>
+    <article><h1 id="deploy-the-defnex-management-database">Deploy the DefneX management database</h1>
+<p>Use a dedicated PostgreSQL database for each independent DefneX installation. Give the UI and all workers for that installation the same connection settings. Keep source and target database credentials separate. Back up the database, local secrets, audit fallback and dead letter queues. Review <a href="/DefneX/metadata-operations/">versioned workspaces and worker management</a> before upgrading.</p>
+<p><strong>Before changing an existing installation</strong>, stop all writers and save the current workspace, secrets and checkpoints. Follow the <a href="/DefneX/management/#migrate-file-checkpoints">metadata migration instructions</a> before starting any workers. Keep the same pipeline IDs. The standalone Helm default leaves PostgreSQL disabled.</p>
+<p>For physical recovery, follow the <a href="/DefneX/metadata-resilience/">WAL archiving, PITR and high availability guide</a>. It covers the Compose overlay and the separate CloudNativePG release.</p>
+<h2 id="docker-compose-for-a-new-installation">Docker Compose for a new installation</h2>
+<p>Set three different passwords in the environment using your secret manager. Alternatively, create a private environment file <strong>outside the build directory</strong> and pass it with <code>docker compose --env-file /protected/defnex.env</code> on each invocation.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Variable</th>
+<th>Used by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DEFNEX_POSTGRES_PASSWORD</code></td>
+<td>PostgreSQL bootstrap administrator only</td>
+</tr>
+<tr>
+<td><code>DEFNEX_METADATA_PASSWORD</code></td>
+<td>Application login, also used to create the login on first startup</td>
+</tr>
+<tr>
+<td><code>DEFNEX_UI_PASSWORD</code></td>
+<td>Local console administrator</td>
+</tr>
+</tbody>
+</table></div><p>Run from the repository root.</p>
+<pre><code class="language-sh">docker compose <span class="hljs-attr">-f</span> compose.metadata.yaml config <span class="hljs-attr">--quiet</span>
+docker compose <span class="hljs-attr">-f</span> compose.metadata.yaml up <span class="hljs-attr">-d</span> <span class="hljs-attr">--build</span> <span class="hljs-attr">--wait</span>
+docker compose <span class="hljs-attr">-f</span> compose.metadata.yaml ps
+docker compose <span class="hljs-attr">-f</span> compose.metadata.yaml <span class="hljs-built_in">exec</span> metadata psql <span class="hljs-attr">-U</span> postgres <span class="hljs-attr">-d</span> defnex <span class="hljs-attr">-c</span> <span class="hljs-string">&#x27;\dt defnex.*&#x27;</span>
+</code></pre>
+<p>Open <a href="http://127.0.0.1:8080">the local console</a> and sign in as <code>admin</code>. Override <code>DEFNEX_UI_USER</code> or <code>DEFNEX_UI_PORT</code> if necessary. PostgreSQL has no published port. The UI waits for the database health check. The compose project owns two named volumes, <code>metadata-data</code> and <code>ui-data</code>. Keep the project name stable. Use <code>docker compose -f compose.metadata.yaml stop</code> to stop both services without losing state.</p>
+<h2 id="helm">Helm</h2>
+<p>Deploy an image built with metadata support. Use release values to specify the image, initial workspace, persistence and credentials. Replace the sample jobs with your own or set <code>workspace.jobs: []</code> for a new installation with no workers. Helm determines which worker deployments exist. In managed mode the ConfigMap seeds the first workspace only. Subsequent changes to the ConfigMap do not publish a new version. Use the console or <code>metadata workspace-import</code> to publish revisions. Each pod must have the relevant secret bindings. A credential written on the UI volume alone is unavailable to separate worker pods.</p>
+<p>Both metadata modes require authentication when the UI is enabled. For the examples below, create a separate Secret named <code>defnex-console</code> with a <code>DEFNEX_UI_PASSWORD</code> key. The UI alone receives that password. You can also use the existing LDAP configuration instead of <code>passwordSecret</code>.</p>
+<h3 id="bundled-instance">Bundled instance</h3>
+<p>Provision a dedicated Kubernetes Secret named <code>defnex-management</code> in the release namespace through your secret manager. It needs two distinct keys, <code>postgres-password</code> for bootstrap and <code>app-password</code> for DefneX. Keep this Secret separate from the workspace Secret. Merge the following into the release values.</p>
+<pre><code class="language-yaml"><span class="hljs-attr">controlPlane:</span>
+  <span class="hljs-attr">auth:</span>
+    <span class="hljs-attr">enabled:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">passwordSecret:</span> <span class="hljs-string">defnex-console</span>
+<span class="hljs-attr">metadataPostgres:</span>
+  <span class="hljs-attr">mode:</span> <span class="hljs-string">bundled</span>
+  <span class="hljs-attr">existingSecret:</span> <span class="hljs-string">defnex-management</span>
+  <span class="hljs-attr">bundled:</span>
+    <span class="hljs-attr">size:</span> <span class="hljs-string">5Gi</span>
+    <span class="hljs-attr">storageClass:</span> <span class="hljs-string">&quot;&quot;</span>
+</code></pre>
+<p>The chart provisions a single PostgreSQL 16 Alpine pod, an internal Service and a retained volume claim. The storage class must support a writable volume for group 70. The NetworkPolicy allows database ingress from this release's UI and workers. Check that the cluster network plugin enforces NetworkPolicy. Both bundled deployments use <strong>unencrypted database transport</strong> on a private network. Use external mode with TLS when encryption or automatic database failover is required.</p>
+<h3 id="external-postgresql">External PostgreSQL</h3>
+<p>Create a dedicated database and application login. The login needs <code>CONNECT</code> and <code>CREATE</code> on the database to create and manage its schema. Put the matching password in the <code>app-password</code> key of the dedicated Secret. Use a direct or session-pooled connection. Transaction pooling cannot preserve session locks.</p>
+<pre><code class="language-yaml"><span class="hljs-attr">controlPlane:</span>
+  <span class="hljs-attr">auth:</span>
+    <span class="hljs-attr">enabled:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">passwordSecret:</span> <span class="hljs-string">defnex-console</span>
+<span class="hljs-attr">metadataPostgres:</span>
+  <span class="hljs-attr">mode:</span> <span class="hljs-string">external</span>
+  <span class="hljs-attr">existingSecret:</span> <span class="hljs-string">defnex-management</span>
+  <span class="hljs-attr">external:</span>
+    <span class="hljs-attr">host:</span> <span class="hljs-string">pg.internal.example</span>
+    <span class="hljs-attr">port:</span> <span class="hljs-number">5432</span>
+    <span class="hljs-attr">database:</span> <span class="hljs-string">defnex</span>
+    <span class="hljs-attr">user:</span> <span class="hljs-string">defnex</span>
+    <span class="hljs-attr">tls:</span> <span class="hljs-literal">true</span>
+    <span class="hljs-attr">caSecret:</span> <span class="hljs-string">defnex-management-ca</span>
+</code></pre>
+<p>For a private CA, create the CA Secret with the certificate under <code>ca.crt</code>. Omit <code>caSecret</code> when the server certificate chains to a system trust root. Use the server name on the certificate. The chart passes the settings and CA to both UI and worker pods.</p>
+<h2 id="isolated-deployment-tests">Isolated deployment tests</h2>
+<p>Run the checks from the repository root after building <code>defnex</code>. Both checks use disposable resources. No production secrets, CA files or Kubernetes contexts are required.</p>
+<pre><code class="language-sh">cargo build <span class="hljs-attr">--locked</span> <span class="hljs-attr">-p</span> replicator-cli <span class="hljs-attr">--bin</span> defnex
+DEFNEX_TEST_METADATA=1 python3 <span class="hljs-attr">-B</span> scripts/check-metadata-tls.py target/debug/defnex
+DEFNEX_TEST_KIND=1 python3 <span class="hljs-attr">-B</span> scripts/check-metadata-kind.py target/debug/defnex
+<span class="hljs-comment"># Include the Linux runtime to exercise a real worker handover.</span>
+docker build <span class="hljs-attr">--target</span> runtime <span class="hljs-attr">-t</span> defnex:kind-test .
+DEFNEX_TEST_KIND=1 python3 <span class="hljs-attr">-B</span> scripts/check-metadata-kind.py target/debug/defnex defnex:kind-test
+</code></pre>
+<ul>
+<li>
+<p><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-metadata-tls.py">TLS check</a> requires Docker and OpenSSL. Set <code>DEFNEX_TEST_OPENSSL</code> to the executable path if needed. It creates a temporary private CA and a PostgreSQL instance on a random loopback port. The client must accept the correct server identity, reject a plaintext server, missing or unrelated trust roots, invalid CA input, an incorrect subject alternative name and an expired certificate, then reconnect when the valid certificate is restored. No CA is installed into the system trust store.
+With a local image argument the test loads the worker image, enables logical replication on the disposable database, starts primary and standby Pods and kills the first worker container inside the temporary kind node. It verifies the takeover ID, newer target epoch, two checkpoints and two distinct writes. This tests worker loss on a single node. CloudNativePG primary election and failure of an entire node require separate drills.</p>
+</li>
+<li>
+<p><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-metadata-kind.py">Kubernetes check</a> requires Docker, Helm 3, kubectl and <a href="https://github.com/kubernetes-sigs/kind/releases/tag/v0.30.0">kind v0.30.0</a>. It creates a single-node <a href="https://kind.sigs.k8s.io/docs/user/quick-start/">kind cluster</a> with a private kubeconfig, installs the chart's bundled database without UI or workers, then runs the local CLI through a loopback port forward. A Helm upgrade changes the PostgreSQL pod's CPU request and installs the Grafana ConfigMap. After upgrade and rollback the pod identity must change, the same volume must remain bound, and the saved retention policy must survive. The cluster is removed on exit.</p>
+</li>
+</ul>
+<p>These checks exercise a release configuration change within the current chart. Validate actual version changes, storage policies, network enforcement and the organization's certificate chain in a staging installation before a production rollout.</p>
+<h2 id="optional-s3-or-minio-log-export">Optional S3 or MinIO log export</h2>
+<p>Use a dedicated bucket or prefix for each installation. Provision it before enabling export. The UI needs permission to put and read objects under that prefix so it can verify the uploaded gzip files. Allow the UI to reach the storage endpoint over HTTPS. PostgreSQL retains its archive copies by default. <a href="/DefneX/metadata-operations/#clean-up-postgresql-archives-and-place-holds">Cleanup</a> is a separate opt-in with schema version 5 or later. Configure object retention and access restrictions at the bucket. DefneX needs no object delete permissions. The <a href="/DefneX/metadata-operations/#configure-log-retention">retention policy</a> controls the schedule.</p>
+<p>Configure the following variables on the UI. Omit unused keys entirely. To leave export disabled, omit all archive settings.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Variable</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_BUCKET</code></td>
+<td>Required bucket name, such as <code>defnex-archive</code></td>
+</tr>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_ACCESS_KEY_ID</code></td>
+<td>Required access key ID from the secret manager</td>
+</tr>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_SECRET_ACCESS_KEY</code></td>
+<td>Required secret access key from the secret manager</td>
+</tr>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_SESSION_TOKEN</code></td>
+<td>Session token for temporary credentials</td>
+</tr>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_REGION</code></td>
+<td>Signing region, defaults to <code>us-east-1</code></td>
+</tr>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_PREFIX</code></td>
+<td>Object key prefix, defaults to <code>defnex/logs</code></td>
+</tr>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_ENDPOINT</code></td>
+<td>Custom HTTPS origin, for example <code>https://minio.internal.example:9000</code>. Omit for AWS S3</td>
+</tr>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_PATH_STYLE</code></td>
+<td>Defaults to <code>true</code> for a custom endpoint and <code>false</code> for AWS</td>
+</tr>
+<tr>
+<td><code>DEFNEX_ARCHIVE_S3_CA_FILE</code></td>
+<td>Optional path to a PEM CA bundle inside the container. Helm sets the path when <code>archiveS3.caSecret</code> is configured</td>
+</tr>
+</tbody>
+</table></div><p><strong>Compose.</strong> Set the variables in the protected environment used for <code>compose.metadata.yaml</code>. Compose passes them to the UI only. For a private CA, use a Compose override to mount the certificate read-only at the container path in <code>DEFNEX_ARCHIVE_S3_CA_FILE</code>. Use <code>docker compose -f compose.metadata.yaml config --quiet</code> to validate the settings without printing credentials.</p>
+<p><strong>Helm.</strong> Create a dedicated Secret in the release namespace using the variable names above as keys, excluding <code>DEFNEX_ARCHIVE_S3_CA_FILE</code>. The UI reads only the listed keys. Keep these settings out of the workspace Secret shared with workers. Merge the following values into a release with the UI and bundled or external management PostgreSQL enabled.</p>
+<pre><code class="language-yaml"><span class="hljs-attr">archiveS3:</span>
+  <span class="hljs-attr">existingSecret:</span> <span class="hljs-string">defnex-log-export</span>
+  <span class="hljs-attr">caSecret:</span> <span class="hljs-string">defnex-object-store-ca</span>
+</code></pre>
+<p>For a private CA, put the PEM bundle in the <code>ca.crt</code> key of the CA Secret. Omit <code>archiveS3.caSecret</code> for a publicly trusted certificate. After rotating credentials, recreate the UI containers or restart the UI deployment so every replica reads the new values. Check <strong>Operations → Log retention</strong> for the export status.</p>
+<p>With <code>prometheus.alerts.enabled=true</code>, the chart adds <code>DefnexLogExportFailed</code> for this UI service. It fires when <code>defnex_log_export_failed</code> stays at 1 for <code>prometheus.alerts.unavailableFor</code> after a failed export or a configuration error. The managed UI also reports <code>DefnexLogCleanupFailed</code> for failed or overdue cleanup, including when the S3 Secret is missing after cleanup was enabled.</p>
+<h2 id="optional-database-backup-job">Optional database backup job</h2>
+<p>Use the <a href="/DefneX/metadata-backup/">backup and recovery guide</a> to configure a dedicated backup destination, run an isolated restore drill and then enable the Compose <code>backup</code> profile or Helm <code>metadataBackup</code> CronJob. Both require the separate Dockerfile target <code>backup</code>. The optional agent executes requests from <strong>Backups</strong> in the authenticated console. Keep <code>DEFNEX_BACKUP_S3_*</code> and <code>DEFNEX_RECOVERY_*</code> credentials out of UI and worker Secrets. Existing installations keep their current schedules until an operator enables the backup job.</p>
+<h2 id="operations">Operations</h2>
+<ul>
+<li>The <a href="https://github.com/docker-library/docs/blob/master/postgres/README.md#initialization-scripts">PostgreSQL image</a> runs <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/charts/defnex/files/bootstrap.sql">bootstrap.sql</a> only on an empty data directory. It uses <a href="https://www.postgresql.org/docs/16/app-psql.html">psql environment variables</a> to create the non-superuser login <code>defnex</code> without storing passwords in manifests or SQL files.</li>
+<li>To rotate the management database login, stop the writers, update the password in PostgreSQL and in your secret manager, then recreate the affected containers or pods. Changing the bootstrap environment alone leaves existing role passwords unchanged. Managed jobs support <a href="/DefneX/console-security/#live-postgresql-password-rotation">live rotation of source and target PostgreSQL passwords</a>.</li>
+<li>Back up the PostgreSQL database and workspace together. Test restores in isolation. A retained volume alone cannot recover a lost disk. Keep data and role backups protected and check source retention before resuming after a restore.</li>
+</ul>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/metadata-deployment.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/management/"><small>← Previous</small>Management PostgreSQL</a><a href="/DefneX/metadata-operations/"><small>Next →</small>Workers and log retention</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#docker-compose-for-a-new-installation">Docker Compose for a new installation</a>
+<a class="h2" href="#helm">Helm</a>
+<a class="h3" href="#bundled-instance">Bundled instance</a>
+<a class="h3" href="#external-postgresql">External PostgreSQL</a>
+<a class="h2" href="#isolated-deployment-tests">Isolated deployment tests</a>
+<a class="h2" href="#optional-s3-or-minio-log-export">Optional S3 or MinIO log export</a>
+<a class="h2" href="#optional-database-backup-job">Optional database backup job</a>
+<a class="h2" href="#operations">Operations</a></aside>
+</div></body></html>

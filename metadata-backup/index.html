@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Back up and restore management PostgreSQL | DefneX documentation</title>
+<meta name="description" content="Create and verify a logical management backup, then restore it into an empty database.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/metadata-backup/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Back up and restore management PostgreSQL | DefneX documentation">
+<meta property="og:description" content="Create and verify a logical management backup, then restore it into an empty database.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/metadata-backup/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Back up and restore management PostgreSQL","description":"Create and verify a logical management backup, then restore it into an empty database.","url":"https://mrtozkl.github.io/DefneX/metadata-backup/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/" aria-current="page">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Deploy and operate</div>
+    <article><h1 id="back-up-and-restore-management-postgresql">Back up and restore management PostgreSQL</h1>
+<p>The optional backup job writes a compressed PostgreSQL custom dump of the <code>defnex</code> schema to S3 or MinIO. It covers workspace revisions, checkpoints, worker history, live and archived logs, export receipts, policies and holds. It runs independently of log export and starts disabled. Authenticated users can queue a backup in the console when the dedicated agent is running. The agent owns storage credentials and runs the PostgreSQL tools.</p>
+<p>Keep separate copies of roles and grants, local secrets and configuration, DLQ files, external log objects and source and destination data. A schema dump captures a recovery point. See the <a href="/DefneX/metadata-resilience/">physical backup and failover guide</a> for continuous WAL archiving and point-in-time recovery.</p>
+<h2 id="configure-the-backup-job">Configure the backup job</h2>
+<ol>
+<li>Initialize the management database through the <a href="/DefneX/metadata-deployment/">normal deployment</a>. Supply the same <code>DEFNEX_METADATA_*</code> connection settings to the backup process. Use one TCP endpoint and a direct session. A run checks the existing schema without applying migrations. The bundled deployment uses PostgreSQL 16. For a binary installation, put matching PostgreSQL 16 or newer client tools on PATH or set <code>DEFNEX_PG_BIN</code> to their absolute directory. Use clients compatible with the server and the dump.</li>
+<li>Allocate protected, writable temporary space. A backup or verification needs space for the compressed dump. A restore also stages the decoded SQL. The maximum compressed size is 512 GiB. Each PostgreSQL tool has a two-hour timeout. With TLS enabled, libpq uses <code>verify-full</code> and the configured CA or system roots. See <a href="https://www.postgresql.org/docs/16/libpq-connect.html">PostgreSQL connection parameters</a>.</li>
+<li>Create a private bucket or prefix dedicated to this installation's database backups. Configure encryption, access restrictions and lifecycle policies on the storage service. Issue separate backup credentials for conditional PUT and GET. Recovery needs GET only. Inject credentials from a secret store. The backup process reads only the following S3 settings.</li>
+</ol>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Variable</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DEFNEX_BACKUP_S3_BUCKET</code></td>
+<td>Required, existing bucket</td>
+</tr>
+<tr>
+<td><code>DEFNEX_BACKUP_S3_ACCESS_KEY_ID</code>, <code>DEFNEX_BACKUP_S3_SECRET_ACCESS_KEY</code></td>
+<td>Required, dedicated backup credentials</td>
+</tr>
+<tr>
+<td><code>DEFNEX_BACKUP_S3_SESSION_TOKEN</code></td>
+<td>Optional session token</td>
+</tr>
+<tr>
+<td><code>DEFNEX_BACKUP_S3_REGION</code></td>
+<td>Defaults to <code>us-east-1</code></td>
+</tr>
+<tr>
+<td><code>DEFNEX_BACKUP_S3_PREFIX</code></td>
+<td>Defaults to <code>defnex/backups</code>. Use a unique prefix per installation</td>
+</tr>
+<tr>
+<td><code>DEFNEX_BACKUP_S3_ENDPOINT</code></td>
+<td>Custom HTTPS origin such as <code>https://minio.internal.example:9000</code>. Omit for AWS</td>
+</tr>
+<tr>
+<td><code>DEFNEX_BACKUP_S3_PATH_STYLE</code></td>
+<td>Defaults to true for a custom origin and false for AWS</td>
+</tr>
+<tr>
+<td><code>DEFNEX_BACKUP_S3_CA_FILE</code></td>
+<td>Optional PEM file for a private S3 CA</td>
+</tr>
+</tbody>
+</table></div><h2 id="run-and-verify">Run and verify</h2>
+<pre><code class="language-sh">defnex metadata backup run
+defnex metadata backup verify <span class="hljs-attr">--id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$BACKUP_ID</span>&quot;</span>
+</code></pre>
+<p>Save the returned JSON receipt in a protected location outside the source database and bucket. Set <code>BACKUP_ID</code> to its 64-character <code>id</code>. The receipt also contains <code>started_at</code>, <code>schema_version</code>, compressed <code>bytes</code>, number of <code>parts</code> and the dump's <code>sha256</code>. Treat the ID as a trusted reference. An attacker with write access to storage could add a different backup and a matching manifest. Never restore an untrusted dump.</p>
+<p>DefneX checks that <code>pg_restore</code> can decode the dump, uploads independent 8 MiB parts, and reads each part back for size and SHA-256 verification. The last part can be shorter. A successful run publishes and verifies <code>&lt;prefix&gt;/manifests/&lt;id&gt;.json</code> last. The ID is the manifest's SHA-256. The manifest lists the ordered hashes under <code>&lt;prefix&gt;/&lt;run&gt;/&lt;hash&gt;.part</code>. Retain all parts at least as long as their manifest. An interrupted upload can leave unreferenced parts. DefneX never deletes remote objects.</p>
+<p><code>verify</code> works with no source database. It checks the manifest, each part and the complete dump, then decodes the contents with <a href="https://www.postgresql.org/docs/16/app-pgrestore.html">pg_restore</a>. Verify a known receipt independently after deployment and perform regular isolated restore drills. Decoding alone cannot check dependencies or permissions on the recovery server.</p>
+<h2 id="schedule-backups">Schedule backups</h2>
+<p>Choose one scheduler per database. An advisory lock rejects overlapping runs. Forward successful receipts to protected storage and alert on failed jobs and overdue receipts. A process restart can create an additional recovery point.</p>
+<ul>
+<li><strong>Binary</strong> — Run <code>defnex metadata backup watch --interval-minutes 1440</code> under a supervisor. It starts immediately, then sleeps for the interval after each success. The range is 1 to 10,080 minutes. It exits on failure so the supervisor can report and restart it. An existing external scheduler can call <code>backup run</code> instead.</li>
+<li><strong>Compose</strong> — Supply the backup credentials in the protected Compose environment. Start the initialized installation with <code>docker compose -f compose.metadata.yaml --profile backup up -d --build</code>. The dedicated service defaults to 1,440 minutes. Override <code>DEFNEX_BACKUP_INTERVAL_MINUTES</code> as needed. Inspect <code>docker compose -f compose.metadata.yaml --profile backup logs backup</code>. For a private CA, mount the PEM file read-only in the backup service and set the container path.</li>
+<li><strong>Helm</strong> — Build the separate client image with <code>docker build --target backup -t registry.internal/defnex-backup:0.1.0 .</code> and make it available to the cluster. Create a dedicated Secret with the S3 variable names above as keys. Set a separate <code>caSecret</code> containing <code>ca.crt</code> if needed. Merge the following values with a bundled or external management database. The CronJob uses UTC and forbids overlapping jobs. Adjust scratch capacity to the expected dump size.</li>
+</ul>
+<pre><code class="language-yaml"><span class="hljs-attr">metadataBackup:</span>
+  <span class="hljs-attr">enabled:</span> <span class="hljs-literal">true</span>
+  <span class="hljs-attr">schedule:</span> <span class="hljs-string">&quot;0 2 * * *&quot;</span>
+  <span class="hljs-attr">image:</span> <span class="hljs-string">registry.internal/defnex-backup:0.1.0</span>
+  <span class="hljs-attr">existingSecret:</span> <span class="hljs-string">defnex-backup-s3</span>
+  <span class="hljs-attr">scratchSize:</span> <span class="hljs-string">10Gi</span>
+</code></pre>
+<h2 id="backups-in-the-console">Backups in the console</h2>
+<p>Migrate to schema 11 with <code>defnex metadata init</code> before starting the agent. Open <strong>Backups</strong> as an authenticated administrator. For delegated access grant <code>backup.read</code> to see the page, <code>backup.manage</code> for backup and verification, and <code>backup.restore</code> for recovery. The page shows the last 100 operations, compressed size, agent heartbeat, last archived WAL and connected replica count. These diagnostics alone cannot confirm recovery coverage.</p>
+<p>Run one agent per management database. <code>defnex metadata backup serve</code> accepts interactive jobs with an external scheduler. <code>backup watch</code> also schedules immediate and periodic backups. Compose runs the latter under the backup profile. For Helm keep the CronJob and set <code>metadataBackup.agent.enabled=true</code> to add a dedicated single-replica deployment running <code>serve</code>.</p>
+<p>To enable the restore button provision a separate, empty database. Supply the following <strong>only to the agent</strong>.</p>
+<ul>
+<li><code>DEFNEX_RECOVERY_HOST</code>, <code>DEFNEX_RECOVERY_DATABASE</code>, <code>DEFNEX_RECOVERY_USER</code>, <code>DEFNEX_RECOVERY_PASSWORD</code> for the recovery database owner.</li>
+<li>Optional <code>DEFNEX_RECOVERY_PORT</code> (5432), <code>DEFNEX_RECOVERY_TLS</code> (true) and <code>DEFNEX_RECOVERY_CA_FILE</code> (mounted PEM path).</li>
+<li>On Helm use a separate <code>metadataBackup.agent.recoverySecret</code> with the four required keys and optional port above. TLS is enforced. Set <code>metadataBackup.agent.caSecret</code> for a private CA under key <code>ca.crt</code>.</li>
+</ul>
+<p>Use <strong>Verify</strong> on a successful backup from the current destination. Confirm the displayed recovery database name exactly to request a restore. The console cannot specify a connection or upload a dump. A stale version, busy queue, missing heartbeat or mismatched receipt is rejected. Agent startup marks pending and running requests interrupted. Inspect the actual destination before retrying an interrupted restore. Keep independent receipts for disaster recovery when the management database itself is unavailable.</p>
+<h2 id="restore-into-an-isolated-database">Restore into an isolated database</h2>
+<ol>
+<li>Keep the recovery environment disconnected from live jobs, scheduling and data endpoints. Use a trusted receipt. This release reads backups from schemas 5 through 11. Schema 11 includes pending deliveries and catalog contracts. Resolve any in-flight writes against the actual destination before resuming a restored job. A backup can predate a destination commit. Restore pauses pipeline schedules and expires pending or in-progress repair approvals. Review differences again before applying any repair. Review dates and job ownership before saving any schedule again. Schema baselines remain available. Resumable copy parts live in the target database and require separate protection. It preserves any <a href="/DefneX/siem/#operations-and-recovery">pending SIEM events</a> and pauses forwarding. Earlier versions migrate in the same restore transaction. Restore resets the agent heartbeat and pending jobs, and clears session membership and login counters. New dumps exclude the data in both security tables. Verify the backup first.</li>
+<li>Create a fresh database owned by the recovery role. Set <strong>all</strong> <code>DEFNEX_METADATA_*</code> settings for that target, including the host, user, credentials, TLS and database. Do not run <code>metadata init</code> or start the console there. The command refuses a system database, a nonempty target or a different confirmation name. Use an ordinary name containing letters, digits, dots, underscores or hyphens.</li>
+<li>Confirm the literal target name. For a new database called <code>defnex_restore</code>, run the following command after configuring the target connection.</li>
+</ol>
+<pre><code class="language-sh">defnex metadata backup restore <span class="hljs-attr">--id</span> <span class="hljs-string">&quot;<span class="hljs-variable">$BACKUP_ID</span>&quot;</span> <span class="hljs-attr">--confirm-empty-database</span> defnex_restore
+defnex metadata retention status
+defnex metadata retention cleanup status
+defnex metadata checkpoint <span class="hljs-attr">--job</span> orders
+</code></pre>
+<p>The restore checks the complete backup and decodes it before writing to PostgreSQL. It repeats the empty-target check under a lock, imports the SQL and disables both retention schedules in <a href="https://www.postgresql.org/docs/16/app-psql.html">one psql transaction</a>. Policy versions advance to invalidate old confirmations. An SQL failure rolls back the import. If the final readiness check reports an error after commit, inspect the isolated database before retrying.</p>
+<p>Compare checkpoints, workspace versions, log samples, holds and external receipts. Reapply grants and reconnect the correct secrets. Reconcile changes since the backup, including new holds and any progress in the destination. Check source log availability and replay safety before permitting worker traffic. Keep the original writers stopped during cutover. Re-enable the schedules explicitly after review. Record recovery time and the latest recoverable checkpoint.</p>
+<p>The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-metadata-backup.py">CI recovery exercise</a> covers scheduled and multi-part uploads, corrupted parts, wrong and populated targets, SQL rollback, restored holds, disabled schedules and checkpoint comparison.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/metadata-backup.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/observability/"><small>← Previous</small>Monitoring and alerts</a><a href="/DefneX/metadata-resilience/"><small>Next →</small>Failover and recovery</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#configure-the-backup-job">Configure the backup job</a>
+<a class="h2" href="#run-and-verify">Run and verify</a>
+<a class="h2" href="#schedule-backups">Schedule backups</a>
+<a class="h2" href="#backups-in-the-console">Backups in the console</a>
+<a class="h2" href="#restore-into-an-isolated-database">Restore into an isolated database</a></aside>
+</div></body></html>

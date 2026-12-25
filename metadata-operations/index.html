@@ -1,0 +1,330 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Manage workspaces, workers and logs in PostgreSQL | DefneX documentation</title>
+<meta name="description" content="Operate workers, roll back configuration, archive logs to S3 or MinIO and manage retention holds.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/metadata-operations/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Manage workspaces, workers and logs in PostgreSQL | DefneX documentation">
+<meta property="og:description" content="Operate workers, roll back configuration, archive logs to S3 or MinIO and manage retention holds.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/metadata-operations/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Manage workspaces, workers and logs in PostgreSQL","description":"Operate workers, roll back configuration, archive logs to S3 or MinIO and manage retention holds.","url":"https://mrtozkl.github.io/DefneX/metadata-operations/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/" aria-current="page">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Deploy and operate</div>
+    <article><h1 id="manage-workspaces-workers-and-logs-in-postgresql">Manage workspaces, workers and logs in PostgreSQL</h1>
+<p>Use the <a href="/DefneX/metadata-deployment/">deployment guide</a> to configure one management database per installation. The UI and every worker need the same management settings and a session that stays on one PostgreSQL backend. Leave all <code>DEFNEX_METADATA_*</code> settings unset for file mode.</p>
+<p>The managed console requires authentication before it can migrate the database or start a job. Set <code>DEFNEX_AUTH_ENABLED=true</code> or pass <code>--auth-enabled</code>. Configure a local account using <code>DEFNEX_UI_USER</code> and <code>DEFNEX_UI_PASSWORD</code>, or supply <code>DEFNEX_LDAP_URL</code> and <code>DEFNEX_LDAP_BIND_DN_TEMPLATE</code>. The CLI worker only needs database and connector credentials.</p>
+<h2 id="upgrade-or-initialize">Upgrade or initialize</h2>
+<ol>
+<li>Stop workers and consoles, including automatic restarts. Back up the management database, workspace, secret bindings, local checkpoints, audit files and DLQs together. Check that the source can still serve the saved positions.</li>
+<li>Use the existing schema owner to run <code>defnex metadata init</code>. It needs database CONNECT and CREATE privileges and ownership of the existing objects. Initialization creates schema version 11 or migrates versions 1 through 10 in a transaction. The <a href="/DefneX/console-security/">session registry</a> requires a fresh sign-in for upgrades from version 6 or earlier. <a href="/DefneX/siem/">SIEM capture</a> is optional. Allow time and disk space to build the retention indexes. Existing checkpoints and runs remain available. Historical runs can lack version or event details. Avoid mixed versions during the rollout.</li>
+<li>For a file installation, <a href="/DefneX/management/#migrate-file-checkpoints">import the verified checkpoints</a> before starting any worker. A workspace import alone does not copy checkpoints.</li>
+<li>Seed the workspace once from the machine with the complete configuration and access to the credentials. The following example assumes the database has no published workspace.</li>
+</ol>
+<pre><code class="language-sh">defnex metadata workspace-import <span class="hljs-attr">--path</span> defnex.toml <span class="hljs-attr">--secrets</span> secrets.env <span class="hljs-attr">--expected-version</span> 0
+defnex metadata versions
+defnex metadata checkpoint <span class="hljs-attr">--job</span> orders
+defnex run <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--secrets</span> secrets.env
+</code></pre>
+<p>The first UI or <code>run --workspace defnex.toml --job orders</code> can also import an existing TOML when the workspace is empty. After publication, the database is authoritative even when the seed file changes. A Helm ConfigMap update alone cannot publish a new revision. <code>run --config</code> still reads a single pipeline from disk and records central progress when metadata is enabled.</p>
+<p>Provision the secret bindings on each relevant machine or pod. Prefer explicit <code>${NAME}</code> or <code>${file:/protected/path}</code> references before importing. New literal credentials and masking salts are moved into the publishing process's protected secrets file. Deploy those new bindings separately to each process that needs them. A read-only mount cannot accept new literals. Keep old bindings through the rollback window. A failed publication can leave an unused binding. Restrict access to backups, environment files and database views. Connection names, hosts, mappings and reference names remain visible.</p>
+<h2 id="save-or-restore-a-revision">Save or restore a revision</h2>
+<p>Each save appends a row to <code>defnex.workspace_versions</code>. The latest version supplies the <code>current_workspace</code>, <code>connections</code>, <code>workspace_jobs</code> and <code>mappings</code> views in schema <code>defnex</code>. The console's <strong>Versions</strong> page lists up to 100 revisions with the author and timestamp. CLI imports use actor <code>cli</code> and initial file loading uses <code>bootstrap</code>.</p>
+<p>Stop jobs affected by a connection, mapping or job change. Review the current version before publishing. In this example version 1 is current before the import and version 2 before the restore.</p>
+<pre><code class="language-sh">defnex metadata workspace-import <span class="hljs-attr">--path</span> reviewed.toml <span class="hljs-attr">--secrets</span> secrets.env <span class="hljs-attr">--expected-version</span> 1
+defnex metadata rollback <span class="hljs-attr">--version</span> 1 <span class="hljs-attr">--expected-version</span> 2 <span class="hljs-attr">--secrets</span> secrets.env
+</code></pre>
+<p>This restores version 1 as version 3. It verifies the old credential references. It leaves checkpoints, source slots and target data unchanged. Review cursor compatibility before restarting, particularly when changing the source or destination. To revert the database schema itself, stop all writers and restore a compatible database backup and its matching credentials. Review any progress since the backup before restarting.</p>
+<h3 id="console-api">Console API</h3>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Request</th>
+<th>Permission</th>
+<th>Behavior</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /api/workspace</code></td>
+<td><code>console.read</code></td>
+<td>Masked workspace and current version. Zero means unpublished. File mode uses null.</td>
+</tr>
+<tr>
+<td><code>PUT /api/workspace</code></td>
+<td><code>workspace.save</code></td>
+<td>Send the workspace object and the loaded version as a quoted <code>If-Match</code> header.</td>
+</tr>
+<tr>
+<td><code>GET /api/workspace/versions</code></td>
+<td><code>workspace.save</code></td>
+<td>Revision summaries, newest first.</td>
+</tr>
+<tr>
+<td><code>POST /api/workspace/rollback</code></td>
+<td><code>workspace.save</code></td>
+<td>Send <code>{&quot;version&quot;:1}</code> and the current version in <code>If-Match</code>.</td>
+</tr>
+<tr>
+<td><code>GET /api/workers</code></td>
+<td><code>console.read</code></td>
+<td>Latest run per pipeline, including heartbeat and takeover details.</td>
+</tr>
+<tr>
+<td><code>GET /api/jobs/orders/history</code></td>
+<td><code>console.read</code></td>
+<td>Latest 50 runs for this job.</td>
+</tr>
+<tr>
+<td><code>POST /api/jobs/orders/stop</code></td>
+<td><code>job.stop</code></td>
+<td>Send <code>{&quot;run_id&quot;:42}</code> to request a stop for that run only.</td>
+</tr>
+<tr>
+<td><code>GET /api/audit</code>, <code>GET /api/logs</code></td>
+<td><code>audit.read</code></td>
+<td>Recent console requests and worker events respectively.</td>
+</tr>
+<tr>
+<td><code>GET /api/retention</code></td>
+<td><code>audit.read</code></td>
+<td>Policy, storage, next due time, last attempt and <code>cleanup</code> including its own version and active holds.</td>
+</tr>
+<tr>
+<td><code>POST /api/retention/preview</code></td>
+<td><code>retention.manage</code></td>
+<td>Count eligible records using the submitted policy without saving.</td>
+</tr>
+<tr>
+<td><code>PUT /api/retention</code></td>
+<td><code>retention.manage</code></td>
+<td>Replace the policy. Send the complete <code>policy</code> object including the current policy version.</td>
+</tr>
+<tr>
+<td><code>POST /api/retention/archive</code></td>
+<td><code>retention.manage</code></td>
+<td>Move one batch with the saved policy. Send the current policy version, for example <code>{&quot;version&quot;:2}</code>.</td>
+</tr>
+<tr>
+<td><code>POST /api/retention/export</code></td>
+<td><code>retention.manage</code></td>
+<td>Send one batch of archived records to the server's S3 destination. Send the same version object as for a local archive.</td>
+</tr>
+<tr>
+<td><code>POST /api/retention/cleanup/preview</code></td>
+<td><code>retention.purge</code></td>
+<td>Count eligible and held records using <code>{&quot;version&quot;:1,&quot;days&quot;:90}</code>. Use the current <code>cleanup.version</code> for all cleanup and hold requests.</td>
+</tr>
+<tr>
+<td><code>PUT /api/retention/cleanup</code></td>
+<td><code>retention.purge</code></td>
+<td>Save cleanup settings with <code>{&quot;version&quot;:1,&quot;enabled&quot;:false,&quot;days&quot;:90}</code>.</td>
+</tr>
+<tr>
+<td><code>POST /api/retention/cleanup/run</code></td>
+<td><code>retention.purge</code></td>
+<td>Authorize one permanent deletion using the saved window and preview values, for example <code>{&quot;version&quot;:2,&quot;batch_id&quot;:17,&quot;records&quot;:12}</code>.</td>
+</tr>
+<tr>
+<td><code>POST /api/retention/holds</code></td>
+<td><code>retention.hold</code></td>
+<td>Place a hold with <code>{&quot;version&quot;:3,&quot;scope&quot;:&quot;job&quot;,&quot;job_id&quot;:&quot;orders&quot;,&quot;case_ref&quot;:&quot;REF-42&quot;}</code>. Omit <code>job_id</code> for other scopes.</td>
+</tr>
+<tr>
+<td><code>POST /api/retention/holds/release</code></td>
+<td><code>retention.hold</code></td>
+<td>Release one hold with <code>{&quot;version&quot;:4,&quot;id&quot;:1}</code>.</td>
+</tr>
+</tbody>
+</table></div><p>For a managed save or rollback at version 2 use <code>If-Match: &quot;2&quot;</code>. A missing precondition returns HTTP 428. Conflicts return HTTP 409. Reload and review changes before resubmitting. An old stop request cannot stop a replacement worker.</p>
+<h2 id="operate-a-worker">Operate a worker</h2>
+<pre><code class="language-sh">defnex metadata workers
+defnex metadata <span class="hljs-built_in">history</span> <span class="hljs-attr">--job</span> orders
+defnex metadata logs <span class="hljs-attr">--job</span> orders
+</code></pre>
+<p>The <strong>Workers</strong> page requests cooperative shutdown. Workers check for requests during heartbeat updates every five seconds. Wait for a terminal state before making changes. A service manager can restart a stopped process. Disable that restart policy for planned maintenance.</p>
+<p>For a continuous job, start a second process with the same version and bindings after the primary has a valid checkpoint.</p>
+<pre><code class="language-sh">defnex run <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--standby</span> <span class="hljs-attr">--secrets</span> secrets.env
+</code></pre>
+<p>The standby stays unready while waiting. It polls every two seconds. If the primary loses its PostgreSQL session, the standby must acquire the job lock and recheck the run, version, stop flag and checkpoint. A deliberate stop, terminal error, missing checkpoint or replacement owner prevents takeover. Re-arm the standby after changes or takeover. This is opt-in worker failover. Helm does not start a standby automatically.</p>
+<p>PostgreSQL must remain available. By default a target operation already in flight can still commit after ownership is lost. Allow for replay and use idempotent writes. Enable <a href="/DefneX/enterprise-controls/#fence-worker-writes">target fencing</a> on a pre-provisioned PostgreSQL target to reject stale writes after takeover. Database failover is configured separately.</p>
+<h2 id="read-audit-and-worker-logs">Read audit and worker logs</h2>
+<ul>
+<li><strong>Audit log</strong> reads <code>defnex.audit_events</code> across consoles. Redacted request events go to the local audit output first. The additional database write has a two-second budget. A failure emits a warning and can leave a gap in the database. There is no automatic backfill. The viewer returns at most 500 events with a 2 MiB payload budget.</li>
+<li><strong>Worker logs</strong> reads <code>defnex.worker_logs</code> from durable run records. It shows up to 500 recent events, including start, takeover with the previous run ID, first observation of running, batch errors or DLQ activity, remote stop requests and termination. Interruption time is the last heartbeat. Inspect run history for counters. The database stores error categories and excludes raw process output, SQL and row payloads.</li>
+<li>These limits affect reads only. Switch from <strong>Live</strong> to <strong>Archive</strong> on the audit, worker log and run history pages or append <code>?archive=true</code> to their GET endpoints. Both views enforce the same permissions and read limits. Scheduled batches and CLI retention changes also generate audit entries. The log does not cover every CLI command.</li>
+</ul>
+<h2 id="configure-log-retention">Configure log retention</h2>
+<p>Open <strong>Operations → Log retention</strong> with an administrator account, or grant both <code>audit.read</code> and <code>retention.manage</code> to a trusted group. An auditor with only <code>audit.read</code> can inspect the policy. Change the live windows, select <strong>Preview</strong>, review the eligible counts and confirm <strong>Save policy</strong>. To move a single batch using the saved settings, preview again and choose <strong>Archive one batch</strong>. A stale version or busy operation returns HTTP 409. Refresh before retrying.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Setting</th>
+<th>Initial value</th>
+<th>Allowed range</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Automatic archiving</td>
+<td>Off</td>
+<td>On or off</td>
+</tr>
+<tr>
+<td>Audit events</td>
+<td>90 days</td>
+<td>1–36,500 days</td>
+</tr>
+<tr>
+<td>Finished runs and their worker events</td>
+<td>90 days</td>
+<td>1–36,500 days</td>
+</tr>
+<tr>
+<td>Batch limit per category</td>
+<td>1,000</td>
+<td>1–10,000</td>
+</tr>
+<tr>
+<td>Interval</td>
+<td>60 minutes</td>
+<td>1–10,080 minutes</td>
+</tr>
+<tr>
+<td>Combined storage warning</td>
+<td>1,024 MiB</td>
+<td>1–1,048,576 MiB</td>
+</tr>
+</tbody>
+</table></div><p>Each day is 24 elapsed hours on the PostgreSQL clock. Audit age starts at insertion. Worker events move together based on the run's finish time. Unfinished runs, the latest run of every job, workspace versions and checkpoints stay live. A successor can point to a predecessor in either store via <code>takeover_of</code>. Local audit files and DLQs have separate lifecycles.</p>
+<p>The console server checks for due work every 30 seconds, including when no browser is open. Saving an enabled policy makes the next batch due immediately. Each attempt starts the next interval, including a manual batch while enabled. A row lock coordinates multiple consoles. An archive conflict rolls back both categories. Inspect the last error, resolve the database issue and retry. A connection failure can prevent the attempt from being recorded. A missed interval resumes with one batch. Increase the batch size or shorten the interval if eligible records accumulate faster than the scheduler moves them.</p>
+<p>For CLI use, first inspect the policy version. These examples assume an unchanged initial policy at version 1. The preview counts all eligible records, which can exceed the batch size.</p>
+<pre><code class="language-sh">defnex metadata retention status
+defnex metadata retention preview <span class="hljs-attr">--audit-days</span> 90 <span class="hljs-attr">--run-days</span> 30
+defnex metadata retention configure <span class="hljs-attr">--expected-version</span> 1 <span class="hljs-attr">--enabled</span> <span class="hljs-literal">true</span> <span class="hljs-attr">--audit-days</span> 90 <span class="hljs-attr">--run-days</span> 30 <span class="hljs-attr">--batch-size</span> 1000 <span class="hljs-attr">--interval-minutes</span> 60 <span class="hljs-attr">--warn-mib</span> 1024
+defnex metadata <span class="hljs-built_in">history</span> <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--archive</span>
+defnex metadata logs <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--archive</span>
+</code></pre>
+<p>In a worker-only deployment, schedule <code>defnex metadata retention tick</code> through your existing scheduler, for example once per minute. It skips disabled, busy or future batches. Workers do not run this timer. With version 2, <code>defnex metadata retention archive --expected-version 2</code> forces one batch even if the schedule is disabled. To pause future batches run <code>defnex metadata retention configure --expected-version 2 --enabled false</code>. This increments the policy version. Policy versions are independent of workspace revisions.</p>
+<h3 id="copy-archives-to-s3-or-minio">Copy archives to S3 or MinIO</h3>
+<ol>
+<li>Provision an isolated bucket or prefix and configure the <a href="/DefneX/metadata-deployment/#optional-s3-or-minio-log-export">server environment or Helm Secret</a> on each console and any CLI scheduler. Use the same destination on every replica. The service must accept conditional PUT with <code>If-None-Match: *</code> and allow GET for verification. Use HTTPS and restrict the credential to the chosen prefix. Configure encryption and retention on the storage service. Gzip only compresses data.</li>
+<li>Open <strong>Operations → Log retention</strong>. The external section reports pending audit events and runs, verified objects and compressed bytes. It also shows the last verification, errors and scheduled retries. An existing enabled policy starts exporting as soon as the destination is configured. To inspect the backlog first, turn off automatic archiving before configuring the destination.</li>
+<li>Choose <strong>Export one batch</strong> to copy records already in the PostgreSQL archive. <strong>Archive one batch</strong> only moves eligible live records into the PostgreSQL archive. Both manual actions work with scheduling off. Fresh records must first meet the live retention window.</li>
+<li>Enable automatic archiving to export on the saved interval. The CLI scheduler uses the same <code>retention tick</code> command. PostgreSQL coordinates concurrent exporters. An upload does not hold a database transaction open. A failed transfer leaves its compressed bytes in PostgreSQL for the next attempt. Automatic retries wait one minute initially and back off to one hour. A failure in one category does not block the other category.</li>
+</ol>
+<p>For a manual CLI check, supply the same environment as the console. Replace <code>2</code> with the policy version from <code>status</code> and <code>17</code> with a verified batch ID from <code>objects</code>.</p>
+<pre><code class="language-sh">defnex metadata retention status
+defnex metadata retention <span class="hljs-built_in">export</span> <span class="hljs-attr">--expected-version</span> 2
+defnex metadata retention objects
+defnex metadata retention verify <span class="hljs-attr">--batch-id</span> 17
+</code></pre>
+<p><strong>File format.</strong> A batch produces at most one file per category. Each file respects the configured record limit and an 8 MiB uncompressed budget. Oversized records stop that category and remain in PostgreSQL. Files contain UTF-8 JSON Lines with a trailing newline per record. The default keys are <code>defnex/logs/audit/&lt;sha256&gt;.jsonl.gz</code> and <code>defnex/logs/runs/&lt;sha256&gt;.jsonl.gz</code>. Each line carries <code>format</code> equal to <code>defnex.logs.v1</code>, the <code>kind</code> and the archived PostgreSQL row in <code>record</code>. For audits, <code>record.payload</code> retains the original redacted JSON text. For runs, <code>events</code> contains the ordered worker transitions. The files exclude workspace snapshots, credentials, raw worker output and checkpoints.</p>
+<p><strong>Verification and recovery.</strong> DefneX reads the object back and checks its compressed byte length and SHA-256 before marking the batch verified. If a response is lost, retry uses the saved bytes and key. An existing object must pass the same check. Each destination tracks exported record IDs, including late arrivals. Changing the endpoint, bucket or prefix can backfill records still in PostgreSQL. Copy older objects separately before retiring a destination. Rotating credentials for the same destination reuses its receipts.</p>
+<p><code>objects</code> lists the newest 100 receipts. Use <code>verify</code> to recheck an individual stored object. A failed recheck leaves a warning until a successful check of that batch. Check read access and restore the original object from a trusted copy if necessary. Reverification is explicit. An empty export cannot clear a previous verification failure. Export leaves PostgreSQL copies intact. Configure cleanup separately.</p>
+<h3 id="clean-up-postgresql-archives-and-place-holds">Clean up PostgreSQL archives and place holds</h3>
+<p><strong>Automatic cleanup starts off.</strong> The initial window keeps PostgreSQL archive copies for 90 days after <code>archived_at</code>. Set 1 to 36,500 elapsed days independently of the live windows. Deletion removes the selected rows from PostgreSQL history and any worker events derived from those rows. Live records, checkpoints, export receipts, S3 objects and local files remain in place. DefneX has no automatic import from S3. Test a database restore before authorizing deletion.</p>
+<ol>
+<li>Open <strong>Operations → Log retention</strong>. Administrators have both cleanup permissions. For delegated access, grant <code>audit.read</code> to see the page and either <code>retention.hold</code> to manage holds or <code>retention.purge</code> to manage cleanup. CLI operators use the management database credentials directly. Restrict that access separately.</li>
+<li>Review <strong>Legal holds</strong> first. A hold covers existing and future matches until release. Choose all records, all audit events, all runs with their worker events, or one exact pipeline ID. A pipeline hold matches runs and audit references in <code>job_id</code>, <code>target.job_id</code>, <code>resources.pipelines</code> and pipeline entries in <code>changes</code>. Use a broader hold for records without these identifiers. Overlapping holds remain effective until every matching hold is released. Enter only an opaque case reference of 1–80 ASCII letters, digits, periods, underscores or hyphens. Operators with audit access can read it.</li>
+<li>Select <strong>Preview cleanup</strong>. Counts cover old PostgreSQL rows with a verified receipt at the current destination. Held rows are counted separately. Each attempt processes at most one object, up to the main policy's batch limit. <strong>Delete one batch</strong> uses the saved window even when scheduling is off.</li>
+<li>To automate, enable automatic archiving, review the destination on each console, then enable <strong>Automatic cleanup</strong>, preview and save. The first check is due immediately. The console and <code>metadata retention tick</code> use the main interval. Disabling automatic archiving also disables automatic cleanup. Changing the storage destination pauses deletion while the saved destination differs. Disable cleanup, review the new destination and enable it explicitly.</li>
+</ol>
+<p>These CLI examples assume a new cleanup policy. Use the latest cleanup version after a change, hold, release or successful deletion. Replace the example hold ID with the returned ID. Releasing a hold can allow deletion at the next check.</p>
+<pre><code class="language-sh">defnex metadata retention cleanup status
+defnex metadata retention cleanup hold <span class="hljs-attr">--expected-version</span> 1 <span class="hljs-attr">--scope</span> job <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--case-ref</span> REF-42
+defnex metadata retention cleanup preview <span class="hljs-attr">--days</span> 90
+defnex metadata retention cleanup release <span class="hljs-attr">--expected-version</span> 2 <span class="hljs-attr">--id</span> 1
+defnex metadata retention cleanup preview
+</code></pre>
+<p>For a manual deletion, use <code>version</code>, <code>batch_id</code> and <code>records</code> from a fresh preview of the saved window. For example, <code>defnex metadata retention cleanup run --expected-version 3 --batch-id 17 --records 12 --confirm</code> deletes up to 12 confirmed rows from batch 17. To schedule cleanup, use <code>defnex metadata retention cleanup configure --expected-version 4 --enabled true --days 90</code> with the current version. Set <code>--enabled false</code> to pause it.</p>
+<p>Every deletion requires a fresh GET, a matching byte length and SHA-256, a valid gzip JSONL batch and an exact match with each selected PostgreSQL record and its worker events. A short transaction checks the policy, holds and receipt again and commits the deletion and audit entry together. If a hold changes during download, refresh the preview. If a remote check fails, the affected batch is excluded until a successful <code>metadata retention verify --batch-id 17</code> for that batch. Investigate local differences before retrying.</p>
+<p><strong>Scope of protection.</strong> Holds affect DefneX cleanup of PostgreSQL copies only. Configure retention, object locks, access restrictions and backups separately at the storage service. A successful read only confirms the object's contents at that point in time.</p>
+<h3 id="storage-and-alerts">Storage and alerts</h3>
+<p>Rows move to <code>defnex.audit_events_archive</code> and <code>defnex.pipeline_runs_archive</code>. Read archived worker transitions through <code>defnex.worker_logs_archive</code>. IDs and original payloads are preserved. Cleanup can permanently remove these copies. PostgreSQL can reuse space after vacuuming, so the reported file size may stay high. Budget for both stores, indexes, WAL and backups. The console warning covers live and archive tables, cleanup settings, holds, external batch receipts, pending gzip payloads, indexes and TOAST. It excludes remote objects, other tables and available disk space.</p>
+<p>The console caches aggregate gauges on each scheduler check. Scrape <code>/metrics</code> for <code>defnex_log_storage_bytes</code> by <code>store</code>, <code>defnex_log_storage_warning</code>, <code>defnex_log_monitor_up</code>, <code>defnex_log_archive_failed</code> and <code>defnex_log_archive_overdue</code>. Overdue means the scheduled time passed more than two minutes ago. With the managed console, Helm's <code>prometheus.alerts.enabled=true</code> adds <code>DefnexLogStorageHigh</code> and <code>DefnexLogArchiveUnhealthy</code>. Configure discovery for the UI service. The latter rule uses <code>prometheus.alerts.unavailableFor</code> to allow for transient failures.</p>
+<p>For external exports, <code>defnex_log_export_failed</code> reports invalid configuration, an unsuccessful transfer or an unresolved verification failure. Helm adds <code>DefnexLogExportFailed</code> when the export Secret and alerts are enabled. Review the <strong>External archive</strong> section and the receipt for the affected batch.</p>
+<p><code>defnex_log_cleanup_failed</code> reports a failed cleanup attempt or a cleanup more than two minutes overdue. The managed UI alert <code>DefnexLogCleanupFailed</code> uses the same grace period. Review the last cleanup error, destination match and verification status. A failed object check also keeps the export alert active until the batch passes <code>verify</code>.</p>
+<h3 id="back-up-and-check-a-restore">Back up and check a restore</h3>
+<p>For automatic uploads to S3 or MinIO and restoration into an empty database, use the <a href="/DefneX/metadata-backup/">scheduled database backup guide</a>. The manual procedure below is also available for a local logical dump.</p>
+<p>Stop writers and pause scheduling. Back up the entire management schema, the roles and all external credential bindings. Use a protected backup destination and a fresh isolated restore database owned by the management role. The examples use preconfigured PostgreSQL service profiles and an existing, secure target directory. Keep the restore isolated from production workers and data endpoints.</p>
+<pre><code class="language-sh">pg_dump <span class="hljs-attr">--format</span>=custom <span class="hljs-attr">--schema</span>=defnex <span class="hljs-attr">--exclude-table-data</span>=defnex.ui_sessions <span class="hljs-attr">--exclude-table-data</span>=defnex.login_windows <span class="hljs-attr">--file</span>=/protected/defnex.dump <span class="hljs-attr">--dbname</span>=service=defnex
+pg_restore <span class="hljs-attr">--single-transaction</span> <span class="hljs-attr">--exit-on-error</span> <span class="hljs-attr">--no-owner</span> <span class="hljs-attr">--no-privileges</span> <span class="hljs-attr">--dbname</span>=service=defnex_restore /protected/defnex.dump
+</code></pre>
+<p>Connect as the restore database owner and reapply the required access grants. Point <code>DEFNEX_METADATA_*</code> at the isolated restore before using DefneX. Verify the policy, checkpoint for each pipeline, archive counts and representative worker events. A raw dump retains the due times of job schedules and maintenance timers. Before starting a console on a manually restored management database, isolate outbound connections, review the saved schedules and run <code>UPDATE defnex.job_schedules SET next_run=NULL, outcome='paused', revision=revision+1</code> on that isolated database to pause pending launches. Expire prior approvals there with <code>UPDATE defnex.reconcile_reports SET state='expired' WHERE state IN ('review','applying')</code> before making the database available. Keep scheduling disabled until the restored installation is ready. Isolate any <a href="/DefneX/siem/#operations-and-recovery">SIEM sender</a> before starting a manually restored database. The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/check-metadata-recovery.py">CI restore check</a> exercises the version 2 to version 11 upgrade, scheduled archival, logical dump and restore, active holds and verification of the original external objects from the restored database. Reconcile holds created after the backup before re-enabling cleanup. Keep S3 credentials out of a test restore until you intend to use its configured destination. For recovery drills see <a href="/DefneX/metadata-backup/">agent-managed logical backups</a> and <a href="/DefneX/metadata-resilience/">WAL recovery and failover</a>.</p>
+<h2 id="compare-postgresql-tables">Compare PostgreSQL tables</h2>
+<p>For mapped values, composite keys, masking and separate missing, extra and changed counts, use <a href="/DefneX/enterprise-controls/#compare-mapped-content">the optional content comparison</a>. It holds write-blocking locks on both sides.</p>
+<p>For the default check, pause writes, let CDC catch up and stop the job. Use an account with read access to both sides. The command takes the managed job lock, then reads two independent repeatable-read snapshots. Concurrent writes can make results misleading.</p>
+<pre><code class="language-sh">defnex metadata reconcile <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--secrets</span> secrets.env
+</code></pre>
+<p>The JSON report identifies the workspace version, tables, counts and comparison performed. A difference returns a nonzero exit code. Only explicit one-to-one ordinary tables without inheritance, row security or publication row filters are supported. The command checks the publication for pgoutput CDC. When both primary keys match the configured single unmasked integer key, it also compares sorted keys in groups of 2,048. Other supported tables get counts only. Matching counts or keys do not establish equality of other column values. No rows are repaired or printed. Each SQL statement has a 30-second timeout.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/metadata-operations.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/metadata-deployment/"><small>← Previous</small>Docker and Helm</a><a href="/DefneX/observability/"><small>Next →</small>Monitoring and alerts</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#upgrade-or-initialize">Upgrade or initialize</a>
+<a class="h2" href="#save-or-restore-a-revision">Save or restore a revision</a>
+<a class="h3" href="#console-api">Console API</a>
+<a class="h2" href="#operate-a-worker">Operate a worker</a>
+<a class="h2" href="#read-audit-and-worker-logs">Read audit and worker logs</a>
+<a class="h2" href="#configure-log-retention">Configure log retention</a>
+<a class="h3" href="#copy-archives-to-s3-or-minio">Copy archives to S3 or MinIO</a>
+<a class="h3" href="#clean-up-postgresql-archives-and-place-holds">Clean up PostgreSQL archives and place holds</a>
+<a class="h3" href="#storage-and-alerts">Storage and alerts</a>
+<a class="h3" href="#back-up-and-check-a-restore">Back up and check a restore</a>
+<a class="h2" href="#compare-postgresql-tables">Compare PostgreSQL tables</a></aside>
+</div></body></html>

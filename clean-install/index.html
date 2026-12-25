@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Clean installation and recovery tests | DefneX documentation</title>
+<meta name="description" content="Exercise real database connectors, fault injection and long-running PostgreSQL checks on disposable services.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/clean-install/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Clean installation and recovery tests | DefneX documentation">
+<meta property="og:description" content="Exercise real database connectors, fault injection and long-running PostgreSQL checks on disposable services.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/clean-install/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Clean installation and recovery tests","description":"Exercise real database connectors, fault injection and long-running PostgreSQL checks on disposable services.","url":"https://mrtozkl.github.io/DefneX/clean-install/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/" aria-current="page">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Project</div>
+    <article><h1 id="clean-installation-and-recovery-tests">Clean installation and recovery tests</h1>
+<p>Run from the repository root using Python 3.10+, a Rust toolchain and Docker with Linux containers. The test runner creates disposable databases with random passwords, jobs and checkpoints. It discards inherited DefneX settings. It removes the resources it creates when it exits normally, including after a failed assertion. There is no global cleanup command. Allow room for the Rust build, Docker layers and database images.</p>
+<h2 id="build-and-verify">Build and verify</h2>
+<p>Use an unused directory for the build. These commands use a POSIX shell. On Windows set <code>$env:CARGO_TARGET_DIR</code> in PowerShell and append <code>.exe</code> to the CLI path.</p>
+<pre><code class="language-sh"><span class="hljs-built_in">export</span> CARGO_TARGET_DIR=<span class="hljs-string">&quot;<span class="hljs-subst">$(mktemp -d)</span>&quot;</span>
+cargo build <span class="hljs-attr">--locked</span> <span class="hljs-attr">--bin</span> defnex
+cargo <span class="hljs-built_in">test</span> <span class="hljs-attr">--locked</span> <span class="hljs-attr">--workspace</span>
+docker build <span class="hljs-attr">--no-cache</span> <span class="hljs-attr">--target</span> runtime <span class="hljs-attr">-t</span> defnex:clean-test .
+python3 <span class="hljs-attr">-B</span> scripts/check-clean-install.py <span class="hljs-string">&quot;<span class="hljs-variable">$CARGO_TARGET_DIR</span>/debug/defnex&quot;</span> \
+  <span class="hljs-attr">--mongo</span> <span class="hljs-attr">--kafka</span> <span class="hljs-attr">--image</span> defnex:clean-test <span class="hljs-attr">--hours</span> 0.003
+</code></pre>
+<p>The default run checks installation into an empty PostgreSQL 16 database, repeat initialization, encrypted copy, restart, CDC, the authenticated console scheduler, schema changes, incremental reports and reviewed repairs. It checks a failing repair transaction and invalid or repeated approvals. A guarded worker detects nullable-column, constraint and trigger changes before delivery. The test forces a checkpoint failure after a destination commit and cuts the management connection while leaving the other endpoints reachable. It checks that the old process is still running when its replacement is refused. A trigger verifies six writes for six source rows after reconciliation. The final comparison holds exported snapshots while a worker commits newer data and rejects the newer target receipt when the older LSN is requested. The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/.github/workflows/ci.yml">CI workflow</a> uses the Linux executable from the scanned image.</p>
+<p>The history test installs pg_walinspect only in the disposable cluster. It accepts a source snapshot exported immediately after the commit and rejects a later snapshot at the same claimed LSN. The SQL Server, Oracle and MongoDB tests inject a failed destination write, a lost checkpoint and a competing destination epoch. The fixture edits a business value between commit and restart and requires it to survive replay. It also checks that the old worker stops before changing that value again.</p>
+<h3 id="additional-test-services">Additional test services</h3>
+<p>Use any combination of the following flags. Test services publish loopback ports only. Some Kafka and MongoDB fixtures allow unauthenticated access. MongoDB tests also create a temporary user and exercise a URI with rotating credentials. Use a trusted test machine.</p>
+<p>The Kafka checks require OpenSSL 1.1.1 or newer on the host. Set <code>DEFNEX_TEST_OPENSSL</code> to the executable if needed. The runner also checks the default Git for Windows installation. A separate broker requires both a client certificate and SASL/PLAIN. The test generates a disposable CA, checks rejection of a missing certificate and an incorrect password, then restarts the client with a replacement certificate and verifies delivery of both records.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Flag</th>
+<th>Coverage</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--oracle</code></td>
+<td>Oracle Free 23.9, snapshot SCN, source identity guard, parallel apply and transactional receipts</td>
+</tr>
+<tr>
+<td><code>--mssql</code></td>
+<td>SQL Server 2022 Developer, CDC capture, snapshot isolation and transactional receipts. Requires prior acceptance of Microsoft's terms and <code>ACCEPT_EULA=Y</code> in the environment</td>
+</tr>
+<tr>
+<td><code>--mongo</code></td>
+<td>MongoDB 7 replica set, initial copy from the oplog timestamp, restart, credential changes, guarded delivery and recovery</td>
+</tr>
+<tr>
+<td><code>--couchbase</code></td>
+<td>Couchbase Community 7.6.2, default collection and DCP handoff boundary. Requires free loopback port 11210</td>
+</tr>
+<tr>
+<td><code>--kafka</code></td>
+<td>Kafka 3.9.1, three partition jobs, two live members, abrupt member loss, 180 records, resumable topic copy, mTLS and SASL/PLAIN</td>
+</tr>
+<tr>
+<td><code>--image IMAGE</code></td>
+<td>Linux worker, full checkpoint disk, recovery using the last valid checkpoint and a target receipt, SIGKILL, network isolation, load and SIGTERM during an active transaction</td>
+</tr>
+</tbody>
+</table></div><p>The disk test fills a 4 KiB container tmpfs. The previous checkpoint is verified and saved before that mount disappears. The network test disconnects one disposable worker, confirms that no changes arrive, waits for PostgreSQL to release its old slot and restarts the worker. These are explicit restarts. The test database uses a 12-second WAL sender timeout.</p>
+<h2 id="extended-postgresql-run">Extended PostgreSQL run</h2>
+<pre><code class="language-sh">python3 <span class="hljs-attr">-u</span> <span class="hljs-attr">-B</span> scripts/check-clean-install.py <span class="hljs-string">&quot;<span class="hljs-variable">$CARGO_TARGET_DIR</span>/debug/defnex&quot;</span> \
+  <span class="hljs-attr">--image</span> defnex:clean-test <span class="hljs-attr">--soak-only</span> <span class="hljs-attr">--hours</span> 168 <span class="hljs-attr">--stop-file</span> target/stop-soak
+</code></pre>
+<p>Use a new, absent stop path. Creating that file requests a stop at the next load cycle. The private test has no published ports. It runs one PostgreSQL instance and one active replication process, each limited to one CPU and 512 MiB. The source and target are separate tables in the same disposable instance. Keep Docker and the machine running. Terminating Python by force or losing Docker can interrupt automatic cleanup. The log identifies the private network and containers.</p>
+<p>The run starts with fault injection, then updates 100 keys every five seconds in runs of at least one hour. It verifies the destination after each transaction, logs progress every five minutes and records the 72-hour and 168-hour milestones separately. A stalled load generator or missing updates fail the run. It finishes with a SIGTERM and restart check. This is a sustained correctness test at a fixed rate. It does not measure production throughput. A short run only tests the procedure.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/clean-install.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/development/"><small>← Previous</small>Build and test</a><a href="/DefneX/initial-copy-tests/"><small>Next →</small>Initial copy tests</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#build-and-verify">Build and verify</a>
+<a class="h3" href="#additional-test-services">Additional test services</a>
+<a class="h2" href="#extended-postgresql-run">Extended PostgreSQL run</a></aside>
+</div></body></html>

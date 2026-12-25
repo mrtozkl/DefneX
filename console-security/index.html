@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Console access and managed credentials | DefneX documentation</title>
+<meta name="description" content="Manage login policy, session revocation, secret providers and credential rotation.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/console-security/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Console access and managed credentials | DefneX documentation">
+<meta property="og:description" content="Manage login policy, session revocation, secret providers and credential rotation.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/console-security/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Console access and managed credentials","description":"Manage login policy, session revocation, secret providers and credential rotation.","url":"https://mrtozkl.github.io/DefneX/console-security/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/" aria-current="page">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Security and access</div>
+    <article><h1 id="console-access-and-managed-credentials">Console access and managed credentials</h1>
+<h2 id="rollout">Rollout</h2>
+<ol>
+<li>Take a verified backup of the management database. Stop older console processes and workers before migrating. Run <code>defnex metadata init</code> as the schema owner to upgrade versions 1 through 10 to version 11.</li>
+<li>Use HTTPS at the ingress. Configure authentication and a private, randomly generated <code>DEFNEX_SESSION_SECRET</code> of at least 32 bytes. All replicas that serve the same console must use the same key, identity providers, roles, scope map and management database. <a href="/DefneX/enterprise-controls/#oidc-sign-in-with-mandatory-mfa">OIDC mode</a> currently uses one UI replica for the browser sign-in exchange.</li>
+<li>Start the console with <code>defnex ui --auth-enabled</code>. All users must sign in again when upgrading from schema 6 or earlier. Test the allowlist, sign-in and permissions with one administrator and one restricted account before moving traffic.</li>
+<li>Rotate the signing key if you restore a physical backup or change the identity provider. Update all replicas together. Keep administrative access to the deployment separate from the console in case a policy change locks out all users.</li>
+</ol>
+<h2 id="session-revocation">Session revocation</h2>
+<p>Open <strong>Active sessions</strong> in the console sidebar. A global administrator or a principal with <code>session.manage</code> can inspect the latest 500 active sessions, revoke an individual session, or sign out every session for a specific provider and user. The latter action includes sessions outside the displayed list. Treat this permission as installation-wide administrative access.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Request</th>
+<th>Effect</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /api/auth/sessions</code></td>
+<td>Lists provider, username, session ID, creation and expiry times in Unix seconds. The response marks the current session ID.</td>
+</tr>
+<tr>
+<td><code>POST /api/auth/sessions/revoke</code> with <code>{&quot;id&quot;:&quot;&lt;session ID&gt;&quot;}</code></td>
+<td>Revokes one session.</td>
+</tr>
+<tr>
+<td><code>POST /api/auth/sessions/revoke</code> with <code>{&quot;provider&quot;:&quot;ldap&quot;,&quot;username&quot;:&quot;ada&quot;}</code></td>
+<td>Revokes all matching sessions. OIDC uses the exact subject as the username.</td>
+</tr>
+<tr>
+<td><code>POST /api/auth/logout</code></td>
+<td>Invalidates the presented bearer token or cookie and clears the browser cookie.</td>
+</tr>
+</tbody>
+</table></div><p>Each login generates a fresh random identifier inside a signed token. The <a href="https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html">server-side session check</a> uses a digest of the token. Session IDs returned by the API cannot authenticate a request. Revocation blocks subsequent requests, including requests with a copied bearer token. Work already accepted and upstream IdP sessions can continue.</p>
+<p>Managed installations share session membership and login counters through PostgreSQL. A database error blocks authenticated requests. Both tables are unlogged and may be empty after a crash or failover. The <a href="/DefneX/metadata-backup/">logical backup</a> excludes their data and restore clears both. For manual backups use the same <a href="https://www.postgresql.org/docs/16/app-pgdump.html">pg_dump exclusions</a>. File mode keeps these records only in memory and signs users out on restart. Expired entries are ignored immediately and cleaned during subsequent login activity.</p>
+<h2 id="login-and-network-policies">Login and network policies</h2>
+<p>The defaults apply to the console listener, including its metrics route. Keep worker metrics listeners behind separate infrastructure access controls. Health and readiness probes remain accessible.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Setting</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DEFNEX_LOGIN_LIMIT_IP</code></td>
+<td>60</td>
+<td>Password submissions and OIDC sign-in starts per client address in 60 seconds</td>
+</tr>
+<tr>
+<td><code>DEFNEX_LOGIN_LIMIT_USER</code></td>
+<td>10</td>
+<td>Password submissions per trimmed, lowercase username in 60 seconds, across addresses</td>
+</tr>
+<tr>
+<td><code>DEFNEX_UI_ALLOWED_NETWORKS</code></td>
+<td>Unset</td>
+<td>When set, only listed IP addresses and CIDR ranges are allowed</td>
+</tr>
+<tr>
+<td><code>DEFNEX_UI_DENIED_NETWORKS</code></td>
+<td>Unset</td>
+<td>Block listed IP addresses or CIDR ranges even when an allow rule matches</td>
+</tr>
+<tr>
+<td><code>DEFNEX_UI_TRUSTED_PROXIES</code></td>
+<td>Unset</td>
+<td>Accept forwarded client addresses only through these known proxy hops</td>
+</tr>
+</tbody>
+</table></div><p>These <a href="https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html">login limits</a> count successful and unsuccessful submissions. A fixed window starts with the first attempt. Excess requests receive HTTP 429 with a 60-second retry hint. Choose a larger IP allowance for many users behind an egress gateway. Protect the identity provider separately.</p>
+<p>Supply comma-separated IPv4 or IPv6 addresses or CIDRs. Omit unused variables. For example, an ingress on a dedicated proxy subnet can use the following settings.</p>
+<pre><code class="language-sh"><span class="hljs-built_in">export</span> DEFNEX_UI_ALLOWED_NETWORKS=<span class="hljs-string">&#x27;192.0.2.0/24,2001:db8:100::/48&#x27;</span>
+<span class="hljs-built_in">export</span> DEFNEX_UI_DENIED_NETWORKS=<span class="hljs-string">&#x27;192.0.2.18&#x27;</span>
+<span class="hljs-built_in">export</span> DEFNEX_UI_TRUSTED_PROXIES=<span class="hljs-string">&#x27;10.42.8.0/28&#x27;</span>
+</code></pre>
+<p>Configure the ingress to replace untrusted forwarding headers or append the actual client address. The console walks <a href="https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For">X-Forwarded-For</a> from right to left until the first untrusted address. It ignores forwarding headers from other peers. Requests from trusted proxies without a usable client address, or with multiple header lines, are denied. Restrict direct connections to trusted infrastructure.</p>
+<h2 id="organization-project-and-pipeline-scopes">Organization, project and pipeline scopes</h2>
+<p><code>DEFNEX_UI_SCOPES</code> is an optional JSON policy managed by the deployment operator. It requires authentication. Leave it unset to retain the existing role model. When enabled, every user needs an explicit assignment. Provider names and identifiers are case-sensitive. A global assignment preserves the user's existing permissions. Scopes can only narrow those permissions. OIDC identities must also appear in <code>DEFNEX_UI_ROLES</code>.</p>
+<pre><code class="language-json"><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;global&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-string">&quot;local:admin&quot;</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;pipelines&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-attr">&quot;orders&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;organization&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;north&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;project&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;sales&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;returns&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;organization&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;north&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;project&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;sales&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;payroll&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;organization&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;north&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;project&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;hr&quot;</span><span class="hljs-punctuation">}</span>
+  <span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;subjects&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span>
+    <span class="hljs-attr">&quot;ldap:director&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;organization&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;north&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;ldap:analyst&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;organization&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;north&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;project&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;sales&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">]</span><span class="hljs-punctuation">,</span>
+    <span class="hljs-attr">&quot;oidc:91402&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">[</span><span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;organization&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;north&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;project&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;sales&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;pipeline&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;orders&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">]</span>
+  <span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+<p>Assignments are cumulative. A pipeline grant requires a matching organization and project. A misspelled grant with no matching pipeline fails startup. New IDs remain hidden from scoped users until assigned. Treat pipeline IDs as permanent identities and never reuse them across teams. Restart all UI processes after policy changes.</p>
+<p>Restricted users see only assigned jobs, their mapping names, referenced database names and engines, job status and worker records. History, checkpoint read/reset and start/stop are checked against both assignment and permissions. Global configuration, audit, catalog, exports, backups, synthetic data and session management are unavailable. With scopes enabled the UI's aggregate <code>/metrics</code> route requires a global authenticated principal. Update monitoring clients accordingly. Separate the management database, CLI credentials, worker endpoints and Kubernetes permissions independently. Console scopes apply to HTTP requests.</p>
+<h2 id="external-secrets-for-managed-workspaces">External secrets for managed workspaces</h2>
+<p>Use complete references such as <code>password = &quot;${external:ORDERS_PASSWORD}&quot;</code> in the managed workspace. The trusted deployment supplies a JSON allowlist in <code>DEFNEX_SECRET_BINDINGS</code>. Only the aliases are saved in the workspace. This feature is available for managed job starts, catalog connections, reconciliation, managed DLQ access and workspace rollback checks. The standalone file backend retains its existing environment and mounted-file references.</p>
+<pre><code class="language-json"><span class="hljs-punctuation">{</span>
+  <span class="hljs-attr">&quot;ORDERS_USER&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;provider&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;vault&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;mount&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;kv&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;path&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;prod/orders&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;field&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;username&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;ORDERS_PASSWORD&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;provider&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;vault&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;mount&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;kv&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;path&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;prod/orders&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;field&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;password&quot;</span><span class="hljs-punctuation">}</span><span class="hljs-punctuation">,</span>
+  <span class="hljs-attr">&quot;REPORTS_PASSWORD&quot;</span><span class="hljs-punctuation">:</span> <span class="hljs-punctuation">{</span><span class="hljs-attr">&quot;provider&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;aws&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;secret_id&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;prod/reports&quot;</span><span class="hljs-punctuation">,</span><span class="hljs-attr">&quot;field&quot;</span><span class="hljs-punctuation">:</span><span class="hljs-string">&quot;password&quot;</span><span class="hljs-punctuation">}</span>
+<span class="hljs-punctuation">}</span>
+</code></pre>
+<p>For <a href="https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2">Vault KV v2</a>, set <code>DEFNEX_VAULT_ADDR</code> to the HTTPS origin and <code>DEFNEX_VAULT_TOKEN_FILE</code> to an absolute file path. Use <code>DEFNEX_VAULT_CA_FILE</code> for a private CA in PEM format. Grant read access only to the required secret paths. A Vault agent can renew the token file. DefneX reads the current version through the mount's data endpoint.</p>
+<p>For AWS Secrets Manager, run the <a href="https://docs.aws.amazon.com/secretsmanager/latest/userguide/workload-credentials-provider.html">AWS Workload Credentials Provider</a> in the same network namespace. The local HTTP endpoint is fixed to 127.0.0.1 with port 2773 by default. Override the port with <code>DEFNEX_AWS_AGENT_PORT</code>. Provide the agent's request token file through <code>DEFNEX_AWS_AGENT_TOKEN_FILE</code> (default <code>/var/run/awssmatoken</code>). Grant the agent access only to the selected secrets. The client requests a refresh and reads <code>SecretString</code>. Supply <code>field</code> for a JSON property, or omit it for a plain string.</p>
+<p>The resolver ignores system HTTP proxies, rejects redirects, and uses the same fetched object for fields within one resolution. Missing aliases, unreadable tokens and denied or invalid responses stop resolution. No local credential fallback occurs. Values are read again on the next job start or connection lookup. Managed PostgreSQL jobs can also poll for changes while running.</p>
+<h2 id="live-postgresql-password-rotation">Live PostgreSQL password rotation</h2>
+<p>Enable polling on the process running the job, including the UI for in-process jobs and each standby. Set <code>DEFNEX_PG_PASSWORD_REFRESH_SECONDS=60</code> or the Helm value <code>pgPasswordRefreshSeconds: 60</code>. The default is <code>0</code> (disabled). Enabled intervals range from 1 to 86400 seconds. Allow for one lookup per endpoint per interval, provider limits and additional connections during validation. A standby refreshes the configured passwords on takeover.</p>
+<p>Use separate host, database, username and password fields in a managed workspace. The job pins its original settings and identity. Change the password behind an existing Vault, AWS, mounted-file or <code>secrets.env</code> reference. A running process cannot pick up a replacement environment variable from a new deployment. A role change is rejected. Updates to an entire PostgreSQL <code>connection_string</code>, TLS settings and standalone job credentials require a controlled restart.</p>
+<ol>
+<li>Check that the job is healthy and the source retains enough WAL. Reserve an additional replication connection for validation. Verify the new password works on the same endpoint and role before retiring any previous credentials. Keep existing sessions open during the change.</li>
+<li>Publish the new password. A rejected lookup, changed username or failed authentication leaves established connections in place and triggers another attempt after the polling interval. On the target, a validated client waits for the current write transaction to finish. The writer keeps its fencing epoch.</li>
+<li>On the source, the worker authenticates a second replication session and checks its system identifier. PostgreSQL permits <a href="https://www.postgresql.org/docs/16/logicaldecoding-explanation.html">one consumer per logical slot</a>. After a completed batch, or while idle, the worker releases the old stream, discards uncommitted prefetch and resumes the same slot from the durable cursor. A consistent snapshot finishes before the password is checked for CDC. Readiness can briefly drop during handover.</li>
+<li>Check <code>defnex_pg_password_refresh_total</code> with labels <code>pipeline_id</code>, <code>side</code> (<code>source</code> or <code>target</code>) and <code>result</code> (<code>success</code> or <code>failure</code>). Unchanged passwords do not increment the counters. Confirm that the existing run ID remains active and the checkpoint advances as changes arrive.</li>
+<li>If the slot cannot reopen after release, the worker stops without creating a new slot or resetting the checkpoint. The handover timeout is 10 seconds. Check ownership, slot availability and credentials before restarting from the saved position. A forced disconnect of the old client before validation may also require a restart.</li>
+</ol>
+<h2 id="managed-connector-refresh">Managed connector refresh</h2>
+<p>Set <code>DEFNEX_PASSWORD_REFRESH_SECONDS</code> to 1 through 86400. It takes precedence over the existing <code>DEFNEX_PG_PASSWORD_REFRESH_SECONDS</code> setting, including when set to zero. Both settings apply to managed workers, UI jobs and Kafka pools. Keep credential references stable. Use a provider or replace the mounted secrets file atomically.</p>
+<p>SQL Server, Oracle and Couchbase refresh passwords. Kafka refreshes the SASL password. MongoDB accepts password changes inside the same authenticated URI. S3 accepts a replacement key pair and Iceberg also accepts a new Polaris client secret. Retain the same account, endpoint, database, TLS settings and URI options. Use storage credentials for the same principal and scope. A changed access key ID cannot itself prove the principal.</p>
+<p>Source CDC readers reopen from the durable checkpoint. Streaming refresh waits until the initial snapshot finishes. A target replacement waits for an active batch to finish. Lookup failures retain the previous binding. Some drivers authenticate lazily and a bad replacement can stop the worker on its next use. Check <code>defnex_password_refresh_total</code>, readiness and checkpoint progress together. Verify replacement credentials on a test connection before revoking the old credentials. When catalog checks are enabled, the job also resolves both connections before catalog reads.</p>
+<p>For management PostgreSQL choose one of <code>DEFNEX_METADATA_PASSWORD</code> and <code>DEFNEX_METADATA_PASSWORD_FILE</code>. A file should be a private single UTF-8 line, at most 64 KiB. The optional terminal newline is stripped. New database connections and backup tools re-read it. Replace it atomically when changing the database password. Authenticated sessions retain their locks. Apply the same convention to <code>DEFNEX_RECOVERY_PASSWORD_FILE</code> for an isolated restore.</p>
+<h2 id="helm">Helm</h2>
+<p>Use <code>controlPlane.auth.scopesSecret</code> and <code>controlPlane.auth.sessionSecret</code> for UI-only Secrets containing <code>DEFNEX_UI_SCOPES</code> and <code>DEFNEX_SESSION_SECRET</code> respectively. Configure <code>loginLimitIp</code>, <code>loginLimitUser</code>, <code>allowedNetworks</code>, <code>deniedNetworks</code> and <code>trustedProxies</code> under <code>controlPlane.auth</code>. Network values are YAML lists.</p>
+<p>For external credentials, configure <code>controlPlane.credentialSecret</code> and an independent <code>workspace.jobs[].credentialSecret</code> per worker. Only provision the aliases and tokens that each pod needs. The chart mounts the corresponding Secret read-only at <code>/etc/defnex/providers</code> and injects its <code>DEFNEX_SECRET_BINDINGS</code> key. Use the file keys <code>vault-token</code> and <code>aws-agent-token</code> as appropriate. Optional environment keys are <code>DEFNEX_VAULT_ADDR</code>, <code>DEFNEX_VAULT_CA_FILE</code> and <code>DEFNEX_AWS_AGENT_PORT</code>. For a custom CA include <code>ca.crt</code> and set the CA path to <code>/etc/defnex/providers/ca.crt</code>. Deploy external agents separately. Roll pods after changing environment-backed settings.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/console-security.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/permissions/"><small>← Previous</small>Roles and permissions</a><a href="/DefneX/siem/"><small>Next →</small>Audit forwarding</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#rollout">Rollout</a>
+<a class="h2" href="#session-revocation">Session revocation</a>
+<a class="h2" href="#login-and-network-policies">Login and network policies</a>
+<a class="h2" href="#organization-project-and-pipeline-scopes">Organization, project and pipeline scopes</a>
+<a class="h2" href="#external-secrets-for-managed-workspaces">External secrets for managed workspaces</a>
+<a class="h2" href="#live-postgresql-password-rotation">Live PostgreSQL password rotation</a>
+<a class="h2" href="#managed-connector-refresh">Managed connector refresh</a>
+<a class="h2" href="#helm">Helm</a></aside>
+</div></body></html>

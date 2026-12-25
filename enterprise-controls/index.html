@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transaction boundaries, verification and access | DefneX documentation</title>
+<meta name="description" content="Compare data, guard target writes, review schema changes and prevent stale workers from writing.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/enterprise-controls/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Transaction boundaries, verification and access | DefneX documentation">
+<meta property="og:description" content="Compare data, guard target writes, review schema changes and prevent stale workers from writing.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/enterprise-controls/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Transaction boundaries, verification and access","description":"Compare data, guard target writes, review schema changes and prevent stale workers from writing.","url":"https://mrtozkl.github.io/DefneX/enterprise-controls/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/" aria-current="page">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Data integrity</div>
+    <article><h1 id="transaction-boundaries-verification-and-access">Transaction boundaries, verification and access</h1>
+<p>All four controls are opt-in. Use an isolated staging environment with the same database versions, connector settings and identity provider as production before enabling them. Change worker settings with the job stopped and keep all workers on the same version.</p>
+<h2 id="relational-transactions">Relational transactions</h2>
+<p>Set <code>preserve_transactions = true</code> under <code>[engine]</code> or <code>[jobs.engine]</code>. The UI calls this <strong>Keep source transactions together</strong>. Each side can be PostgreSQL, SQL Server or Oracle. The setting applies to CDC. Initial copies retain snapshot batch boundaries. Disable the DLQ, provision the destination schema and verify the mapped primary keys. Each source commit is applied in one destination transaction. The destination writer may combine operations by key. Triggers and intermediate row order can differ from source statement execution.</p>
+<ul>
+<li><strong>PostgreSQL</strong> requires pgoutput. Only PostgreSQL to PostgreSQL supports <a href="/DefneX/transaction-recovery/">encrypted spill and transaction receipts</a>.</li>
+<li><strong>SQL Server</strong> reads the selected capture instances through a shared high LSN and groups records by <a href="https://learn.microsoft.com/en-us/sql/relational-databases/system-functions/cdc-fn-cdc-get-all-changes-capture-instance-transact-sql">commit LSN</a>. Use one instance per table with a captured unique key and both images of updates. An incomplete update, a key change or a checkpoint inside a returned commit stops the job.</li>
+<li><strong>Oracle</strong> buffers by <a href="https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-LOGMNR_CONTENTS.html">LogMiner XID</a>, drops rolled-back transactions and orders commits by SCN, redo record and statement number. Enable supplemental logging and allow reading primary key metadata. Retain redo from the oldest active transaction. Start at a confirmed transaction boundary. Switching between row and transaction checkpoints requires a reconciled fresh snapshot. The parser handles the supported SQL redo subset only.</li>
+</ul>
+<p>For SQL Server and Oracle, <code>max_batch_bytes</code> rejects oversize decoded commits before delivery. The polling window and open Oracle transactions also occupy memory. Size the worker for both. A crash between the destination commit and saving progress can replay the transaction. Use idempotent writes and test failures involving triggers, foreign keys and interrupted commits against each vendor database.</p>
+<h2 id="compare-mapped-content">Compare mapped content</h2>
+<p>Pause source writes, drain CDC and stop the managed PostgreSQL to PostgreSQL job. Reserve a maintenance window. Run the following with the management database environment configured.</p>
+<pre><code class="language-sh">defnex metadata reconcile <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--secrets</span> secrets.env <span class="hljs-attr">--content</span>
+</code></pre>
+<p>This option takes a managed job lock and PostgreSQL <code>SHARE</code> locks on <strong>all mapped source and target tables</strong> before reading. Writers wait until comparison finishes. Use accounts authorized to acquire those locks. Lock requests time out after five seconds and each statement has a 30-second limit. The default command without <code>--content</code> retains the lighter <a href="/DefneX/metadata-operations/#compare-postgresql-tables">count and key checks</a>.</p>
+<p>The command requires UTF8, ordinary tables with explicit one-to-one mappings, complete primary keys and unfiltered publications for pgoutput. It rejects RLS, inheritance and unsupported projections. Key columns can combine integers, text, varchar and UUID. Other supported fields include boolean, bytea, date, time, timetz, timestamp, timestamptz, interval, numeric, JSONB, inet, cidr and macaddr. Comparison uses PostgreSQL text output with UTC and ISO formatting. Decimal scale differences can therefore show up as changed values. Generated columns and target-only columns are outside the comparison. Source column renames and exclusions follow the relational mapper. All mask modes are supported on non-key text and varchar columns. Other supported non-key types allow a null mask.</p>
+<p>Two sorted cursors fetch up to 256 records per side. Each table reports <code>missing</code> (source only), <code>extra</code> (target only), and <code>changed</code> (same key, different mapped content). The report excludes key values and row data. Differences cause a nonzero exit. There is no repair step.</p>
+<p>For jobs using receipts, <code>receipt_matches_checkpoint</code> compares the target slot and commit LSN with the managed checkpoint. A missing or different receipt fails the comparison. Without receipts the field is null. The locks stabilize the current tables. They cannot reconstruct a historical source snapshot at a specific WAL position or prove the absence of earlier unreplicated writes.</p>
+<h2 id="online-postgresql-comparison">Online PostgreSQL comparison</h2>
+<pre><code class="language-sh">defnex metadata reconcile <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--online</span>
+defnex metadata reconcile <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--online</span> <span class="hljs-attr">--source-snapshot</span> <span class="hljs-string">&quot;<span class="hljs-variable">$SOURCE_ID</span>&quot;</span> \
+  <span class="hljs-attr">--target-snapshot</span> <span class="hljs-string">&quot;<span class="hljs-variable">$TARGET_ID</span>&quot;</span> <span class="hljs-attr">--at-lsn</span> <span class="hljs-string">&quot;<span class="hljs-variable">$SOURCE_COMMIT_LSN</span>&quot;</span>
+</code></pre>
+<p>The first command opens independent repeatable-read, read-only transactions without acquiring the worker lock or blocking ordinary writes. It reports both database snapshots and the checkpoints observed before and after the scan. A difference can reflect replication lag. Treat the result as provisional and repeat it before acting. Large scans retain old row versions. Monitor query duration and vacuum progress.</p>
+<p>The second command requires PostgreSQL target transaction receipts. An operator coordinates the source snapshot with the source commit LSN. Export each required snapshot inside its database with <code>BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY</code> followed by <code>SELECT pg_export_snapshot()</code>. Keep each exporting transaction open through snapshot import, then roll it back. Read the target's <code>commit_lsn</code> for the pipeline in the exporting transaction. Omit <code>--target-snapshot</code> only if the live destination still has the requested receipt. A different target slot or LSN fails the check. The server cannot independently infer a source commit LSN from a snapshot ID, so the report marks <code>source_anchor_verified</code> false. An expired source snapshot cannot be recreated from a bare LSN. Both commands only report differences.</p>
+<h3 id="verify-a-recent-source-snapshot">Verify a recent source snapshot</h3>
+<p>Add <code>--verify-source-anchor</code> to the historical command to require source WAL evidence. Use a PostgreSQL primary where an administrator has installed <code>pg_walinspect</code> in a trusted <code>defnex_control</code> schema and authorized this inspection. WAL inspection provides access to sensitive material. Use a dedicated administrative comparison role with appropriate access. The worker needs no additional rights. The command never installs extensions or changes grants.</p>
+<p>Export the source snapshot immediately after the relevant transaction commits. Preserve its exporting session. Capture the target snapshot once the corresponding transaction receipt appears. The two databases can continue processing changes during comparison.</p>
+<p>The strict check requires a retained ordinary commit at the requested LSN, a snapshot with no concurrent transactions, the next expected transaction ID and no later visible commit. The scan is bounded to 16 MiB of WAL. Missing history, prepared commits, an ambiguous transaction boundary, permission failures or a different target receipt stop the comparison. On a busy system even an unrelated transaction can prevent verification. Only a successful strict check reports <code>&quot;source_anchor_verified&quot;: true</code>. Independent snapshots and the operator-coordinated comparison remain available without WAL access.</p>
+<h2 id="native-destination-receipts">Native destination receipts</h2>
+<p>For a managed PostgreSQL pgoutput source, MongoDB replica sets, SQL Server and Oracle can recover the commit-to-checkpoint gap automatically. This is opt-in. Start with a dedicated pipeline ID, stable source slot and empty checkpoint. Keep a single writer for a given destination keyspace.</p>
+<pre><code class="language-toml"><span class="hljs-section">[jobs.engine]</span>
+<span class="hljs-attr">snapshot_mode</span> = <span class="hljs-string">&quot;cdc_only&quot;</span>
+<span class="hljs-attr">target_fencing</span> = <span class="hljs-literal">true</span>
+<span class="hljs-attr">target_receipts</span> = <span class="hljs-literal">true</span>
+<span class="hljs-attr">batch_size</span> = <span class="hljs-number">1</span>
+
+<span class="hljs-section">[jobs.target_options]</span>
+<span class="hljs-attr">auto_create_target</span> = <span class="hljs-literal">false</span>
+</code></pre>
+<p>Create all application tables or collections first. Apply <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/mssql/delivery-receipts.sql">the SQL Server DDL</a> or <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/oracle/delivery-receipts.sql">the Oracle DDL</a> on the destination. In MongoDB reserve the collection <code>defnex_delivery_receipts</code> in the configured application database. The writer uses it for ownership and requests majority transaction commits. Keep all mapped MongoDB collections in that database. Use a replica set or cluster with transaction support. Protect the receipt store from unrelated writes and restore it together with the business data.</p>
+<p>Use fixed, keyed mappings, disable schema evolution, DLQ, spooling, <code>delivery_guard</code> and the separate PostgreSQL <code>transaction_receipts</code> option. MongoDB requires one source event per batch. SQL Server and Oracle also support <code>preserve_transactions = true</code> to apply each complete source transaction as one batch, including changes to multiple tables. This fixes delivery boundaries across restarts.</p>
+<p>A worker must acquire a strictly newer ownership epoch. Each write checks that epoch and advances a single receipt in the destination transaction. On restart, only the current checkpoint or one subsequent batch is accepted. An identical replay of the saved batch skips the writes and advances the checkpoint. A different operation, destination, key, value or source position at that sequence stops the job. A lost epoch prevents later transactions from committing. SQL writers lock the receipt row, so an earlier transaction can finish before a newer claim takes effect. Restore the original mapping and investigate any mismatch before resuming. Never delete receipts to bypass this check.</p>
+<h2 id="guard-cdc-deliveries">Guard CDC deliveries</h2>
+<p>Upgrade management PostgreSQL to schema 11 first. Use these options in the managed job configuration. Each option defaults to false.</p>
+<pre><code class="language-toml"><span class="hljs-section">[jobs.engine]</span>
+<span class="hljs-attr">snapshot_mode</span> = <span class="hljs-string">&quot;cdc_only&quot;</span>
+<span class="hljs-attr">delivery_guard</span> = <span class="hljs-literal">true</span>
+<span class="hljs-attr">target_fencing</span> = <span class="hljs-literal">true</span>
+<span class="hljs-attr">catalog_guard</span> = <span class="hljs-literal">false</span>
+
+<span class="hljs-section">[jobs.target_options]</span>
+<span class="hljs-attr">auto_create_target</span> = <span class="hljs-literal">false</span>
+</code></pre>
+<p>With <code>delivery_guard</code>, a worker records a proposed checkpoint before sending each batch. It checks management ownership again before writing, disables engine retries, commits the checkpoint and removes the pending record together, then acknowledges the source. A crash or error leaves a durable block on restart, standby takeover and checkpoint reset, including when a later configuration disables the guard. Use pre-created targets, fixed mappings and no schema evolution, DLQ, transaction spooling or native receipts. Each pipeline needs its own stable ID. Stop all older binaries before rollout.</p>
+<p>For Couchbase, S3, Iceberg and Kafka, fencing uses this guarded handover. SQL Server, Oracle and MongoDB can also select this manual mode when native receipts are disabled. A request already submitted can still complete during a network partition. The next worker cannot begin delivery until the outstanding batch is reconciled. This mechanism cannot revoke an in-flight request, control driver retries, atomically roll back partial writes across destinations or protect against independent writers. Use destination-specific idempotency or deduplication when required. PostgreSQL additionally supports <a href="/DefneX/enterprise-controls/#fence-worker-writes">transactional epochs</a> and <a href="/DefneX/transaction-recovery/">native transaction receipts</a>.</p>
+<pre><code class="language-sh">defnex metadata delivery <span class="hljs-attr">--job</span> orders
+defnex metadata delivery <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--resolve</span> <span class="hljs-string">&quot;<span class="hljs-variable">$ID</span>&quot;</span> <span class="hljs-attr">--outcome</span> applied <span class="hljs-attr">--confirm-isolated</span>
+</code></pre>
+<p>First isolate the old worker and its connections, then inspect all effects between the last checkpoint and the proposed position. Use <code>applied</code> only after verifying the entire batch. Use <code>retry</code> only after confirming zero remaining effects. Reconcile partial effects before choosing either outcome. Both decisions require the current delivery ID and are audited. A retry releases the block without moving the checkpoint. An applied decision advances it. Restart the worker after resolution.</p>
+<h2 id="guard-schema-changes">Guard schema changes</h2>
+<p>Set <code>catalog_guard = true</code> for managed CDC between pre-provisioned PostgreSQL, SQL Server or Oracle tables with explicit namespaces and no schema evolution. This can be enabled independently of the delivery guard. First start records both catalogs. Matching revisions reuse that contract. A different catalog stops the worker before delivery. The check reads the mapped columns and primary key order at startup and before every batch. PostgreSQL includes defaults, generation, collation, constraints, index and trigger definitions. SQL Server and Oracle include connector-specific type and nullability information. Budget for catalog connections on both databases. Checks see changes visible to the database user at read time. Concurrent DDL can still race the write. The worker never applies DDL automatically.</p>
+<pre><code class="language-sh">defnex metadata catalog-review <span class="hljs-attr">--job</span> orders
+defnex metadata catalog-review <span class="hljs-attr">--job</span> orders <span class="hljs-attr">--approve</span> <span class="hljs-string">&quot;<span class="hljs-variable">$DIGEST</span>&quot;</span>
+</code></pre>
+<p>Compare the baseline and current catalog while the worker is stopped. Check data compatibility and migrations before approving. Approval checks the job, workspace version and both catalogs again, then records an audit event. An unresolved delivery blocks approval. The separate PostgreSQL transaction receipt schema check still applies.</p>
+<h2 id="fence-worker-writes">Fence worker writes</h2>
+<p>Use one management database and one unique pipeline ID per protected target. Stop all older workers before rollout. Install <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/deployment/postgres/worker-epochs.sql">worker-epochs.sql</a> in the <strong>target</strong> PostgreSQL database as its owner. For a dedicated worker role, grant the following access in addition to data-table permissions.</p>
+<pre><code class="language-sql"><span class="hljs-keyword">GRANT</span> USAGE <span class="hljs-keyword">ON</span> SCHEMA defnex_control <span class="hljs-keyword">TO</span> replicator_writer;
+<span class="hljs-keyword">GRANT</span> <span class="hljs-keyword">SELECT</span>, <span class="hljs-keyword">INSERT</span>, <span class="hljs-keyword">UPDATE</span> <span class="hljs-keyword">ON</span> defnex_control.worker_epochs <span class="hljs-keyword">TO</span> replicator_writer;
+</code></pre>
+<p>Set <code>target_fencing = true</code> under <code>[engine]</code> or <code>[jobs.engine]</code>. Disable automatic table creation, schema evolution and the DLQ. The UI disables table creation when saving a fenced job. Local checkpoint files cannot issue fencing tokens.</p>
+<p>A worker first claims its management run ID on the destination. The ID must be strictly newer. Before committing data, the worker rechecks management ownership and locks the matching epoch row in the same target transaction. Once a successor claims a higher epoch, the previous writer cannot commit. A writer already holding the epoch lock can finish before the new claim. A blocked claim times out in ten seconds. Use receipts separately for duplicate protection. Only writers running with fencing enabled participate.</p>
+<p>After a management restore, verify that the next run ID exceeds the stored target epoch. Keep workers stopped if the sequence has moved backwards. Reconcile both databases and recover the management sequence under change control. Never delete the epoch to force a restart.</p>
+<h2 id="oidc-sign-in-with-mandatory-mfa">OIDC sign-in with mandatory MFA</h2>
+<p>Expose the UI only through HTTPS. Register one confidential OpenID Connect client using the authorization code flow, <a href="https://www.rfc-editor.org/rfc/rfc7636.html">PKCE S256</a>, <code>client_secret_basic</code>, RS256 and the exact callback URL. Require MFA at the provider. The <a href="https://openid.net/specs/openid-connect-core-1_0.html">ID token</a> must contain the <a href="https://www.rfc-editor.org/rfc/rfc8176.html"><code>mfa</code> authentication method</a> in <code>amr</code>, one audience matching the client, a unique signing key ID and the requested nonce. Providers that report MFA only via <code>acr</code> require a different configuration at the provider.</p>
+<p>Supply these five values to the UI through a private secret. Run <code>defnex ui --auth-enabled</code>.</p>
+<div class="table-scroll" tabindex="0"><table><thead>
+<tr>
+<th>Variable</th>
+<th>Required value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>DEFNEX_OIDC_ISSUER</code></td>
+<td>Exact HTTPS issuer with OpenID discovery</td>
+</tr>
+<tr>
+<td><code>DEFNEX_OIDC_CLIENT_ID</code></td>
+<td>Registered client ID</td>
+</tr>
+<tr>
+<td><code>DEFNEX_OIDC_CLIENT_SECRET</code></td>
+<td>Confidential client secret</td>
+</tr>
+<tr>
+<td><code>DEFNEX_OIDC_REDIRECT_URI</code></td>
+<td>For example <code>https://console.example.org/api/auth/oidc/callback</code></td>
+</tr>
+<tr>
+<td><code>DEFNEX_UI_ROLES</code></td>
+<td>JSON using exact case-sensitive subject identifiers, e.g. <code>{&quot;oidc:123456&quot;:&quot;operator&quot;,&quot;oidc:789012&quot;:&quot;admin&quot;}</code></td>
+</tr>
+</tbody>
+</table></div><p>For Helm, use <code>controlPlane.auth.enabled=true</code>, <code>controlPlane.auth.oidcSecret=&lt;dedicated-secret-name&gt;</code> and one UI replica. The chart injects only these keys into the UI container. Keep the secret separate from worker and workspace credentials. Set a fresh session key when changing issuer or rolling back login policy. A configured <code>DEFNEX_SESSION_SECRET</code> must contain at least 32 bytes. Omitting it generates a new key on each restart.</p>
+<p>The UI verifies discovery at startup and retrieves signing keys from the discovered HTTPS JWKS endpoint during login. Discovery and endpoint URLs must have no query, fragment or embedded credentials. Configure the ingress to omit callback query parameters from access logs. Single-use sign-in state is bound to the browser by a secure cookie, held in memory for five minutes and limited to 1,024 outstanding requests. Restarting the UI clears pending logins.</p>
+<p>In OIDC mode local and LDAP logins and earlier password sessions are rejected. Only explicitly assigned subjects can sign in. Sessions expire after at most 15 minutes or at ID token expiry, whichever comes first. Sign-out revokes the console session and clears the cookie. <a href="/DefneX/console-security/#session-revocation">Administrators can also revoke active sessions</a>. The provider session may remain active. MFA enrollment and challenges are handled by the identity provider.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/enterprise-controls.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/transaction-recovery/"><small>← Previous</small>Transactions and dead letters</a><a href="/DefneX/troubleshooting/"><small>Next →</small>Troubleshooting</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#relational-transactions">Relational transactions</a>
+<a class="h2" href="#compare-mapped-content">Compare mapped content</a>
+<a class="h2" href="#online-postgresql-comparison">Online PostgreSQL comparison</a>
+<a class="h3" href="#verify-a-recent-source-snapshot">Verify a recent source snapshot</a>
+<a class="h2" href="#native-destination-receipts">Native destination receipts</a>
+<a class="h2" href="#guard-cdc-deliveries">Guard CDC deliveries</a>
+<a class="h2" href="#guard-schema-changes">Guard schema changes</a>
+<a class="h2" href="#fence-worker-writes">Fence worker writes</a>
+<a class="h2" href="#oidc-sign-in-with-mandatory-mfa">OIDC sign-in with mandatory MFA</a></aside>
+</div></body></html>

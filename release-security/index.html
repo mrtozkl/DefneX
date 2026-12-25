@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en" data-root="/DefneX/">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Release security | DefneX documentation</title>
+<meta name="description" content="Check software bills of materials, security scans and release signatures.">
+<link rel="canonical" href="https://mrtozkl.github.io/DefneX/release-security/">
+<link rel="icon" href="/DefneX/assets/mark.svg" type="image/svg+xml">
+<meta property="og:type" content="article">
+<meta property="og:site_name" content="DefneX">
+<meta property="og:title" content="Release security | DefneX documentation">
+<meta property="og:description" content="Check software bills of materials, security scans and release signatures.">
+<meta property="og:url" content="https://mrtozkl.github.io/DefneX/release-security/">
+<meta property="og:image" content="https://mrtozkl.github.io/DefneX/assets/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="DefneX captures changes across databases, streams and data lakes with Rust.">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"TechArticle","name":"Release security","description":"Check software bills of materials, security scans and release signatures.","url":"https://mrtozkl.github.io/DefneX/release-security/","inLanguage":"en","about":{"@type":"SoftwareSourceCode","name":"DefneX","codeRepository":"https://github.com/mrtozkl/DefneX","programmingLanguage":"Rust"}}</script>
+<script>try{document.documentElement.dataset.theme=localStorage.getItem('defnex-theme')||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}catch{}</script>
+<link rel="stylesheet" href="/DefneX/assets/site.css">
+<script defer src="/DefneX/assets/site.js"></script>
+</head>
+<body><a class="skip" href="#main">Skip to content</a>
+  <header><div class="bar">
+    <button id="menu" aria-label="Open navigation" aria-controls="nav" aria-expanded="false"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+    <a class="brand" href="/DefneX/"><img src="/DefneX/assets/mark.svg" width="34" height="34" alt="">DefneX</a>
+    <span class="docs">Docs</span>
+    <a class="edition" href="https://github.com/mrtozkl/DefneX/tree/ff2622effbe9176ee858ec1e6caf9b51acf9d14b" title="View the documented revision on GitHub">Development <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <button id="search" aria-label="Search documentation"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><span>Search documentation</span><kbd>Ctrl K</kbd></button>
+    <button id="theme" aria-label="Switch color theme" title="Switch color theme"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 13A9 9 0 1 1 11 3a7 7 0 0 0 10 10Z"/></svg><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 12a5 5 0 1 1-10 0 5 5 0 0 1 10 0ZM12 2v2M12 20v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg></button>
+    <a class="repo" href="https://github.com/mrtozkl/DefneX">GitHub <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+  </div></header>
+  <dialog aria-label="Search documentation">
+    <div class="query"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0ZM15 15l6 6"/></svg><input type="search" aria-label="Search pages" placeholder="Search pages and sections" autocomplete="off"><button aria-label="Close search"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
+    <p id="status" role="status"></p><div id="results"></div>
+  </dialog>
+<div class="shell">
+<nav aria-label="Documentation" id="nav"><a href="/DefneX/">Overview</a>
+<h2>Get started</h2><a href="/DefneX/quickstart/">PostgreSQL quickstart</a>
+<a href="/DefneX/architecture/">Architecture</a>
+<a href="/DefneX/console/">Web console</a>
+<h2>Build pipelines</h2><a href="/DefneX/connectors/">Connectors</a>
+<a href="/DefneX/pipeline-operations/">Pipeline operations</a>
+<a href="/DefneX/synthetic-data/">Synthetic data</a>
+<a href="/DefneX/cli/">CLI reference</a>
+<h2>Data integrity</h2><a href="/DefneX/recovery/">Restart and initial copy</a>
+<a href="/DefneX/transaction-recovery/">Transactions and dead letters</a>
+<a href="/DefneX/enterprise-controls/">Delivery controls</a>
+<a href="/DefneX/troubleshooting/">Troubleshooting</a>
+<h2>Deploy and operate</h2><a href="/DefneX/management/">Management PostgreSQL</a>
+<a href="/DefneX/metadata-deployment/">Docker and Helm</a>
+<a href="/DefneX/metadata-operations/">Workers and log retention</a>
+<a href="/DefneX/observability/">Monitoring and alerts</a>
+<a href="/DefneX/metadata-backup/">Backup and restore</a>
+<a href="/DefneX/metadata-resilience/">Failover and recovery</a>
+<a href="/DefneX/upgrades/">Upgrades</a>
+<h2>Security and access</h2><a href="/DefneX/permissions/">Roles and permissions</a>
+<a href="/DefneX/console-security/">Sessions and secrets</a>
+<a href="/DefneX/siem/">Audit forwarding</a>
+<a href="/DefneX/release-security/" aria-current="page">Release security</a>
+<h2>Project</h2><a href="/DefneX/development/">Build and test</a>
+<a href="/DefneX/clean-install/">Clean installation</a>
+<a href="/DefneX/initial-copy-tests/">Initial copy tests</a>
+<a href="/DefneX/maintainers/">Maintainer guide</a></nav>
+<main id="main"><div class="crumb"><a href="/DefneX/">Docs</a><span>/</span>Security and access</div>
+    <article><h1 id="release-security">Release security</h1>
+<h2 id="what-ci-checks">What CI checks</h2>
+<p>The <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/.github/workflows/ci.yml">CI workflow</a> runs <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/scripts/scan-release.sh">scan-release.sh</a> on pull requests, merges, pushes to main, version tags and manual runs. It verifies the pinned scanner download, scans the <a href="https://trivy.dev/docs/latest/coverage/language/rust/">Rust lockfile</a>, builds the application with <code>cargo build --locked</code>, exports the runtime image and scans the exported image. The two <a href="https://trivy.dev/docs/latest/supply-chain/sbom/">CycloneDX inventories</a> cover Cargo packages and the runtime filesystem separately. This includes the dependency tree even when the binary does not expose library metadata. The optional backup and PITR images are outside this release package.</p>
+<p>Download the <strong>security-reports</strong> workflow artifact to inspect all findings, including issues with no available fix. The CI gate fails on scanner errors, empty inventories or a HIGH or CRITICAL finding with a known fix. Review open findings separately before promoting a build. Never use an empty report from a failed scan as evidence of a clean build. Review the pinned runtime digest and scanner versions regularly.</p>
+<p>To reproduce on Linux, install Docker, Bash, jq and the Trivy version specified in CI, then run <code>bash scripts/scan-release.sh</code>. Internet access is needed to fetch tool databases, container layers and Rust packages on a cold machine. The script disables scanner telemetry. It writes reports and the exact image archive under <code>target/security</code>. The default application image runs as UID and GID 10001 without a shell. Use the binary entry point directly and give mounted data directories the appropriate write permissions.</p>
+<h2 id="signed-artifacts">Signed artifacts</h2>
+<p>Protect version tag creation and changes to the workflow. An authorized push of a release tag such as <code>v1.2.3</code> runs all checks and packages the scanned Docker archive, the Linux AMD64 executable from that same image and the two inventories. A separate job with GitHub OIDC access verifies the transferred checksums, <a href="https://docs.sigstore.dev/cosign/signing/signing_with_blobs/">signs the checksum file with Cosign</a> and checks the signature against the workflow identity before uploading the versioned artifact. The signing job does not execute repository code. Its keyless signature uses public Sigstore services, so consider repository and workflow identity disclosure before using release tags in private installations.</p>
+<p>Only the <strong>defnex-vX.Y.Z-linux-amd64</strong> artifact contains the signed release. It is stored with the Actions run. Preserve it in the approved release repository according to local retention rules. Creating a tag does not publish an image to a registry or create a public GitHub Release.</p>
+<p>Extract the artifact to a clean directory. Set the expected tag and repository from a trusted release announcement. Use Cosign 3 and GNU coreutils to verify the bundle and all four payloads before extracting the executable or loading the image.</p>
+<pre><code class="language-bash"><span class="hljs-built_in">set</span> <span class="hljs-attr">-euo</span> pipefail
+repo=OWNER/REPOSITORY
+tag=v1.2.3
+cosign verify-blob \
+  <span class="hljs-attr">--certificate-identity</span> <span class="hljs-string">&quot;https://github.com/<span class="hljs-variable">$repo</span>/.github/workflows/ci.yml@refs/tags/<span class="hljs-variable">$tag</span>&quot;</span> \
+  <span class="hljs-attr">--certificate-oidc-issuer</span> https://token.actions.githubusercontent.com \
+  <span class="hljs-attr">--bundle</span> SHA256SUMS.sigstore.json SHA256SUMS
+<span class="hljs-built_in">sha256sum</span> defnex-linux-amd64.tar.gz image.tar.gz cargo.cdx.json image.cdx.json | cmp - SHA256SUMS
+</code></pre>
+<p>If either verification fails, quarantine the downloaded package. Pull requests and branch builds do not receive signing permissions. A local test key can test file signing and verification, but only an authorized tagged run can validate the workflow's OIDC identity.</p>
+</article>
+    <div class="revision"><a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/docs/release-security.md">View source <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a>
+    <a href="https://github.com/mrtozkl/DefneX/issues/new/choose">Report an issue <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17 17 7M7 7h10v10"/></svg></a></div>
+    <nav class="pages" aria-label="Adjacent pages"><a href="/DefneX/siem/"><small>← Previous</small>Audit forwarding</a><a href="/DefneX/development/"><small>Next →</small>Build and test</a></nav>
+<footer>DefneX documentation · Development build · <a href="https://github.com/mrtozkl/DefneX/blob/ff2622effbe9176ee858ec1e6caf9b51acf9d14b/CONTRIBUTING.md">Contribute</a></footer>
+</main>
+<aside><strong>On this page</strong><a class="h2" href="#what-ci-checks">What CI checks</a>
+<a class="h2" href="#signed-artifacts">Signed artifacts</a></aside>
+</div></body></html>
