@@ -8,7 +8,7 @@
 - [x] Harici PostgreSQL seçeneği, varsayılan TLS doğrulaması ve sürümlü şema geçişlerini ekle. Veritabanına erişilemiyorsa dosyaya sessizce geçme.
 - [x] UI ve CLI worker için ortak pipeline kaydı, çalışma geçmişi ve kalıcı checkpoint tut. Checkpoint kaydından önce kaynağa ACK gönderme.
 - [x] Aynı işi eşzamanlı başlatmayı ve çalışan işin checkpoint'ini sıfırlamayı engelle. Kopan yönetim bağlantısında işi durdur.
-- [x] Eski dosya kurulumlarını koru. Dosya checkpoint'ini doğrulayarak bir kez içe aktar. [Geçiş ve geri dönüş adımlarını](README.md#migrate-file-checkpoints) belgele.
+- [x] Eski dosya kurulumlarını koru. Dosya checkpoint'ini doğrulayarak bir kez içe aktar. [Geçiş ve geri dönüş adımlarını](docs/management.md#migrate-file-checkpoints) belgele.
 - [x] Gerçek PostgreSQL ile yeniden başlatma, eşzamanlı sahiplik, bozuk checkpoint ve bağlantı kaybını test et. CI'a zorunlu canlı test ekle.
 - [x] Workspace, bağlantı referansları ve mapping sürümlerini merkezi depoya taşı. Sırları ayrı tut. Eşzamanlı düzenleme çakışmalarını reddet.
 - [x] [Sürüm geçmişi ve geri alma](docs/metadata-operations.md) işlemlerini panel ve CLI'a ekle. Geri alırken mevcut checkpoint'i koru.
@@ -34,7 +34,7 @@
 
 - [x] PostgreSQL pgoutput TRUNCATE mesajında işi durdur ve önceki checkpoint'i koru.
 - [x] İlk checkpoint öncesinde PostgreSQL slotunda biriken işlemleri aktar. Yanlış veya kayıp slotla devam etmeyi reddet. [Gerçek PostgreSQL testi](scripts/check-pg-transactions.py) ekle.
-- [x] [PostgreSQL pgoutput → PostgreSQL işlem bütünlüğü](README.md#preserve-postgresql-transactions) seçeneğini ekle. Hedefte geri almayı, yeniden başlatmayı, eksik COMMIT ve boyut sınırında durmayı test et.
+- [x] [PostgreSQL pgoutput → PostgreSQL işlem bütünlüğü](docs/recovery.md#preserve-postgresql-transactions) seçeneğini ekle. Hedefte geri almayı, yeniden başlatmayı, eksik COMMIT ve boyut sınırında durmayı test et.
 - [x] PostgreSQL kaynak işlemlerini [sınırlı ve şifreli disk tamponundan](docs/transaction-recovery.md) tek hedef işlemiyle uygula. Kota aşımını, geçici dosya temizliğini ve hata durumunda geri almayı doğrula.
 - [x] [İşlem modunu](docs/enterprise-controls.md#relational-transactions) PostgreSQL, SQL Server ve Oracle arasındaki ilişkisel aktarımlara genişlet. Oracle XID ve SQL Server commit LSN sınırlarını protokol testleriyle doğrula.
 - [x] PostgreSQL kaynağından SQL Server 2022 Developer ve Oracle Free 23.9 hedeflerine çok tablolu işlem aktarımını, kısıt hatasında geri almayı ve yeniden başlatmayı yerel veritabanlarında doğrula.

@@ -2,7 +2,7 @@
 
 Use a dedicated PostgreSQL database for each independent DefneX installation. Give the UI and all workers for that installation the same connection settings. Keep source and target database credentials separate. Back up the database, local secrets, audit fallback and dead letter queues. Review [versioned workspaces and worker management](metadata-operations.md) before upgrading.
 
-**Before changing an existing installation**, stop all writers and save the current workspace, secrets and checkpoints. Follow the [metadata migration instructions](../README.md#migrate-file-checkpoints) before starting any workers. Keep the same pipeline IDs. The standalone Helm default leaves PostgreSQL disabled.
+**Before changing an existing installation**, stop all writers and save the current workspace, secrets and checkpoints. Follow the [metadata migration instructions](management.md#migrate-file-checkpoints) before starting any workers. Keep the same pipeline IDs. The standalone Helm default leaves PostgreSQL disabled.
 
 For physical recovery, follow the [WAL archiving, PITR and high availability guide](metadata-resilience.md). It covers the Compose overlay and the separate CloudNativePG release.
 

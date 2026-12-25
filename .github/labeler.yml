@@ -18,7 +18,7 @@ area/deployment:
       - any-glob-to-any-file: ['charts/**', 'Dockerfile', '.dockerignore']
 area/docs:
   - changed-files:
-      - any-glob-to-any-file: ['*.md', 'docs/**']
+      - any-glob-to-any-file: ['*.md', 'docs/**', 'website/**']
 area/automation:
   - changed-files:
       - any-glob-to-any-file: '.github/**'

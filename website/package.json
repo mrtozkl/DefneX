@@ -1,0 +1,20 @@
+{
+  "name": "defnex-docs",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --check site.js && node build.mjs"
+  },
+  "dependencies": {
+    "github-slugger": "2.0.0",
+    "highlight.js": "11.13.0",
+    "markdown-it": "15.2.1"
+  },
+  "devDependencies": {
+    "playwright-core": "1.66.0"
+  }
+}

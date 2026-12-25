@@ -1,6 +1,6 @@
 # Upgrading DefneX
 
-When using [management PostgreSQL](../README.md#management-postgresql), back up the dedicated database separately with all writers stopped. Verify each central cursor with `defnex metadata checkpoint --job JOB_ID`. The offline check below covers local files only and may see stale pre-migration files. Follow the [checkpoint migration and rollback procedure](../README.md#migrate-file-checkpoints) when switching storage backends.
+When using [management PostgreSQL](management.md), back up the dedicated database separately with all writers stopped. Verify each central cursor with `defnex metadata checkpoint --job JOB_ID`. The offline check below covers local files only and may see stale pre-migration files. Follow the [checkpoint migration and rollback procedure](management.md#migrate-file-checkpoints) when switching storage backends.
 
 A replacement binary can only reuse files that survive the replacement. Keep the service working directory, configuration path, job IDs, checkpoint paths, environment and mounts stable. Keep the old binary or image digest until the new version has passed the checks below.
 
@@ -22,7 +22,7 @@ For a standalone worker, use `--config /etc/defnex/pipeline.toml` in place of `-
 
 The command reads local configuration, resolves references and validates the selected cursor's schema, checksum, pipeline ID and engine. It compares PostgreSQL slots, Kafka topics and S3 buckets where recorded. A missing primary can use a valid `.bak`. A corrupt primary fails preflight so an operator can assess replay before rollout. A future primary schema blocks normal startup of the affected pipeline even if a previous backup is readable. Never reset a checkpoint as part of an upgrade.
 
-No database connection is made. The check cannot establish source log retention, target schema compatibility, replay safety, or that the source behind a host name has stayed the same. Review the [source-specific recovery notes](../README.md#initial-copy-and-recovery) before moving older S3 or Iceberg cursors.
+No database connection is made. The check cannot establish source log retention, target schema compatibility, replay safety, or that the source behind a host name has stayed the same. Review the [source-specific recovery notes](recovery.md#initial-copy-and-recovery) before moving older S3 or Iceberg cursors.
 
 ## What is preserved
 

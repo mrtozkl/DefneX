@@ -1,4 +1,4 @@
-# Contributing to Defnex
+# Contributing to DefneX
 
 For a new connector, a checkpoint format change or a large refactor, [open a proposal](https://github.com/mrtozkl/DefneX/issues/new/choose) first. Describe the source and destination, the expected event sequence and the smallest useful change. Small fixes and documentation edits can go straight to a pull request.
 
@@ -22,7 +22,11 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --locked
 
 CI checks whitespace and runs rustfmt on each added or modified Rust file. Some untouched files still use older formatting. Check a file with `rustfmt --edition 2021 --config skip_children=true --check crates/replicator-cli/src/main.rs`. Omit `--check` to format it.
 
-For deployment changes run `helm lint --strict charts/defnex` and `docker compose -f docker-compose.test.yml config --quiet`. For S3 changes run the [live restart test](README.md#testing--benchmarks) against a disposable bucket. Look for `mode=LIVE` in its output. The standard test run uses a harness when the endpoint is unset.
+For deployment changes run `helm lint --strict charts/defnex` and `docker compose -f docker-compose.test.yml config --quiet`. For S3 changes run the [live restart test](docs/development.md#testing--benchmarks) against a disposable bucket. Look for `mode=LIVE` in its output. The standard test run uses a harness when the endpoint is unset.
+
+## Documentation changes
+
+Edit the source under [docs](docs/index.md). Register a new guide in the index and run the [site checks](website/README.md) before review. Include the expected output of a new tutorial and test its commands with disposable data.
 
 ## Request review
 
