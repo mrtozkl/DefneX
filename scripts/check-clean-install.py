@@ -882,6 +882,21 @@ key_columns=["id"]
     sql("DELETE FROM check_b WHERE id=5")
     assert check("--restart")["summary"]["matched"] is True
     before = len(check("--history"))
+    if os.name == "posix":
+        # Hold the third scheduled insert so SIGTERM arrives during a scan,
+        # after at least one polling interval and outside the timer wait.
+        sql(
+            f"""CREATE FUNCTION delay_report() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF (SELECT count(*) FROM defnex.reconcile_reports) = {before + 2} THEN
+        PERFORM pg_sleep(5);
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER delay_report BEFORE INSERT ON defnex.reconcile_reports
+FOR EACH ROW EXECUTE FUNCTION delay_report();""",
+            db,
+        )
     proc = sp.Popen(
         [binary, *command, "--limit", "2", "--every-seconds", "1"],
         cwd=tmp,
@@ -890,9 +905,27 @@ key_columns=["id"]
     )
     try:
         wait(lambda: int(sql("SELECT count(*) FROM defnex.reconcile_reports", db)) >= before + 2, 20)
+        if os.name == "posix":
+            wait(
+                lambda: sql(
+                    """SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                    WHERE datname=current_database() AND wait_event='PgSleep'
+                    AND query LIKE '%INSERT INTO defnex.reconcile_reports%')""",
+                    db,
+                )
+                == "t",
+                15,
+            )
     finally:
         proc.terminate()
-        proc.wait(timeout=15)
+        try:
+            proc.wait(timeout=15)
+        except sp.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+            raise
+    if os.name == "posix":
+        assert proc.returncode == 0, "scheduled reconciliation failed to shut down cleanly"
     assert all(item["state"] == "matched" for item in check("--history")[:2])
     print(
         "Incremental reports, schedule, stale/repeated approval refusal and transactional repair passed",

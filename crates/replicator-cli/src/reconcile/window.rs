@@ -292,17 +292,24 @@ pub(crate) async fn run(db: &MetadataConfig, mut args: Window) -> Result<()> {
         println!("{}", json!(reports));
         return Ok(());
     }
-    loop {
+    let Some(delay) = args.every_seconds else {
         println!("{}", scan(db, &args).await?);
-        let Some(delay) = args.every_seconds else {
-            return Ok(());
-        };
-        args.restart = false;
-        args.after = None;
-        tokio::select! {
-            _=tokio::time::sleep(Duration::from_secs(delay))=>(),
-            signal=crate::shutdown_signal()=>{signal?;return Ok(())}
+        return Ok(());
+    };
+    // Scheduled checks are read-only on the business tables. Keep a single
+    // signal listener alive during both scans and sleeps. Repairs are one-shot.
+    let scheduled = async {
+        loop {
+            println!("{}", scan(db, &args).await?);
+            args.restart = false;
+            args.after = None;
+            tokio::time::sleep(Duration::from_secs(delay)).await;
         }
+    };
+    tokio::select! {
+        biased;
+        signal = crate::shutdown_signal() => signal.map_err(Into::into),
+        result = scheduled => result,
     }
 }
 
