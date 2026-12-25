@@ -554,7 +554,7 @@ def metadata_link(port):
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            yield str(server.server_address[1]), cut
+            yield str(server.server_address[1]), cut, done
         finally:
             done.set()
             server.shutdown()
@@ -683,7 +683,7 @@ BEGIN IF NEW.id=5 THEN PERFORM pg_sleep(3); END IF; RETURN NEW; END $$;
 CREATE TRIGGER guard_wait BEFORE INSERT ON guard_dst FOR EACH ROW EXECUTE FUNCTION guard_delay();"""
     )
     check(*catalog, "--approve", json.loads(check(*catalog))["digest"])
-    with metadata_link(pg_port) as (port, cut):
+    with metadata_link(pg_port) as (port, cut, release):
         worker = sp.Popen(
             [binary, *run[:-1]],
             cwd=tmp,
@@ -719,8 +719,16 @@ CREATE TRIGGER guard_wait BEFORE INSERT ON guard_dst FOR EACH ROW EXECUTE FUNCTI
             check(*run, ok=False)
             assert sql("SELECT count(*) FROM guard_writes") == "5"
         finally:
+            # Stop withholding FIN before waiting for the worker. Otherwise
+            # graceful shutdown waits for the relay that this block owns.
+            release.set()
             worker.terminate()
-            worker.wait(timeout=15)
+            try:
+                worker.wait(timeout=15)
+            except sp.TimeoutExpired:
+                worker.kill()
+                worker.wait(timeout=5)
+                raise
     pending = json.loads(check(*inspect))
     check(
         *inspect, "--resolve", str(pending["delivery_id"]), "--outcome", "applied", "--confirm-isolated"
