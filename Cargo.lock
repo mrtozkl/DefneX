@@ -2581,7 +2581,7 @@ dependencies = [
  "chrono",
  "clap",
  "flate2",
- "getrandom 0.3.4",
+ "getrandom 0.4.4",
  "hex",
  "hmac 0.13.0",
  "ipnet",
