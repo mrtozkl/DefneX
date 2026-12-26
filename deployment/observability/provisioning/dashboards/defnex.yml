@@ -1,0 +1,9 @@
+apiVersion: 1
+providers:
+  - name: DefneX
+    folder: DefneX
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    options:
+      path: /etc/defnex/dashboards

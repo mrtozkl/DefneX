@@ -52,6 +52,22 @@ impl MongoOplogSource {
 
 #[async_trait]
 impl CdcSourceReader for MongoOplogSource {
+    fn snapshot_identity(&self) -> Result<String> {
+        let cfg = &self.config;
+        let uri = mongodb::options::ConnectionString::parse(&cfg.uri)
+            .map_err(|_| ReplicatorError::config("invalid MongoDB snapshot source"))?;
+        Ok(serde_json::to_string(&(
+            "mongodb",
+            format!("{:?}", uri.host_info),
+            uri.replica_set,
+            uri.direct_connection,
+            uri.default_database,
+            uri.credential.map(|c| c.username),
+            &cfg.database,
+            &cfg.collections,
+        ))?)
+    }
+
     fn engine(&self) -> EngineKind {
         EngineKind::MongoDb
     }

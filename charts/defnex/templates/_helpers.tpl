@@ -35,3 +35,67 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-secrets" (include "defnex.fullname" .) -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "defnex.metadataName" -}}
+{{- printf "%s-metadata-pg" (include "defnex.fullname" . | trunc 51 | trimSuffix "-") -}}
+{{- end -}}
+
+{{- define "defnex.metadataEnv" -}}
+{{- $pg := .Values.metadataPostgres | default dict -}}
+{{- $bundled := eq $pg.mode "bundled" -}}
+{{- if or $bundled (eq $pg.mode "external") -}}
+- name: DEFNEX_METADATA_HOST
+  value: {{ if $bundled }}{{ include "defnex.metadataName" . | quote }}{{ else }}{{ required "metadataPostgres.external.host is required" $pg.external.host | quote }}{{ end }}
+- name: DEFNEX_METADATA_PORT
+  value: {{ if $bundled }}"5432"{{ else }}{{ $pg.external.port | quote }}{{ end }}
+- name: DEFNEX_METADATA_DATABASE
+  value: {{ if $bundled }}"defnex"{{ else }}{{ $pg.external.database | quote }}{{ end }}
+- name: DEFNEX_METADATA_USER
+  value: {{ if $bundled }}"defnex"{{ else }}{{ $pg.external.user | quote }}{{ end }}
+- name: DEFNEX_METADATA_TLS
+  value: {{ if $bundled }}"false"{{ else }}{{ $pg.external.tls | quote }}{{ end }}
+- name: DEFNEX_METADATA_PASSWORD
+  valueFrom:
+    secretKeyRef:
+      name: {{ $pg.existingSecret | quote }}
+      key: {{ if or $bundled (eq (default "app-password" $pg.external.passwordKey) "app-password") }}app-password{{ else }}{{ $pg.external.passwordKey | quote }}{{ end }}
+{{- if and (not $bundled) $pg.external.caSecret }}
+- name: DEFNEX_METADATA_CA_FILE
+  value: /etc/defnex/metadata/ca.crt
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{- define "defnex.pgRefreshEnv" -}}
+{{- $seconds := toString .Values.pgPasswordRefreshSeconds -}}
+{{- if or (not (regexMatch "^[0-9]{1,5}$" $seconds)) (gt (int $seconds) 86400) -}}
+{{- fail "pgPasswordRefreshSeconds must be 0 through 86400" -}}
+{{- end -}}
+{{- if and (ne (int $seconds) 0) (not (has .Values.metadataPostgres.mode (list "external" "bundled"))) -}}
+{{- fail "pgPasswordRefreshSeconds requires managed PostgreSQL" -}}
+{{- end -}}
+- name: DEFNEX_PG_PASSWORD_REFRESH_SECONDS
+  value: {{ $seconds | quote }}
+{{- end -}}
+
+{{- define "defnex.credentialEnv" -}}
+{{- $ctx := .root -}}
+{{- if not (has $ctx.Values.metadataPostgres.mode (list "external" "bundled")) }}
+{{- fail "credentialSecret requires managed PostgreSQL" }}
+{{- end }}
+{{- if has .name (list (include "defnex.secretName" $ctx) $ctx.Values.metadataPostgres.existingSecret $ctx.Values.controlPlane.auth.oidcSecret $ctx.Values.controlPlane.auth.passwordSecret $ctx.Values.controlPlane.auth.scopesSecret $ctx.Values.controlPlane.auth.sessionSecret $ctx.Values.archiveS3.existingSecret $ctx.Values.metadataBackup.existingSecret $ctx.Values.dlqKeySecret) }}
+{{- fail "Use a dedicated credentialSecret" }}
+{{- end }}
+{{- range $key := list "DEFNEX_SECRET_BINDINGS" "DEFNEX_VAULT_ADDR" "DEFNEX_VAULT_CA_FILE" "DEFNEX_AWS_AGENT_PORT" }}
+- name: {{ $key }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ $.name | quote }}
+      key: {{ $key }}
+      optional: {{ ne $key "DEFNEX_SECRET_BINDINGS" }}
+{{- end }}
+- name: DEFNEX_VAULT_TOKEN_FILE
+  value: /etc/defnex/providers/vault-token
+- name: DEFNEX_AWS_AGENT_TOKEN_FILE
+  value: /etc/defnex/providers/aws-agent-token
+{{- end -}}

@@ -1,0 +1,192 @@
+{{- $backup := .Values.metadataBackup | default dict -}}
+{{- $pg := .Values.metadataPostgres | default dict -}}
+{{- $archive := .Values.archiveS3 | default dict -}}
+{{- if not .Values.existingSecret }}
+{{- range $key, $_ := .Values.secrets }}
+{{- if hasPrefix "DEFNEX_RECOVERY_" $key }}
+{{- fail "Use metadataBackup.agent.recoverySecret for recovery credentials" }}
+{{- end }}
+{{- if hasPrefix "DEFNEX_BACKUP_S3_" $key }}
+{{- fail "Workspace secrets reach workers. Use metadataBackup.existingSecret for backup credentials" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $backup.agent.enabled (not $backup.enabled) }}
+{{- fail "The backup agent requires metadataBackup.enabled" }}
+{{- end }}
+{{- if $backup.enabled }}
+{{- if not (has $pg.mode (list "bundled" "external")) }}
+{{- fail "metadataBackup requires metadataPostgres.mode=bundled or external" }}
+{{- end }}
+{{- $secret := required "metadataBackup.existingSecret is required" $backup.existingSecret }}
+{{- if has $secret (list (include "defnex.secretName" .) $pg.existingSecret .Values.controlPlane.auth.passwordSecret $archive.existingSecret) }}
+{{- fail "Use a dedicated metadataBackup.existingSecret separate from other credentials" }}
+{{- end }}
+{{- $recovery := $backup.agent.recoverySecret }}
+{{- if and $recovery (has $recovery (list $secret (include "defnex.secretName" .) $pg.existingSecret .Values.controlPlane.auth.passwordSecret $archive.existingSecret)) }}
+{{- fail "Use a dedicated metadataBackup.agent.recoverySecret" }}
+{{- end }}
+{{- if and $backup.agent.caSecret (not $recovery) }}
+{{- fail "The recovery CA requires metadataBackup.agent.recoverySecret" }}
+{{- end }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ include "defnex.fullname" . | trunc 36 | trimSuffix "-" }}-metadata-backup
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  schedule: {{ required "metadataBackup.schedule is required" $backup.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      backoffLimit: 2
+      template:
+        metadata:
+          labels:
+            {{- include "defnex.selectorLabels" . | nindent 12 }}
+            app.kubernetes.io/component: backup
+        spec:
+          {{- include "defnex.backupPod" (dict "root" . "agent" false) | nindent 10 }}
+{{- if $backup.agent.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "defnex.fullname" . | trunc 42 | trimSuffix "-" }}-backup-agent
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+    app.kubernetes.io/component: backup
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "defnex.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: backup
+      defnex.io/backup-role: agent
+  template:
+    metadata:
+      labels:
+        {{- include "defnex.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: backup
+        defnex.io/backup-role: agent
+    spec:
+      {{- include "defnex.backupPod" (dict "root" . "agent" true) | nindent 6 }}
+{{- end }}
+{{- end }}
+
+{{- define "defnex.backupPod" -}}
+{{- $agent := .agent -}}
+{{- with .root -}}
+{{- $backup := .Values.metadataBackup -}}
+{{- $pg := .Values.metadataPostgres -}}
+{{- $metadataCA := and (eq $pg.mode "external") $pg.external.caSecret -}}
+{{- $secret := $backup.existingSecret -}}
+{{- $recovery := and $agent $backup.agent.recoverySecret -}}
+enableServiceLinks: false
+automountServiceAccountToken: false
+restartPolicy: {{ ternary "Always" "Never" $agent }}
+securityContext:
+  fsGroup: 10001
+  runAsNonRoot: true
+  runAsUser: 10001
+  seccompProfile:
+    type: RuntimeDefault
+containers:
+  - name: backup
+    image: {{ required "metadataBackup.image must include the PostgreSQL client tools" $backup.image | quote }}
+    imagePullPolicy: {{ .Values.image.pullPolicy }}
+    args: ["metadata", "backup", {{ ternary "serve" "run" $agent | quote }}]
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: ["ALL"]
+    resources:
+      {{- toYaml $backup.resources | nindent 6 }}
+    env:
+      {{- include "defnex.metadataEnv" . | nindent 6 }}
+      {{- $required := list "BUCKET" "ACCESS_KEY_ID" "SECRET_ACCESS_KEY" }}
+      {{- range $key := concat $required (list "SESSION_TOKEN" "REGION" "PREFIX" "ENDPOINT" "PATH_STYLE") }}
+      - name: DEFNEX_BACKUP_S3_{{ $key }}
+        valueFrom:
+          secretKeyRef:
+            name: {{ $secret | quote }}
+            key: DEFNEX_BACKUP_S3_{{ $key }}
+            optional: {{ not (has $key $required) }}
+      {{- end }}
+      {{- if $backup.caSecret }}
+      - name: DEFNEX_BACKUP_S3_CA_FILE
+        value: /etc/defnex/backup/ca.crt
+      {{- end }}
+      {{- if $recovery }}
+      {{- $requiredRecovery := list "HOST" "USER" "DATABASE" "PASSWORD" }}
+      {{- range $key := concat $requiredRecovery (list "PORT") }}
+      - name: DEFNEX_RECOVERY_{{ $key }}
+        valueFrom:
+          secretKeyRef:
+            name: {{ $recovery | quote }}
+            key: DEFNEX_RECOVERY_{{ $key }}
+            optional: {{ not (has $key $requiredRecovery) }}
+      {{- end }}
+      - name: DEFNEX_RECOVERY_TLS
+        value: "true"
+      {{- if $backup.agent.caSecret }}
+      - name: DEFNEX_RECOVERY_CA_FILE
+        value: /etc/defnex/recovery/ca.crt
+      {{- end }}
+      {{- end }}
+    volumeMounts:
+      {{- if and $recovery $backup.agent.caSecret }}
+      - name: recovery-ca
+        mountPath: /etc/defnex/recovery
+        readOnly: true
+      {{- end }}
+      - name: scratch
+        mountPath: /tmp
+      {{- if $backup.caSecret }}
+      - name: backup-ca
+        mountPath: /etc/defnex/backup
+        readOnly: true
+      {{- end }}
+      {{- if $metadataCA }}
+      - name: metadata-ca
+        mountPath: /etc/defnex/metadata
+        readOnly: true
+      {{- end }}
+volumes:
+  {{- if and $recovery $backup.agent.caSecret }}
+  - name: recovery-ca
+    secret:
+      secretName: {{ $backup.agent.caSecret | quote }}
+      items:
+        - key: ca.crt
+          path: ca.crt
+  {{- end }}
+  - name: scratch
+    emptyDir:
+      sizeLimit: {{ required "metadataBackup.scratchSize is required" $backup.scratchSize | quote }}
+  {{- if $backup.caSecret }}
+  - name: backup-ca
+    secret:
+      secretName: {{ $backup.caSecret | quote }}
+      items:
+        - key: ca.crt
+          path: ca.crt
+  {{- end }}
+  {{- if $metadataCA }}
+  - name: metadata-ca
+    secret:
+      secretName: {{ $pg.external.caSecret | quote }}
+      items:
+        - key: ca.crt
+          path: ca.crt
+  {{- end }}
+{{- end }}
+{{- end }}

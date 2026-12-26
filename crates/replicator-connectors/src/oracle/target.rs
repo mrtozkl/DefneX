@@ -14,7 +14,9 @@ use replicator_core::{
 };
 
 use super::source::{classify_oracle_error, connect_oracle};
+use crate::delivery::{self, Receipt};
 use crate::postgres::target::{coalesce_sql_ops, CoalescedOp};
+use replicator_core::CheckpointStore;
 
 /// Oracle target batch writer using pure-Rust `oracle-rs`.
 pub struct OracleTargetWriter {
@@ -96,8 +98,11 @@ impl TargetWriter for OracleTargetWriter {
             .map(|c| quote_oracle_ident(c))
             .collect::<Vec<_>>()
             .join(", ");
-        let table_ident =
-            quote_qualified_ident(SqlDialect::Oracle, entity.namespace.as_deref(), &entity.name);
+        let table_ident = quote_qualified_ident(
+            SqlDialect::Oracle,
+            entity.namespace.as_deref(),
+            &entity.name,
+        );
         let create_sql = format!(
             "CREATE TABLE {table_ident} ({}, PRIMARY KEY ({pk_list}))",
             col_defs.join(", ")
@@ -116,7 +121,83 @@ impl TargetWriter for OracleTargetWriter {
         Ok(())
     }
 
+    async fn claim_fence(&self, id: &str, owner: Arc<dyn CheckpointStore>) -> Result<()> {
+        let (epoch, seq) = delivery::claim(owner.as_ref(), id).await?;
+        let next = seq.checked_add(1).ok_or_else(delivery::conflict)?;
+        let conn = self.conn.lock().await;
+        let key = Value::String(id.to_owned());
+        const CLAIM: &str = "MERGE INTO defnex_delivery_receipts d USING
+            (SELECT :1 pipeline_id, :2 run_id, :3 batch_seq, :4 next_seq FROM dual) s
+            ON (d.pipeline_id=s.pipeline_id)
+            WHEN MATCHED THEN UPDATE SET d.run_id=s.run_id
+              WHERE d.run_id<s.run_id AND d.batch_seq IN(s.batch_seq,s.next_seq)
+            WHEN NOT MATCHED THEN INSERT(pipeline_id,run_id,batch_seq,digest)
+              VALUES(s.pipeline_id,s.run_id,0,'initial') WHERE s.batch_seq=0";
+        let result: Result<()> = async {
+            conn.execute(
+                CLAIM,
+                &[
+                    key.clone(),
+                    Value::Integer(epoch),
+                    Value::Integer(seq),
+                    Value::Integer(next),
+                ],
+            )
+            .await
+            .map_err(classify_oracle_error)?;
+            let (claimed, saved, _) = locked_receipt(&conn, &key).await?;
+            if claimed != epoch || !delivery::compatible(saved, seq) {
+                return Err(delivery::conflict());
+            }
+            owner.verify_ownership().await
+        }
+        .await;
+        match result {
+            Ok(()) => conn.commit().await.map_err(classify_oracle_error),
+            Err(e) => {
+                let _ = conn.rollback().await;
+                Err(e)
+            }
+        }
+    }
+
     async fn apply_batch(&self, batch: &MappedBatch) -> Result<BatchApplyOutcome> {
+        self.write(batch, None).await
+    }
+    async fn apply_receipted(
+        &self,
+        batch: &MappedBatch,
+        id: &str,
+        owner: &dyn CheckpointStore,
+    ) -> Result<BatchApplyOutcome> {
+        self.write(batch, Some(Receipt::new(batch, id, owner)?))
+            .await
+    }
+}
+
+async fn locked_receipt(conn: &Connection, key: &Value) -> Result<(i64, i64, String)> {
+    const LOCK: &str = "SELECT TO_CHAR(run_id),TO_CHAR(batch_seq),digest
+        FROM defnex_delivery_receipts WHERE pipeline_id=:1 FOR UPDATE";
+    let result = super::source::query_all(conn, LOCK, std::slice::from_ref(key)).await?;
+    let row = result.rows.first().ok_or_else(delivery::conflict)?;
+    let number = |idx| {
+        row.get_string(idx)
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .ok_or_else(delivery::conflict)
+    };
+    Ok((
+        number(0)?,
+        number(1)?,
+        row.get_string(2).ok_or_else(delivery::conflict)?.to_owned(),
+    ))
+}
+
+impl OracleTargetWriter {
+    async fn write(
+        &self,
+        batch: &MappedBatch,
+        receipt: Option<Receipt<'_>>,
+    ) -> Result<BatchApplyOutcome> {
         if batch.records.is_empty() {
             return Ok(BatchApplyOutcome::default());
         }
@@ -130,18 +211,13 @@ impl TargetWriter for OracleTargetWriter {
         // Group uniform-type statements for oracle-rs BatchBuilder (execute_batch)
         // Keyed by (entity, pk_cols, cols, per-column OracleType discriminant) so row 0
         // bind inference in oracle-rs always matches every row in the group!
-        let mut upsert_groups: BTreeMap<
-            (EntityRef, Vec<String>, Vec<String>, Vec<u8>),
-            Vec<Vec<Value>>,
-        > = BTreeMap::new();
-        let mut partial_updates: Vec<(
-            EntityRef,
-            Vec<String>,
-            BTreeMap<String, CanonicalValue>,
-            BTreeMap<String, CanonicalValue>,
-        )> = Vec::new();
-        let mut delete_groups: BTreeMap<(EntityRef, Vec<String>, Vec<u8>), Vec<Vec<Value>>> =
-            BTreeMap::new();
+        type RowValues = BTreeMap<String, CanonicalValue>;
+        type UpsertKey = (EntityRef, Vec<String>, Vec<String>, Vec<u8>);
+        type DeleteKey = (EntityRef, Vec<String>, Vec<u8>);
+        type PartialUpdate = (EntityRef, Vec<String>, RowValues, RowValues);
+        let mut upsert_groups: BTreeMap<UpsertKey, Vec<Vec<Value>>> = BTreeMap::new();
+        let mut partial_updates: Vec<PartialUpdate> = Vec::new();
+        let mut delete_groups: BTreeMap<DeleteKey, Vec<Vec<Value>>> = BTreeMap::new();
 
         for item in coalesced {
             match item.op {
@@ -187,6 +263,26 @@ impl TargetWriter for OracleTargetWriter {
 
         let conn = self.conn.lock().await;
         let tx_res: Result<()> = async {
+            if let Some(r) = &receipt {
+                let key = Value::String(r.pipeline.to_owned());
+                let (run, seq, digest) = locked_receipt(&conn, &key).await?;
+                if r.replay(run, seq, &digest)? {
+                    return r.owner.verify_ownership().await;
+                }
+                const SAVE: &str = "UPDATE defnex_delivery_receipts SET batch_seq=:1,digest=:2
+                    WHERE pipeline_id=:3 AND run_id=:4";
+                conn.execute(
+                    SAVE,
+                    &[
+                        Value::Integer(r.seq),
+                        Value::String(r.digest.clone()),
+                        key,
+                        Value::Integer(r.run),
+                    ],
+                )
+                .await
+                .map_err(classify_oracle_error)?;
+            }
             // Deletes
             for ((entity, pk_cols, _sig), rows) in delete_groups {
                 if rows.is_empty() || pk_cols.is_empty() {
@@ -328,6 +424,9 @@ impl TargetWriter for OracleTargetWriter {
                     .map_err(classify_oracle_error)?;
             }
 
+            if let Some(r) = &receipt {
+                r.owner.verify_ownership().await?;
+            }
             Ok(())
         }
         .await;
@@ -408,7 +507,9 @@ fn canonical_to_oracle_value(val: &CanonicalValue) -> Result<Value> {
             let secs = micros_utc.div_euclid(1_000_000);
             let nanos = (micros_utc.rem_euclid(1_000_000) as u32) * 1_000;
             let Some(dt_utc) = chrono::DateTime::from_timestamp(secs, nanos) else {
-                return Err(ReplicatorError::mapping("invalid timestamp micros for Oracle"));
+                return Err(ReplicatorError::mapping(
+                    "invalid timestamp micros for Oracle",
+                ));
             };
             let naive = dt_utc.naive_utc();
             if let Some(off_secs) = tz_offset_secs {

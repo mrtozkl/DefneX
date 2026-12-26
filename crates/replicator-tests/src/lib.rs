@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use bson::{doc, Bson, Document, Timestamp};
 use bytes::{BufMut, Bytes, BytesMut};
 use replicator_connectors::couchbase::dcp::{
-    DcpPacketStream, DcpRawPacket, DcpOpcode, DATATYPE_JSON, DATATYPE_RAW, DATATYPE_SNAPPY,
+    DcpOpcode, DcpPacketStream, DcpRawPacket, DATATYPE_JSON, DATATYPE_RAW, DATATYPE_SNAPPY,
     DATATYPE_XATTR, MAGIC_REQUEST, MAGIC_RESPONSE, STATUS_OK, STATUS_ROLLBACK,
 };
 use replicator_connectors::couchbase::CouchbaseDcpSource;
@@ -220,10 +220,7 @@ fn extract_host_port(engine: EngineKind, raw: &str) -> Option<String> {
     };
 
     // Strip URL scheme if present (postgres://, mongodb://, couchbase://, oracle://, etc.)
-    let without_scheme = raw
-        .split_once("://")
-        .map(|(_, rest)| rest)
-        .unwrap_or(raw);
+    let without_scheme = raw.split_once("://").map(|(_, rest)| rest).unwrap_or(raw);
 
     // Handle key=value style (e.g., "host=localhost port=5432 ...")
     if without_scheme.contains("host=") || without_scheme.contains("Server=") {
@@ -321,7 +318,12 @@ pub mod pg_frames {
         Binary(Vec<u8>),
     }
 
-    pub fn wrap_xlog_data(wal_start: u64, wal_end: u64, server_time_micros: i64, payload: &[u8]) -> Bytes {
+    pub fn wrap_xlog_data(
+        wal_start: u64,
+        wal_end: u64,
+        server_time_micros: i64,
+        payload: &[u8],
+    ) -> Bytes {
         let mut buf = BytesMut::with_capacity(25 + payload.len());
         buf.put_u8(b'w');
         buf.put_u64(wal_start);
@@ -519,13 +521,7 @@ pub mod pg_frames {
 pub mod mongo_oplogs {
     use super::*;
 
-    pub fn insert_oplog(
-        ts_sec: u32,
-        ts_inc: u32,
-        term: i64,
-        ns: &str,
-        doc: Document,
-    ) -> Document {
+    pub fn insert_oplog(ts_sec: u32, ts_inc: u32, term: i64, ns: &str, doc: Document) -> Document {
         doc! {
             "ts": Timestamp { time: ts_sec, increment: ts_inc },
             "t": term,
@@ -674,11 +670,7 @@ pub mod mongo_oplogs {
     ) -> MongoOplogSource {
         let mut cfg = default_mongo_source_config(db);
         cfg.collections = collections;
-        MongoOplogSource::from_oplog_stream(
-            cfg,
-            Box::new(VecOplogStream::from_docs(docs)),
-            mapper,
-        )
+        MongoOplogSource::from_oplog_stream(cfg, Box::new(VecOplogStream::from_docs(docs)), mapper)
     }
 }
 
@@ -880,13 +872,7 @@ pub mod oracle_rows {
         }
     }
 
-    pub fn commit_row(
-        scn: u64,
-        commit_scn: u64,
-        xid: &str,
-        rs_id: &str,
-        ssn: u64,
-    ) -> LogMinerRow {
+    pub fn commit_row(scn: u64, commit_scn: u64, xid: &str, rs_id: &str, ssn: u64) -> LogMinerRow {
         LogMinerRow {
             scn,
             commit_scn: Some(commit_scn),
@@ -1360,7 +1346,10 @@ impl RecordingTargetWriter {
 
     pub fn records_for(&self, entity: &EntityRef) -> EntityRecords {
         let key = (
-            entity.namespace.clone().or_else(|| self.default_namespace.clone()),
+            entity
+                .namespace
+                .clone()
+                .or_else(|| self.default_namespace.clone()),
             entity.name.clone(),
         );
         self.state
@@ -1371,9 +1360,16 @@ impl RecordingTargetWriter {
             .unwrap_or_default()
     }
 
-    pub fn get_record(&self, entity: &EntityRef, record_key: &str) -> Option<BTreeMap<String, CanonicalValue>> {
+    pub fn get_record(
+        &self,
+        entity: &EntityRef,
+        record_key: &str,
+    ) -> Option<BTreeMap<String, CanonicalValue>> {
         let key = (
-            entity.namespace.clone().or_else(|| self.default_namespace.clone()),
+            entity
+                .namespace
+                .clone()
+                .or_else(|| self.default_namespace.clone()),
             entity.name.clone(),
         );
         self.state
@@ -1543,7 +1539,10 @@ fn apply_doc_partial_merge(
 ) {
     for (k, v) in patch {
         match (target.get_mut(k), v) {
-            (Some(CanonicalValue::Document(existing_inner)), CanonicalValue::Document(patch_inner)) => {
+            (
+                Some(CanonicalValue::Document(existing_inner)),
+                CanonicalValue::Document(patch_inner),
+            ) => {
                 apply_doc_partial_merge(existing_inner, patch_inner);
             }
             _ => {
@@ -1677,10 +1676,22 @@ pub fn build_canonical_harness_source(
                     pk.clone(),
                     BTreeMap::from([
                         ("id".to_string(), CanonicalValue::Int64(1)),
-                        ("name".to_string(), CanonicalValue::String("Alice".to_string())),
-                        ("tier".to_string(), CanonicalValue::String("gold".to_string())),
-                        ("profile.city".to_string(), CanonicalValue::String("NYC".to_string())),
-                        ("amount".to_string(), CanonicalValue::Decimal("42.50".to_string())),
+                        (
+                            "name".to_string(),
+                            CanonicalValue::String("Alice".to_string()),
+                        ),
+                        (
+                            "tier".to_string(),
+                            CanonicalValue::String("gold".to_string()),
+                        ),
+                        (
+                            "profile.city".to_string(),
+                            CanonicalValue::String("NYC".to_string()),
+                        ),
+                        (
+                            "amount".to_string(),
+                            CanonicalValue::Decimal("42.50".to_string()),
+                        ),
                     ]),
                 ),
                 insert_row(
@@ -1691,10 +1702,22 @@ pub fn build_canonical_harness_source(
                     pk.clone(),
                     BTreeMap::from([
                         ("id".to_string(), CanonicalValue::Int64(2)),
-                        ("name".to_string(), CanonicalValue::String("Bob".to_string())),
-                        ("tier".to_string(), CanonicalValue::String("silver".to_string())),
-                        ("profile.city".to_string(), CanonicalValue::String("LA".to_string())),
-                        ("amount".to_string(), CanonicalValue::Decimal("10.00".to_string())),
+                        (
+                            "name".to_string(),
+                            CanonicalValue::String("Bob".to_string()),
+                        ),
+                        (
+                            "tier".to_string(),
+                            CanonicalValue::String("silver".to_string()),
+                        ),
+                        (
+                            "profile.city".to_string(),
+                            CanonicalValue::String("LA".to_string()),
+                        ),
+                        (
+                            "amount".to_string(),
+                            CanonicalValue::Decimal("10.00".to_string()),
+                        ),
                     ]),
                 ),
             ];
@@ -1706,17 +1729,41 @@ pub fn build_canonical_harness_source(
                 pk.clone(),
                 BTreeMap::from([
                     ("id".to_string(), CanonicalValue::Int64(1)),
-                    ("name".to_string(), CanonicalValue::String("Alice".to_string())),
-                    ("tier".to_string(), CanonicalValue::String("gold".to_string())),
-                    ("profile.city".to_string(), CanonicalValue::String("NYC".to_string())),
-                    ("amount".to_string(), CanonicalValue::Decimal("42.50".to_string())),
+                    (
+                        "name".to_string(),
+                        CanonicalValue::String("Alice".to_string()),
+                    ),
+                    (
+                        "tier".to_string(),
+                        CanonicalValue::String("gold".to_string()),
+                    ),
+                    (
+                        "profile.city".to_string(),
+                        CanonicalValue::String("NYC".to_string()),
+                    ),
+                    (
+                        "amount".to_string(),
+                        CanonicalValue::Decimal("42.50".to_string()),
+                    ),
                 ]),
                 BTreeMap::from([
                     ("id".to_string(), CanonicalValue::Int64(1)),
-                    ("name".to_string(), CanonicalValue::String("Alice-Updated".to_string())),
-                    ("tier".to_string(), CanonicalValue::String("platinum".to_string())),
-                    ("profile.city".to_string(), CanonicalValue::String("Boston".to_string())),
-                    ("amount".to_string(), CanonicalValue::Decimal("99.95".to_string())),
+                    (
+                        "name".to_string(),
+                        CanonicalValue::String("Alice-Updated".to_string()),
+                    ),
+                    (
+                        "tier".to_string(),
+                        CanonicalValue::String("platinum".to_string()),
+                    ),
+                    (
+                        "profile.city".to_string(),
+                        CanonicalValue::String("Boston".to_string()),
+                    ),
+                    (
+                        "amount".to_string(),
+                        CanonicalValue::Decimal("99.95".to_string()),
+                    ),
                 ]),
             );
             let del = delete_row(
@@ -1838,7 +1885,12 @@ pub fn build_canonical_harness_source(
                     Bson::String("2".to_string()),
                 ),
             ];
-            Box::new(make_mongo_source(docs, Some("app".to_string()), vec![], mapper))
+            Box::new(make_mongo_source(
+                docs,
+                Some("app".to_string()),
+                vec![],
+                mapper,
+            ))
         }
         EngineKind::Couchbase => {
             use couchbase_dcp::*;

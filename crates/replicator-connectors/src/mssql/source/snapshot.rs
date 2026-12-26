@@ -1,7 +1,9 @@
 use super::super::cdc::column_data_to_canonical;
 use super::*;
+use replicator_core::NoopAckHandle;
 use replicator_core::{CdcEvent, ChangeOp, RecordKey};
 use std::collections::BTreeMap;
+use tokio::sync::mpsc;
 
 type SqlClient = Client<Compat<TcpStream>>;
 

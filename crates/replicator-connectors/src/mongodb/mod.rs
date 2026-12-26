@@ -50,7 +50,22 @@ pub(crate) fn map_mongo_error(context: &str, err: MongoError) -> ReplicatorError
         | MongoErrorKind::DnsResolve { .. } => true,
         MongoErrorKind::Command(cmd) => matches!(
             cmd.code,
-            6 | 7 | 43 | 50 | 64 | 89 | 91 | 134 | 189 | 262 | 9001 | 10058 | 10107 | 11600 | 11602 | 13435 | 13436
+            6 | 7
+                | 43
+                | 50
+                | 64
+                | 89
+                | 91
+                | 134
+                | 189
+                | 262
+                | 9001
+                | 10058
+                | 10107
+                | 11600
+                | 11602
+                | 13435
+                | 13436
         ),
         _ => false,
     };

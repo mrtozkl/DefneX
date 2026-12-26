@@ -91,6 +91,14 @@ fn backup(dir: &Path, files: &[Snapshot]) -> Result<()> {
 
 fn verify_cursor(cfg: &PipelineConfig, bytes: &[u8]) -> Result<u64> {
     let cp = validate_checkpoint_bytes(bytes, "upgrade")?;
+    verify_source(cfg, &cp)?;
+    Ok(cp.batch_seq)
+}
+
+pub(crate) fn verify_source(
+    cfg: &PipelineConfig,
+    cp: &replicator_core::CheckpointRecord,
+) -> Result<()> {
     if cp.pipeline_id != cfg.pipeline_id || cp.position.engine() != cfg.source_engine() {
         return Err(ReplicatorError::checkpoint(format!(
             "checkpoint does not belong to job '{}'",
@@ -115,7 +123,7 @@ fn verify_cursor(cfg: &PipelineConfig, bytes: &[u8]) -> Result<u64> {
             cfg.pipeline_id
         )));
     }
-    Ok(cp.batch_seq)
+    Ok(())
 }
 
 pub fn run(args: UpgradeArgs) -> Result<String> {

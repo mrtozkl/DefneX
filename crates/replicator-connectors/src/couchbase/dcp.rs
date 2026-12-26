@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use replicator_core::{
-    CanonicalValue, CdcEvent, ChangeOp, EngineKind, EntityRef, RecordKey, ReplicatorError,
-    Result, SourcePosition, VBucketCursor,
+    CanonicalValue, CdcEvent, ChangeOp, EngineKind, EntityRef, RecordKey, ReplicatorError, Result,
+    SourcePosition, VBucketCursor,
 };
 use serde_json::Value as JsonValue;
 
@@ -144,13 +144,11 @@ impl DcpRawPacket {
         let extras_len = u8::try_from(extras.len()).map_err(|_| {
             ReplicatorError::protocol(format!("DCP extras too large: {}", extras.len()))
         })?;
-        let key_len = u16::try_from(key.len()).map_err(|_| {
-            ReplicatorError::protocol(format!("DCP key too large: {}", key.len()))
-        })?;
+        let key_len = u16::try_from(key.len())
+            .map_err(|_| ReplicatorError::protocol(format!("DCP key too large: {}", key.len())))?;
         let total_body = extras.len() + key.len() + value.len();
-        let body_len = u32::try_from(total_body).map_err(|_| {
-            ReplicatorError::protocol(format!("DCP body too large: {total_body}"))
-        })?;
+        let body_len = u32::try_from(total_body)
+            .map_err(|_| ReplicatorError::protocol(format!("DCP body too large: {total_body}")))?;
 
         let mut body = Vec::with_capacity(total_body);
         body.extend_from_slice(extras);
@@ -321,9 +319,7 @@ impl VBucketMap {
         let server_list: Vec<String> = vsm
             .get("serverList")
             .and_then(JsonValue::as_array)
-            .ok_or_else(|| {
-                ReplicatorError::protocol("vBucketServerMap missing 'serverList'")
-            })?
+            .ok_or_else(|| ReplicatorError::protocol("vBucketServerMap missing 'serverList'"))?
             .iter()
             .filter_map(|v| v.as_str().map(ToString::to_string))
             .collect();
@@ -331,9 +327,7 @@ impl VBucketMap {
         let vbucket_map: Vec<Vec<i32>> = vsm
             .get("vBucketMap")
             .and_then(JsonValue::as_array)
-            .ok_or_else(|| {
-                ReplicatorError::protocol("vBucketServerMap missing 'vBucketMap'")
-            })?
+            .ok_or_else(|| ReplicatorError::protocol("vBucketServerMap missing 'vBucketMap'"))?
             .iter()
             .map(|row| {
                 row.as_array()
@@ -745,7 +739,9 @@ impl DcpStreamDecoder {
                                 obj.get("cid").and_then(JsonValue::as_str),
                                 obj.get("name").and_then(JsonValue::as_str),
                             ) {
-                                if let Ok(cid) = u32::from_str_radix(cid_hex.trim_start_matches("0x"), 16) {
+                                if let Ok(cid) =
+                                    u32::from_str_radix(cid_hex.trim_start_matches("0x"), 16)
+                                {
                                     self.collection_names.insert(cid, name.to_string());
                                 }
                             }
@@ -761,17 +757,13 @@ impl DcpStreamDecoder {
     fn decode_key(&self, raw_key: &[u8]) -> Result<(String, String)> {
         if self.enable_collections {
             let (cid, key_bytes) = decode_leb128_collection_id(raw_key)?;
-            let coll_name = self
-                .collection_names
-                .get(&cid)
-                .cloned()
-                .unwrap_or_else(|| {
-                    if cid == 0 {
-                        self.default_collection.clone()
-                    } else {
-                        format!("cid_{cid}")
-                    }
-                });
+            let coll_name = self.collection_names.get(&cid).cloned().unwrap_or_else(|| {
+                if cid == 0 {
+                    self.default_collection.clone()
+                } else {
+                    format!("cid_{cid}")
+                }
+            });
             let key_str = String::from_utf8_lossy(key_bytes).into_owned();
             Ok((coll_name, key_str))
         } else {

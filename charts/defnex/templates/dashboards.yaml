@@ -1,0 +1,13 @@
+{{- if .Values.grafana.dashboards }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "defnex.fullname" . }}-dashboards
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+    {{- with .Values.grafana.dashboardLabels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+data:
+  {{- (.Files.Glob "files/dashboards/*.json").AsConfig | nindent 2 }}
+{{- end }}

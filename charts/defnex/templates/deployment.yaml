@@ -1,4 +1,57 @@
+{{- $pg := .Values.metadataPostgres | default dict -}}
+{{- $archive := .Values.archiveS3 | default dict -}}
+{{- $oidc := .Values.controlPlane.auth.oidcSecret -}}
+{{- $auth := .Values.controlPlane.auth -}}
+{{- $creds := .Values.controlPlane.credentialSecret -}}
+{{- if and $auth.scopesSecret (not $auth.enabled) }}
+{{- fail "scopesSecret requires authentication" }}
+{{- end }}
+{{- range $name := list $auth.scopesSecret $auth.sessionSecret }}
+{{- if and $name (has $name (list (include "defnex.secretName" $) $pg.existingSecret $archive.existingSecret $.Values.metadataBackup.existingSecret $.Values.dlqKeySecret)) }}
+{{- fail "Use a dedicated UI-only Secret for access policies and session keys" }}
+{{- end }}
+{{- end }}
+{{- if $oidc }}
+{{- if or (not .Values.controlPlane.enabled) (not .Values.controlPlane.auth.enabled) (ne (int .Values.controlPlane.replicaCount) 1) }}
+{{- fail "OIDC requires an enabled UI with authentication and one replica" }}
+{{- end }}
+{{- if has $oidc (list (include "defnex.secretName" .) $pg.existingSecret .Values.controlPlane.auth.passwordSecret $archive.existingSecret .Values.dlqKeySecret .Values.metadataBackup.existingSecret) }}
+{{- fail "Use a dedicated UI-only Secret for OIDC" }}
+{{- end }}
+{{- end }}
+{{- if not .Values.existingSecret }}
+{{- range $key, $_ := .Values.secrets }}
+{{- if or (hasPrefix "DEFNEX_VAULT_" $key) (hasPrefix "DEFNEX_AWS_AGENT_" $key) (has $key (list "DEFNEX_SECRET_BINDINGS" "DEFNEX_SESSION_SECRET" "DEFNEX_UI_SCOPES")) }}
+{{- fail "Keep access policy, session keys and external bindings outside workspace secrets" }}
+{{- end }}
+{{- if hasPrefix "DEFNEX_SIEM_" $key }}
+{{- fail "Keep SIEM keys in siem.existingSecret" }}
+{{- end }}
+{{- if hasPrefix "DEFNEX_OIDC_" $key }}
+{{- fail "Use controlPlane.auth.oidcSecret for OIDC" }}
+{{- end }}
+{{- if hasPrefix "DEFNEX_ARCHIVE_S3_" $key }}
+{{- fail "Workspace secrets reach workers. Use archiveS3.existingSecret for archive settings" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $archive.caSecret (not $archive.existingSecret) }}
+{{- fail "archiveS3.caSecret requires archiveS3.existingSecret" }}
+{{- end }}
+{{- if $archive.existingSecret }}
+{{- if not .Values.controlPlane.enabled }}
+{{- fail "archiveS3 requires controlPlane.enabled=true" }}
+{{- end }}
+{{- if not (has $pg.mode (list "bundled" "external")) }}
+{{- fail "archiveS3 requires metadataPostgres.mode=bundled or external" }}
+{{- end }}
+{{- if has $archive.existingSecret (list (include "defnex.secretName" .) $pg.existingSecret .Values.controlPlane.auth.passwordSecret) }}
+{{- fail "Use a dedicated archiveS3.existingSecret separate from the workspace, PostgreSQL and UI login Secrets" }}
+{{- end }}
+{{- end }}
 {{- if .Values.controlPlane.enabled }}
+{{- $metadataEnv := include "defnex.metadataEnv" . }}
+{{- $metadataCA := and (eq $pg.mode "external") $pg.external.caSecret }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -26,6 +79,7 @@ spec:
         {{- include "defnex.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: control-plane
     spec:
+      enableServiceLinks: false
       securityContext:
         fsGroup: 10001
         runAsNonRoot: true
@@ -62,6 +116,82 @@ spec:
             - {{ .Values.controlPlane.auth.ldapBindDnTemplate | quote }}
             {{- end }}
             {{- end }}
+          env:
+            {{- include "defnex.pgRefreshEnv" . | nindent 12 }}
+            - name: DEFNEX_LOGIN_LIMIT_IP
+              value: {{ default 60 $auth.loginLimitIp | quote }}
+            - name: DEFNEX_LOGIN_LIMIT_USER
+              value: {{ default 10 $auth.loginLimitUser | quote }}
+            {{- range $key, $net := dict "ALLOWED_NETWORKS" $auth.allowedNetworks "DENIED_NETWORKS" $auth.deniedNetworks "TRUSTED_PROXIES" $auth.trustedProxies }}
+            {{- if $net }}
+            - name: DEFNEX_UI_{{ $key }}
+              value: {{ join "," $net | quote }}
+            {{- end }}
+            {{- end }}
+            {{- range $key, $name := dict "DEFNEX_UI_SCOPES" $auth.scopesSecret "DEFNEX_SESSION_SECRET" $auth.sessionSecret }}
+            {{- if $name }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $name | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
+            {{- if $creds }}
+            {{- include "defnex.credentialEnv" (dict "root" . "name" $creds) | nindent 12 }}
+            {{- end }}
+            {{- with .Values.snapshotKeySecret }}
+            - name: DEFNEX_SNAPSHOT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: DEFNEX_SNAPSHOT_KEY
+            {{- end }}
+            {{- with .Values.dlqKeySecret }}
+            - name: DEFNEX_DLQ_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: DEFNEX_DLQ_KEY
+            {{- end }}
+            {{- if $oidc }}
+            {{- range $key := list "DEFNEX_OIDC_ISSUER" "DEFNEX_OIDC_CLIENT_ID" "DEFNEX_OIDC_CLIENT_SECRET" "DEFNEX_OIDC_REDIRECT_URI" "DEFNEX_UI_ROLES" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $oidc | quote }}
+                  key: {{ $key }}
+            {{- end }}
+            {{- end }}
+            {{- with .Values.controlPlane.auth.passwordSecret }}
+            - name: DEFNEX_UI_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: DEFNEX_UI_PASSWORD
+            {{- end }}
+            {{- with .Values.controlPlane.auth.ldapGroupPermissions }}
+            - name: DEFNEX_LDAP_GROUP_PERMISSIONS
+              value: {{ . | mustToJson | quote }}
+            {{- end }}
+            {{- with $metadataEnv }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- if $archive.existingSecret }}
+            {{- $required := list "BUCKET" "ACCESS_KEY_ID" "SECRET_ACCESS_KEY" }}
+            {{- range $key := concat $required (list "SESSION_TOKEN" "REGION" "PREFIX" "ENDPOINT" "PATH_STYLE") }}
+            - name: DEFNEX_ARCHIVE_S3_{{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $archive.existingSecret | quote }}
+                  key: DEFNEX_ARCHIVE_S3_{{ $key }}
+                  optional: {{ not (has $key $required) }}
+            {{- end }}
+            {{- if $archive.caSecret }}
+            - name: DEFNEX_ARCHIVE_S3_CA_FILE
+              value: /etc/defnex/archive/ca.crt
+            {{- end }}
+            {{- end }}
           envFrom:
             - secretRef:
                 name: {{ include "defnex.secretName" . }}
@@ -82,6 +212,21 @@ spec:
             initialDelaySeconds: 3
             periodSeconds: 10
           volumeMounts:
+            {{- if $creds }}
+            - name: providers
+              mountPath: /etc/defnex/providers
+              readOnly: true
+            {{- end }}
+            {{- if $archive.caSecret }}
+            - name: archive-ca
+              mountPath: /etc/defnex/archive
+              readOnly: true
+            {{- end }}
+            {{- if $metadataCA }}
+            - name: metadata-ca
+              mountPath: /etc/defnex/metadata
+              readOnly: true
+            {{- end }}
             - name: config
               mountPath: /etc/defnex/defnex.toml
               subPath: defnex.toml
@@ -91,6 +236,28 @@ spec:
           resources:
             {{- toYaml .Values.controlPlane.resources | nindent 12 }}
       volumes:
+        {{- if $creds }}
+        - name: providers
+          secret:
+            secretName: {{ $creds | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- if $archive.caSecret }}
+        - name: archive-ca
+          secret:
+            secretName: {{ $archive.caSecret | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
+        {{- if $metadataCA }}
+        - name: metadata-ca
+          secret:
+            secretName: {{ $metadataCA | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         - name: config
           configMap:
             name: {{ include "defnex.fullname" . }}-config

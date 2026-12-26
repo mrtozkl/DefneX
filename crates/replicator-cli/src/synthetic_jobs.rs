@@ -15,8 +15,13 @@ pub(super) struct Job {
 
 pub(super) async fn start(
     State(state): State<Arc<UiState>>,
+    axum::Extension(permissions): axum::Extension<Permissions>,
+    axum::Extension(audit): axum::Extension<AuditContext>,
     Json(mut input): Json<SyntheticRequest>,
 ) -> Response {
+    if !synthetic_allowed(&audit, &permissions, &input) {
+        return api_error(StatusCode::FORBIDDEN, "insufficient permissions");
+    }
     let db = match selected_database(&state, &input.database_id).await {
         Ok(db) => db,
         Err(res) => return res,
@@ -45,6 +50,7 @@ pub(super) async fn start(
             },
         );
     }
+    audit.target("job_id", &id.to_string());
     let weak = Arc::downgrade(&state);
     tokio::spawn(async move {
         let result = tokio::spawn(async move {
@@ -209,8 +215,10 @@ fn save_profile(config: &Path, secrets: &Path, input: NewProfile) -> Result<()> 
 }
 pub(super) async fn add_provider(
     State(state): State<Arc<UiState>>,
+    axum::Extension(audit): axum::Extension<AuditContext>,
     Json(input): Json<NewProfile>,
 ) -> Response {
+    audit.target("profile", &input.name);
     let _guard = state.config_lock.write().await;
     match save_profile(&state.config_path, &state.secrets_path, input) {
         Ok(()) => Json(json!({"ok":true})).into_response(),
@@ -228,8 +236,16 @@ pub(super) enum Test {
 }
 pub(super) async fn test_provider(
     State(state): State<Arc<UiState>>,
+    axum::Extension(audit): axum::Extension<AuditContext>,
     Json(input): Json<Test>,
 ) -> Response {
+    audit.target(
+        "profile",
+        match &input {
+            Test::New(n) => &n.name,
+            Test::Saved { profile, .. } => profile,
+        },
+    );
     let p = match input {
         Test::New(n) => n.provider(),
         Test::Saved { profile, model } => {

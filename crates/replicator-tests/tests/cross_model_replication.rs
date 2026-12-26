@@ -9,7 +9,9 @@ use replicator_core::{
     CanonicalValue, CheckpointStore, EngineConfig, EngineKind, EntityRef, SchemaMapper,
     TableMappingConfig,
 };
-use replicator_engine::{FileCheckpointStore, PipelineRunOptions, PipelineRunner, PipelineStopReason};
+use replicator_engine::{
+    FileCheckpointStore, PipelineRunOptions, PipelineRunner, PipelineStopReason,
+};
 use replicator_tests::{
     build_canonical_harness_source, couchbase_dcp, lookup_ci, mongo_oplogs, mssql_rows,
     oracle_rows, pg_frames, print_coverage_summary, report_coverage, CoverageMode,
@@ -277,8 +279,14 @@ async fn d2d_mongodb_to_couchbase_partial_diff_unset_and_delete() {
     assert!(!doc1.contains_key("legacy"), "unset field must be removed");
     match doc1.get("profile") {
         Some(CanonicalValue::Document(p)) => {
-            assert_eq!(p.get("city"), Some(&CanonicalValue::String("Arlington".into())));
-            assert!(!p.contains_key("old_zip"), "nested unset field must be removed");
+            assert_eq!(
+                p.get("city"),
+                Some(&CanonicalValue::String("Arlington".into()))
+            );
+            assert!(
+                !p.contains_key("old_zip"),
+                "nested unset field must be removed"
+            );
         }
         other => panic!("expected nested profile doc, got {other:?}"),
     }
@@ -323,7 +331,12 @@ async fn r2d_postgres_to_mongodb_unflattens_dot_paths_and_embeds_meta() {
         PgRelColSpec::col("total", 1700),
     ];
     let frames = vec![
-        wrap_xlog_data(10, 10, 1000, &pgoutput_relation(1, "public", "orders", b'd', &cols)),
+        wrap_xlog_data(
+            10,
+            10,
+            1000,
+            &pgoutput_relation(1, "public", "orders", b'd', &cols),
+        ),
         wrap_xlog_data(10, 10, 1000, &pgoutput_begin(10, 1000, 1)),
         wrap_xlog_data(
             10,
@@ -401,7 +414,10 @@ async fn r2d_postgres_to_mongodb_unflattens_dot_paths_and_embeds_meta() {
 
     let target_entity = EntityRef::new(Some("analytics"), "orders");
     let doc100 = target.get_record(&target_entity, "100").expect("doc 100");
-    assert_eq!(doc100.get("_id"), Some(&CanonicalValue::String("100".into())));
+    assert_eq!(
+        doc100.get("_id"),
+        Some(&CanonicalValue::String("100".into()))
+    );
     assert!(doc100.contains_key("_cdc_meta"));
     match doc100.get("shipping") {
         Some(CanonicalValue::Document(s)) => {
@@ -425,8 +441,9 @@ async fn d2r_couchbase_and_mongo_to_relational_flatten_overflow_unset_null_and_d
     use mongo_oplogs::*;
 
     let dir = TestTempDir::new("xmodel_d2r");
-    let cp_store: Arc<dyn CheckpointStore> =
-        Arc::new(FileCheckpointStore::new(dir.path().join("cp_mongo_pg.json")));
+    let cp_store: Arc<dyn CheckpointStore> = Arc::new(FileCheckpointStore::new(
+        dir.path().join("cp_mongo_pg.json"),
+    ));
 
     // Part A: MongoDB -> PostgreSQL with flattening, overflow JSON, partial diff + unset->NULL
     let rule_pg = TableMappingConfig {
@@ -490,12 +507,7 @@ async fn d2r_couchbase_and_mongo_to_relational_flatten_overflow_unset_null_and_d
 
     let mut mongo_src = make_mongo_source(docs, Some("app".into()), vec![], Arc::clone(&mapper_pg));
     let pg_target = RecordingTargetWriter::new(EngineKind::Postgres);
-    let runner = PipelineRunner::new(
-        fast_engine_config(2),
-        "d2r-mongo-pg",
-        mapper_pg,
-        cp_store,
-    );
+    let runner = PipelineRunner::new(fast_engine_config(2), "d2r-mongo-pg", mapper_pg, cp_store);
     let stats = runner
         .run(
             &mut mongo_src,
@@ -509,7 +521,10 @@ async fn d2r_couchbase_and_mongo_to_relational_flatten_overflow_unset_null_and_d
 
     let pg_entity = EntityRef::new(Some("public"), "profiles");
     let row1 = pg_target.get_record(&pg_entity, "p-1").expect("row p-1");
-    assert_eq!(row1.get("name"), Some(&CanonicalValue::String("Ada Byron".into())));
+    assert_eq!(
+        row1.get("name"),
+        Some(&CanonicalValue::String("Ada Byron".into()))
+    );
     assert_eq!(
         row1.get("addr_city"),
         Some(&CanonicalValue::String("Cambridge".into()))
@@ -529,8 +544,9 @@ async fn d2r_couchbase_and_mongo_to_relational_flatten_overflow_unset_null_and_d
     );
 
     // Part B: Couchbase -> MSSQL with Snappy+XATTR+LEB128 + expiration delete
-    let cp_cb: Arc<dyn CheckpointStore> =
-        Arc::new(FileCheckpointStore::new(dir.path().join("cp_cb_mssql.json")));
+    let cp_cb: Arc<dyn CheckpointStore> = Arc::new(FileCheckpointStore::new(
+        dir.path().join("cp_cb_mssql.json"),
+    ));
     let rule_mssql = TableMappingConfig {
         source_namespace: Some("cb._default".into()),
         source_name: "orders".into(),
@@ -590,12 +606,7 @@ async fn d2r_couchbase_and_mongo_to_relational_flatten_overflow_unset_null_and_d
         Arc::clone(&mapper_mssql),
     );
     let mssql_target = RecordingTargetWriter::new(EngineKind::Mssql);
-    let runner_cb = PipelineRunner::new(
-        fast_engine_config(2),
-        "d2r-cb-mssql",
-        mapper_mssql,
-        cp_cb,
-    );
+    let runner_cb = PipelineRunner::new(fast_engine_config(2), "d2r-cb-mssql", mapper_mssql, cp_cb);
     let stats_cb = runner_cb
         .run(
             &mut cb_src,
@@ -608,7 +619,9 @@ async fn d2r_couchbase_and_mongo_to_relational_flatten_overflow_unset_null_and_d
     assert_eq!(stats_cb.events_applied, 4);
 
     let mssql_entity = EntityRef::new(Some("dbo"), "orders");
-    let mrow1 = mssql_target.get_record(&mssql_entity, "ord-1").expect("ord-1");
+    let mrow1 = mssql_target
+        .get_record(&mssql_entity, "ord-1")
+        .expect("ord-1");
     assert_eq!(
         mrow1.get("status"),
         Some(&CanonicalValue::String("settled".into()))
@@ -622,27 +635,26 @@ async fn d2r_couchbase_and_mongo_to_relational_flatten_overflow_unset_null_and_d
     );
 
     // Part C: MSSQL -> Oracle (R2R sanity check)
-    let cp_orcl: Arc<dyn CheckpointStore> =
-        Arc::new(FileCheckpointStore::new(dir.path().join("cp_mssql_orcl.json")));
+    let cp_orcl: Arc<dyn CheckpointStore> = Arc::new(FileCheckpointStore::new(
+        dir.path().join("cp_mssql_orcl.json"),
+    ));
     let mapper_orcl = Arc::new(SchemaMapper::new(
         EngineKind::Mssql,
         EngineKind::Oracle,
         vec![],
     ));
     let mut mssql_src = mssql_rows::make_mssql_source(
-        vec![vec![
-            mssql_rows::insert_row(
-                "dbo_t",
-                EntityRef::new(Some("dbo"), "t"),
-                mssql_rows::lsn10(1, 1, 1),
-                mssql_rows::lsn10(0, 0, 1),
-                vec!["id".into()],
-                BTreeMap::from([
-                    ("id".into(), CanonicalValue::Int64(1)),
-                    ("v".into(), CanonicalValue::String("ok".into())),
-                ]),
-            ),
-        ]],
+        vec![vec![mssql_rows::insert_row(
+            "dbo_t",
+            EntityRef::new(Some("dbo"), "t"),
+            mssql_rows::lsn10(1, 1, 1),
+            mssql_rows::lsn10(0, 0, 1),
+            vec!["id".into()],
+            BTreeMap::from([
+                ("id".into(), CanonicalValue::Int64(1)),
+                ("v".into(), CanonicalValue::String("ok".into())),
+            ]),
+        )]],
         vec!["dbo_t".into()],
         Arc::clone(&mapper_orcl),
     );
@@ -699,7 +711,9 @@ async fn full_25_engine_pair_matrix_insert_update_delete_end_to_end() {
             let mut source = build_canonical_harness_source(src_engine, Arc::clone(&mapper));
             let target = RecordingTargetWriter::new(dst_engine);
 
-            let cp_file = dir.path().join(format!("{src_engine}_to_{dst_engine}.json"));
+            let cp_file = dir
+                .path()
+                .join(format!("{src_engine}_to_{dst_engine}.json"));
             let cp_store: Arc<dyn CheckpointStore> = Arc::new(FileCheckpointStore::new(&cp_file));
             let runner = PipelineRunner::new(
                 fast_engine_config(2),
@@ -743,7 +757,11 @@ async fn full_25_engine_pair_matrix_insert_update_delete_end_to_end() {
                 "{src_engine}->{dst_engine} tier mismatch"
             );
 
-            let cp = cp_store.load().await.unwrap().expect("checkpoint persisted");
+            let cp = cp_store
+                .load()
+                .await
+                .unwrap()
+                .expect("checkpoint persisted");
             assert_eq!(cp.events_applied, 4);
             assert_eq!(cp.position.engine(), src_engine);
 

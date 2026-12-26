@@ -11,6 +11,9 @@ use replicator_core::{
 
 use super::oplog::{canonical_to_bson, map_to_bson_doc};
 use super::{build_mongo_client, map_mongo_error};
+use crate::delivery::{self, Receipt};
+use mongodb::options::{Acknowledgment, WriteConcern};
+use replicator_core::CheckpointStore;
 
 const DEFAULT_UNORDERED_CONCURRENCY: usize = 16;
 
@@ -41,7 +44,28 @@ impl MongoTargetWriter {
             .collection::<Document>(&record.target_entity.name)
     }
 
+    fn receipts(&self) -> mongodb::Collection<Document> {
+        self.client
+            .database(&self.config.database)
+            .collection(delivery::TABLE)
+    }
     async fn apply_single_record(&self, record: &MappedRecord) -> Result<(usize, usize)> {
+        self.write_record(record, None).await
+    }
+    async fn write_record(
+        &self,
+        record: &MappedRecord,
+        session: Option<&mut mongodb::ClientSession>,
+    ) -> Result<(usize, usize)> {
+        macro_rules! send {
+            ($action:expr) => {{
+                let action = $action;
+                match session {
+                    Some(session) => action.session(session).await,
+                    None => action.await,
+                }
+            }};
+        }
         let coll = self.resolve_target_collection(record);
         let id_bson = resolve_doc_id_bson(record);
         let filter = doc! { "_id": id_bson.clone() };
@@ -50,9 +74,7 @@ impl MongoTargetWriter {
             MappedChangeOp::Insert { after } => {
                 let mut doc = map_to_bson_doc(after);
                 doc.insert("_id", id_bson);
-                coll.replace_one(filter, doc)
-                    .upsert(true)
-                    .await
+                send!(coll.replace_one(filter, doc).upsert(true))
                     .map_err(|e| map_mongo_error("replace_one (insert upsert)", e))?;
                 Ok((1, 0))
             }
@@ -88,25 +110,19 @@ impl MongoTargetWriter {
                     }
 
                     if !update_doc.is_empty() {
-                        coll.update_one(filter, update_doc)
-                            .upsert(true)
-                            .await
+                        send!(coll.update_one(filter, update_doc).upsert(true))
                             .map_err(|e| map_mongo_error("update_one ($set/$unset)", e))?;
                     }
                 } else {
                     let mut doc = map_to_bson_doc(after);
                     doc.insert("_id", id_bson);
-                    coll.replace_one(filter, doc)
-                        .upsert(true)
-                        .await
+                    send!(coll.replace_one(filter, doc).upsert(true))
                         .map_err(|e| map_mongo_error("replace_one (full update upsert)", e))?;
                 }
                 Ok((1, 0))
             }
             MappedChangeOp::Delete { .. } => {
-                coll.delete_one(filter)
-                    .await
-                    .map_err(|e| map_mongo_error("delete_one", e))?;
+                send!(coll.delete_one(filter)).map_err(|e| map_mongo_error("delete_one", e))?;
                 Ok((0, 1))
             }
         }
@@ -117,6 +133,108 @@ impl MongoTargetWriter {
 impl TargetWriter for MongoTargetWriter {
     fn engine(&self) -> EngineKind {
         EngineKind::MongoDb
+    }
+
+    async fn claim_fence(
+        &self,
+        id: &str,
+        owner: std::sync::Arc<dyn CheckpointStore>,
+    ) -> Result<()> {
+        let (run, checkpoint) = delivery::claim(owner.as_ref(), id).await?;
+        let through = checkpoint.checked_add(1).ok_or_else(delivery::conflict)?;
+        // A duplicate _id on upsert indicates an existing, incompatible owner.
+        let result = self
+            .receipts()
+            .update_one(
+                doc! {"_id":id,"run":{"$lt":run},"seq":{"$in":[checkpoint,through]}},
+                doc! {"$set":{"run":run},"$setOnInsert":{"seq":0i64,"digest":"initial"}},
+            )
+            .upsert(checkpoint == 0)
+            .write_concern(WriteConcern::builder().w(Acknowledgment::Majority).build())
+            .await
+            .map_err(|_| delivery::conflict())?;
+        if result.modified_count != 1 && result.upserted_id.is_none() {
+            return Err(delivery::conflict());
+        }
+        owner.verify_ownership().await
+    }
+    async fn apply_receipted(
+        &self,
+        b: &MappedBatch,
+        id: &str,
+        owner: &dyn CheckpointStore,
+    ) -> Result<BatchApplyOutcome> {
+        let receipt = Receipt::new(b, id, owner)?;
+        let mut session = self
+            .client
+            .start_session()
+            .await
+            .map_err(|e| map_mongo_error("receipt session", e))?;
+        session
+            .start_transaction()
+            .write_concern(WriteConcern::builder().w(Acknowledgment::Majority).build())
+            .await
+            .map_err(|e| map_mongo_error("receipt transaction", e))?;
+        let receipts = self.receipts();
+        let result: Result<BatchApplyOutcome> = async {
+            let prior = receipts
+                .find_one(doc! {"_id":id})
+                .session(&mut session)
+                .await
+                .map_err(|e| map_mongo_error("read receipt", e))?
+                .ok_or_else(delivery::conflict)?;
+            let replay = receipt.replay(
+                prior.get_i64("run").map_err(|_| delivery::conflict())?,
+                prior.get_i64("seq").map_err(|_| delivery::conflict())?,
+                prior.get_str("digest").map_err(|_| delivery::conflict())?,
+            )?;
+            let mut outcome = BatchApplyOutcome {
+                applied_events: b.records.len(),
+                ..Default::default()
+            };
+            if !replay {
+                let saved = receipts
+                    .update_one(
+                        doc! {"_id":id,"run":receipt.run,"seq":receipt.seq-1},
+                        doc! {"$set":{"seq":receipt.seq,"digest":&receipt.digest}},
+                    )
+                    .session(&mut session)
+                    .await
+                    .map_err(|e| map_mongo_error("update receipt", e))?;
+                if saved.modified_count != 1 {
+                    return Err(delivery::conflict());
+                }
+                for record in &b.records {
+                    if record
+                        .target_entity
+                        .namespace
+                        .as_deref()
+                        .is_some_and(|d| !d.is_empty() && d != self.config.database)
+                    {
+                        return Err(delivery::conflict());
+                    }
+                    let (ups, dels) = self.write_record(record, Some(&mut session)).await?;
+                    outcome.upserts += ups;
+                    outcome.deletes += dels;
+                }
+            }
+            owner.verify_ownership().await?;
+            Ok(outcome)
+        }
+        .await;
+        match result {
+            Ok(outcome) => {
+                session
+                    .commit_transaction()
+                    .await
+                    .map_err(|e| map_mongo_error("commit receipt", e))?;
+                Ok(outcome)
+            }
+            Err(e) => {
+                let _ = session.abort_transaction().await;
+                Err(e)
+            }
+        }
     }
 
     async fn ensure_target_schema(&self, mapping: &TableMappingConfig) -> Result<()> {
@@ -173,7 +291,11 @@ impl TargetWriter for MongoTargetWriter {
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&self.config.database)
                 .to_string();
-            let key = (db, record.target_entity.name.clone(), record.document_id.clone());
+            let key = (
+                db,
+                record.target_entity.name.clone(),
+                record.document_id.clone(),
+            );
             chains.entry(key).or_default().push(record);
         }
 

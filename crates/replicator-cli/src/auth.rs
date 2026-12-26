@@ -1,10 +1,12 @@
-use crate::access::{policy, Access, Role};
+use crate::access::{policy, scopes::Visibility, Access, Permissions};
+use crate::audit::{Context, Event};
 use axum::{
     extract::{MatchedPath, Path},
     RequestExt,
 };
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Request, State};
 use axum::http::{header, StatusCode};
@@ -12,16 +14,24 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use hmac::{Hmac, KeyInit, Mac};
+use ldap3::{dn_escape, LdapConnAsync, Scope, SearchEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+
+pub(crate) mod network;
+pub(crate) mod oidc;
+pub(crate) mod sessions;
+use crate::metadata::security::{Registry, Revoke};
+use sessions::{digest, limited, unavailable};
 
 type HmacSha256 = Hmac<Sha256>;
 
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
+    pub oidc: Option<Arc<oidc::Provider>>,
+    pub registry: Arc<Registry>,
+    pub network: network::Network,
     pub access: Access,
     pub enabled: bool,
     pub local_user: Option<String>,
@@ -32,11 +42,65 @@ pub struct AuthConfig {
     pub session_ttl_secs: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Identity {
+    pub user: String,
+    pub provider: String,
+    pub permissions: Permissions,
+    pub groups: BTreeSet<usize>,
+}
+
+impl Identity {
+    pub fn role(&self) -> &'static str {
+        if self.provider == "none" {
+            "admin"
+        } else {
+            self.permissions.label()
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum LoginError {
+    Invalid,
+    NoGroup,
+    Directory,
+}
+
+impl From<ldap3::LdapError> for LoginError {
+    fn from(_: ldap3::LdapError) -> Self {
+        Self::Directory
+    }
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
 impl AuthConfig {
+    pub(crate) fn require_managed_login(&self) -> replicator_core::Result<()> {
+        let present =
+            |value: &Option<String>| value.as_deref().is_some_and(|s| !s.trim().is_empty());
+        let local = present(&self.local_user) && present(&self.local_password);
+        let ldap = present(&self.ldap_url) && present(&self.ldap_bind_dn_template);
+        if !self.enabled || !(local || ldap || self.oidc.is_some()) {
+            return Err(replicator_core::ReplicatorError::config(
+                "Management PostgreSQL requires UI authentication. Enable --auth-enabled and configure DEFNEX_UI_PASSWORD, LDAP or OIDC.",
+            ));
+        }
+        Ok(())
+    }
+
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn disabled() -> Self {
         Self {
             enabled: false,
+            oidc: None,
+            registry: Arc::default(),
+            network: network::Network::default(),
             access: Access::default(),
             local_user: None,
             local_password: None,
@@ -64,55 +128,180 @@ impl AuthConfig {
         }
     }
 
-    pub async fn verify_ldap(&self, username: &str, password: &str) -> Result<bool, String> {
-        let (Some(url), Some(template)) = (
-            self.ldap_url.as_deref().filter(|s| !s.trim().is_empty()),
-            self.ldap_bind_dn_template
-                .as_deref()
-                .filter(|s| !s.trim().is_empty()),
-        ) else {
-            return Err("LDAP is not configured".to_string());
-        };
-        if username.trim().is_empty() || password.is_empty() {
-            return Ok(false);
+    fn identity(&self, user: &str, provider: &str) -> Identity {
+        Identity {
+            user: user.into(),
+            provider: provider.into(),
+            permissions: if provider == "none" {
+                Permissions::anonymous()
+            } else {
+                Permissions::for_role(self.access.role(provider, user))
+            },
+            groups: BTreeSet::new(),
         }
-        let escaped_user = escape_ldap_dn_value(username.trim());
-        let bind_dn = template.replace("{username}", &escaped_user);
-        ldap_simple_bind(url, &bind_dn, password).await
     }
 
-    pub fn issue_token(&self, username: &str, provider: &str) -> String {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let exp = now.saturating_add(self.session_ttl_secs);
-        let payload = format!("{username}|{provider}|{exp}");
-        let sig = sign_hmac(&self.session_secret, payload.as_bytes());
-        format!("{payload}|{sig}")
-    }
-
-    pub fn verify_token(&self, token: &str) -> Option<(String, String)> {
-        let parts: Vec<&str> = token.split('|').collect();
-        if parts.len() != 4 {
-            return None;
+    async fn verify_ldap(&self, user: &str, password: &str) -> Result<Identity, LoginError> {
+        let url = self
+            .ldap_url
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or(LoginError::Directory)?;
+        let template = self
+            .ldap_bind_dn_template
+            .as_deref()
+            .filter(|s| s.contains("{username}"))
+            .ok_or(LoginError::Directory)?;
+        if user.trim().is_empty() || password.is_empty() {
+            return Err(LoginError::Invalid);
         }
-        let (user, provider, exp_str, sig) = (parts[0], parts[1], parts[2], parts[3]);
-        let exp: u64 = exp_str.parse().ok()?;
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        if now > exp {
-            return None;
-        }
-        let payload = format!("{user}|{provider}|{exp_str}");
-        let expected_sig = sign_hmac(&self.session_secret, payload.as_bytes());
-        if constant_time_eq(sig.as_bytes(), expected_sig.as_bytes()) {
-            Some((user.to_string(), provider.to_string()))
+        let url = if url.contains("://") {
+            url.to_owned()
         } else {
-            None
+            format!("ldap://{url}")
+        };
+        let dn = template.replace("{username}", &dn_escape(user.trim()));
+        let (conn, mut ldap) = LdapConnAsync::new(&url).await?;
+        ldap3::drive!(conn);
+        match ldap.simple_bind(&dn, password).await?.rc {
+            0 => (),
+            49 => return Err(LoginError::Invalid),
+            _ => return Err(LoginError::Directory),
         }
+        let Some(groups) = &self.access.groups else {
+            return Ok(self.identity(user, "ldap"));
+        };
+        // Read only the bound entry, on the same authenticated connection.
+        let (entries, _) = ldap
+            .search(&dn, Scope::Base, "(objectClass=*)", vec!["memberOf"])
+            .await?
+            .success()?;
+        let [entry] = entries.try_into().map_err(|_| LoginError::Directory)?;
+        let entry = SearchEntry::construct(entry);
+        let memberships = entry
+            .attrs
+            .iter()
+            .filter(|(key, _)| key.eq_ignore_ascii_case("memberOf"))
+            .flat_map(|(_, values)| values);
+        let matched = groups.matched(memberships);
+        let permissions = groups.resolve(&matched).ok_or(LoginError::NoGroup)?;
+        Ok(Identity {
+            user: user.trim().into(),
+            provider: "ldap".into(),
+            permissions,
+            groups: matched,
+        })
+    }
+
+    fn issue_token(&self, identity: &Identity) -> Option<(String, u64)> {
+        let ttl = if identity.provider == "ldap" && self.access.groups.is_some() {
+            self.session_ttl_secs.min(900)
+        } else {
+            self.session_ttl_secs
+        };
+        let exp = now_secs().saturating_add(ttl);
+        let payload = match (&self.access.groups, identity.provider.as_str()) {
+            (Some(groups), "ldap") => {
+                let data = serde_json::to_vec(&(
+                    &identity.user,
+                    exp,
+                    &groups.fingerprint,
+                    &identity.groups,
+                ))
+                .expect("serializable LDAP claims");
+                format!("g2.{}", hex::encode(data))
+            }
+            _ => format!(
+                "{}|{}|{exp}",
+                hex::encode(&identity.user),
+                identity.provider
+            ),
+        };
+        Some((self.sign_session(&payload)?, ttl))
+    }
+
+    fn visibility(&self, user: &mut Identity) -> Option<Visibility> {
+        let scope = self.access.scopes.resolve(&user.provider, &user.user)?;
+        scope.limit(&mut user.permissions);
+        Some(scope)
+    }
+
+    fn sign_session(&self, payload: &str) -> Option<String> {
+        let mut id = [0u8; 32];
+        getrandom::fill(&mut id).ok()?;
+        let body = format!("s3.{}.{payload}", hex::encode(id));
+        let sig = sign_hmac(&self.session_secret, body.as_bytes());
+        Some(format!("{body}|{sig}"))
+    }
+
+    fn verify_token(&self, token: &str) -> Option<Identity> {
+        let (payload, sig) = token.rsplit_once('|')?;
+        let expected = sign_hmac(&self.session_secret, payload.as_bytes());
+        if !constant_time_eq(sig.as_bytes(), expected.as_bytes()) {
+            return None;
+        }
+        let (nonce, payload) = payload.strip_prefix("s3.")?.split_once('.')?;
+        if nonce.len() != 64 {
+            return None;
+        }
+        if let Some(provider) = &self.oidc {
+            return provider.session(payload, &self.access);
+        }
+        if let Some(data) = payload.strip_prefix("g2.").filter(|s| !s.contains('|')) {
+            let groups = self.access.groups.as_ref()?;
+            let (user, exp, fingerprint, matched): (String, u64, String, BTreeSet<usize>) =
+                serde_json::from_slice(&hex::decode(data).ok()?).ok()?;
+            if now_secs() >= exp || fingerprint != groups.fingerprint {
+                return None;
+            }
+            return Some(Identity {
+                user,
+                provider: "ldap".into(),
+                permissions: groups.resolve(&matched)?,
+                groups: matched,
+            });
+        }
+        // Never upgrade a bind-only session to LDAP group access.
+        let mut parts = payload.split('|');
+        let (user, provider, exp) = (
+            parts.next()?,
+            parts.next()?,
+            parts.next()?.parse::<u64>().ok()?,
+        );
+        if parts.next().is_some()
+            || now_secs() >= exp
+            || !(provider == "local" || (provider == "ldap" && self.access.groups.is_none()))
+        {
+            return None;
+        }
+        let username = String::from_utf8(hex::decode(user).ok()?).ok()?;
+        Some(self.identity(&username, provider))
+    }
+
+    async fn session(&self, token: Option<String>) -> replicator_core::Result<Option<Identity>> {
+        if !self.enabled {
+            return Ok(Some(self.identity("anonymous", "none")));
+        }
+        let Some(token) = token else { return Ok(None) };
+        let Some(user) = self.verify_token(&token) else {
+            return Ok(None);
+        };
+        let configured = match user.provider.as_str() {
+            "local" => {
+                self.local_user.as_deref() == Some(user.user.as_str())
+                    && self
+                        .local_password
+                        .as_ref()
+                        .is_some_and(|pw| !pw.is_empty())
+            }
+            "ldap" => self.ldap_url.is_some() && self.ldap_bind_dn_template.is_some(),
+            "oidc" => self.oidc.is_some(),
+            _ => false,
+        };
+        if !configured {
+            return Ok(None);
+        }
+        Ok(self.registry.active(&digest(&token)).await?.then_some(user))
     }
 }
 
@@ -131,12 +320,15 @@ fn default_provider() -> String {
 #[derive(Debug, Serialize)]
 pub struct SessionInfo {
     pub auth_enabled: bool,
-    pub role: Option<Role>,
+    pub role: Option<&'static str>,
+    pub permissions: Permissions,
     pub authenticated: bool,
     pub username: Option<String>,
     pub provider: Option<String>,
     pub local_enabled: bool,
     pub ldap_enabled: bool,
+    pub oidc_enabled: bool,
+    pub scoped: bool,
 }
 
 pub fn extract_session_token(req: &Request) -> Option<String> {
@@ -171,58 +363,133 @@ pub async fn require_auth_middleware(
         .map(|p| p.as_str())
         .unwrap_or("")
         .to_owned();
-    if matches!(
-        route.as_str(),
-        "/" | "/healthz"
-            | "/readyz"
-            | "/metrics"
-            | "/api/auth/login"
-            | "/api/auth/session"
-            | "/api/auth/logout"
-    ) {
+    if matches!(route.as_str(), "/healthz" | "/readyz") {
         return next.run(req).await;
     }
-    let (user, provider) = if auth.enabled {
-        let Some(identity) = extract_session_token(&req).and_then(|t| auth.verify_token(&t)) else {
-            return (
-                StatusCode::UNAUTHORIZED,
-                Json(json!({"error":"authentication required"})),
-            )
-                .into_response();
-        };
-        identity
-    } else {
-        ("anonymous".into(), "none".into())
-    };
-    let role = auth.access.role(&provider, &user);
-    let (required, action) = policy(req.method().as_str(), &route);
-    let id = if route.starts_with("/api/jobs/") {
-        req.extract_parts::<Path<String>>().await.ok().map(|v| v.0)
+    let peer = auth.network.peer(&req);
+    if peer.is_some() && route == "/" {
+        return next.run(req).await;
+    }
+    let login = matches!(
+        route.as_str(),
+        "/api/auth/login" | "/api/auth/oidc/callback"
+    );
+    let public = (route == "/metrics" && !auth.access.scopes.enabled())
+        || matches!(
+            route.as_str(),
+            "/api/auth/login"
+                | "/api/auth/session"
+                | "/api/auth/logout"
+                | "/api/auth/oidc/start"
+                | "/api/auth/oidc/callback"
+        );
+    let mut blocked = if peer.is_none() {
+        Some(StatusCode::FORBIDDEN.into_response())
     } else {
         None
     };
-    req.extensions_mut().insert(role);
-    let response = if role < required {
+    if let Some(ip) = peer.filter(|_| {
+        auth.enabled && matches!(route.as_str(), "/api/auth/login" | "/api/auth/oidc/start")
+    }) {
+        blocked = match auth
+            .registry
+            .admit(&digest(&format!("ip:{ip}")), auth.network.per_ip)
+            .await
+        {
+            Ok(true) => None,
+            Ok(false) => Some(limited()),
+            Err(_) => Some(unavailable()),
+        };
+    }
+    let mut identity = if blocked.is_some() || (login && auth.enabled) {
+        None
+    } else {
+        match auth.session(extract_session_token(&req)).await {
+            Ok(user) => user,
+            Err(_) => {
+                blocked = Some(unavailable());
+                None
+            }
+        }
+    };
+
+    let visibility = identity.as_mut().and_then(|u| auth.visibility(u));
+    if visibility.is_none() {
+        identity = None;
+    }
+    let mut in_scope = true;
+    if let Some(scope) = &visibility {
+        if scope.restricted() && (route.starts_with("/api/jobs/") || route == "/metrics") {
+            in_scope = false;
+        }
+        req.extensions_mut().insert(scope.clone());
+    }
+    let method = req.method().clone();
+    let required = policy(method.as_str(), &route);
+    let context = Context::default();
+    if route.contains("{id}") {
+        if let Ok(Path(params)) = req.extract_parts::<Path<BTreeMap<String, String>>>().await {
+            if let Some(id) = params.get("id") {
+                context.target("job_id", id);
+                if route.starts_with("/api/jobs/") {
+                    in_scope = visibility.as_ref().is_some_and(|s| s.permits(id));
+                    if !in_scope {
+                        context.target("scope", "denied");
+                    }
+                }
+            }
+            if let Some(operation) = params.get("action") {
+                context.target("operation", operation);
+            }
+        }
+    }
+    req.extensions_mut().insert(context.clone());
+    let mut response = if let Some(response) = blocked {
+        response
+    } else if public {
+        if let Some(user) = &identity {
+            req.extensions_mut().insert(user.clone());
+        }
+        next.run(req).await
+    } else if let Some(user) = &identity {
+        if in_scope && required.is_some_and(|p| user.permissions.allows(p)) {
+            context.set_actor(user);
+            req.extensions_mut().insert(user.permissions.clone());
+            next.run(req).await
+        } else {
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error":"insufficient permissions"})),
+            )
+                .into_response()
+        }
+    } else {
         (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error":"insufficient permissions"})),
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error":"authentication required"})),
         )
             .into_response()
-    } else {
-        next.run(req).await
     };
-    if let Some(action) = action {
-        auth.access
-            .record(
-                &user,
-                &provider,
-                role,
-                action,
-                id.as_deref(),
-                response.status(),
-            )
-            .await;
+    if login && auth.enabled {
+        // Only a successful login handler can supply a verified principal.
+        identity = response.extensions_mut().remove::<Identity>();
     }
+    if route.starts_with("/api/auth/") {
+        response.headers_mut().insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
+    }
+    let event = Event {
+        method: method.as_str(),
+        route: &route,
+        identity: identity.as_ref(),
+        required,
+        status: response.status(),
+    };
+    auth.access
+        .record(event.line(&context, auth.access.groups.as_ref()))
+        .await;
     response
 }
 
@@ -230,98 +497,138 @@ pub async fn session_handler(
     State(auth): State<Arc<AuthConfig>>,
     req: Request,
 ) -> Json<SessionInfo> {
-    let (authenticated, username, provider) = if !auth.enabled {
-        (
-            true,
-            Some("anonymous".to_string()),
-            Some("none".to_string()),
-        )
-    } else if let Some(tok) = extract_session_token(&req) {
-        match auth.verify_token(&tok) {
-            Some((u, p)) => (true, Some(u), Some(p)),
-            None => (false, None, None),
-        }
-    } else {
-        (false, None, None)
-    };
-
+    let session = req.extensions().get::<Identity>().cloned();
     Json(SessionInfo {
+        scoped: req
+            .extensions()
+            .get::<Visibility>()
+            .is_some_and(Visibility::restricted),
         auth_enabled: auth.enabled,
-        role: username
-            .as_deref()
-            .zip(provider.as_deref())
-            .map(|(u, p)| auth.access.role(p, u)),
-        authenticated,
-        username,
-        provider,
-        local_enabled: auth.local_user.is_some() && auth.local_password.is_some(),
-        ldap_enabled: auth.ldap_url.is_some() && auth.ldap_bind_dn_template.is_some(),
+        role: session.as_ref().map(Identity::role),
+        authenticated: session.is_some(),
+        username: session.as_ref().map(|s| s.user.clone()),
+        provider: session.as_ref().map(|s| s.provider.clone()),
+        permissions: session.map(|s| s.permissions).unwrap_or_default(),
+        oidc_enabled: auth.oidc.is_some(),
+        local_enabled: auth.oidc.is_none()
+            && auth.local_user.is_some()
+            && auth.local_password.is_some(),
+        ldap_enabled: auth.oidc.is_none()
+            && auth.ldap_url.is_some()
+            && auth.ldap_bind_dn_template.is_some(),
     })
 }
 
 pub async fn login_handler(
     State(auth): State<Arc<AuthConfig>>,
+    axum::Extension(audit): axum::Extension<Context>,
     Json(body): Json<LoginRequest>,
 ) -> Response {
     if !auth.enabled {
         return Json(json!({ "authenticated": true, "provider": "none" })).into_response();
     }
 
-    let provider_choice = body.provider.to_ascii_lowercase();
-    let mut authed_provider: Option<&'static str> = None;
-
-    if (provider_choice == "local" || provider_choice == "auto")
+    if auth.oidc.is_some() {
+        return (StatusCode::FORBIDDEN, Json(json!({"error":"SSO required"}))).into_response();
+    }
+    if body.username.is_empty()
+        || body.username.len() > 256
+        || body.username.chars().any(char::is_control)
+    {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    let key = digest(&format!("user:{}", body.username.trim().to_lowercase()));
+    match auth.registry.admit(&key, auth.network.per_user).await {
+        Ok(true) => {}
+        Ok(false) => return limited(),
+        Err(_) => return unavailable(),
+    }
+    let provider = body.provider.to_ascii_lowercase();
+    let result = if matches!(provider.as_str(), "local" | "auto")
         && auth.verify_local(&body.username, &body.password)
     {
-        authed_provider = Some("local");
-    }
-
-    if authed_provider.is_none()
-        && (provider_choice == "ldap" || provider_choice == "auto")
-        && auth.ldap_url.is_some()
-    {
-        match auth.verify_ldap(&body.username, &body.password).await {
-            Ok(true) => authed_provider = Some("ldap"),
-            Ok(false) => {}
-            Err(err) => {
-                if provider_choice == "ldap" {
-                    return (
-                        StatusCode::BAD_GATEWAY,
-                        Json(json!({ "error": format!("LDAP error: {err}") })),
-                    )
-                        .into_response();
+        Ok(auth.identity(&body.username, "local"))
+    } else if matches!(provider.as_str(), "ldap" | "auto") && auth.ldap_url.is_some() {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            auth.verify_ldap(&body.username, &body.password),
+        )
+        .await
+        .unwrap_or(Err(LoginError::Directory))
+    } else {
+        Err(LoginError::Invalid)
+    };
+    let identity = match result {
+        Ok(identity) => identity,
+        Err(error) => {
+            audit.target("attempted_user", &body.username);
+            audit.target(
+                "attempted_provider",
+                match provider.as_str() {
+                    "local" => "local",
+                    "ldap" => "ldap",
+                    "auto" if auth.ldap_url.is_some() => "ldap",
+                    "auto" => "local",
+                    _ => "unknown",
+                },
+            );
+            let (status, message) = match error {
+                LoginError::Invalid => (StatusCode::UNAUTHORIZED, "invalid username or password"),
+                LoginError::NoGroup => (StatusCode::FORBIDDEN, "no matching LDAP group"),
+                LoginError::Directory => {
+                    (StatusCode::BAD_GATEWAY, "LDAP authentication unavailable")
                 }
-            }
+            };
+            return (status, Json(json!({"error": message}))).into_response();
         }
-    }
-
-    let Some(provider) = authed_provider else {
+    };
+    let mut identity = identity;
+    if auth.visibility(&mut identity).is_none() {
         return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "invalid username or password" })),
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":"no console scope assigned"})),
         )
             .into_response();
+    }
+    let Some((token, ttl)) = auth.issue_token(&identity) else {
+        return unavailable();
     };
-
-    let token = auth.issue_token(&body.username, provider);
-    let cookie = format!(
-        "defnex_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={}",
-        auth.session_ttl_secs
-    );
+    if auth
+        .registry
+        .add(digest(&token), &identity.provider, &identity.user, ttl)
+        .await
+        .is_err()
+    {
+        return unavailable();
+    }
+    let cookie = format!("defnex_session={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={ttl}");
     (
         StatusCode::OK,
+        axum::Extension(identity.clone()),
         [(header::SET_COOKIE, cookie)],
         Json(json!({
             "authenticated": true,
-            "username": body.username,
-            "provider": provider,
+            "username": identity.user,
+            "provider": identity.provider,
+            "role": identity.permissions.label(),
+            "permissions": identity.permissions,
             "token": token,
         })),
     )
         .into_response()
 }
 
-pub async fn logout_handler() -> Response {
+pub async fn logout_handler(State(auth): State<Arc<AuthConfig>>, req: Request) -> Response {
+    if let Some(token) = extract_session_token(&req) {
+        if auth
+            .registry
+            .revoke(&Revoke::Session { id: digest(&token) })
+            .await
+            .is_err()
+        {
+            return unavailable();
+        }
+    }
     (
         StatusCode::OK,
         [(
@@ -350,129 +657,26 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-fn escape_ldap_dn_value(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for ch in input.chars() {
-        if matches!(ch, ',' | '+' | '"' | '\\' | '<' | '>' | ';') {
-            out.push('\\');
-        }
-        out.push(ch);
-    }
-    out
-}
-
-/// Pure-Rust LDAPv3 Simple Bind over TCP (`ldap://host:port`) or TLS (`ldaps://host:port`).
-async fn ldap_simple_bind(url: &str, bind_dn: &str, password: &str) -> Result<bool, String> {
-    let (use_tls, rest) = if let Some(r) = url.strip_prefix("ldaps://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("ldap://") {
-        (false, r)
-    } else {
-        (false, url)
-    };
-    let host_port = rest.split('/').next().unwrap_or(rest);
-    let addr = if host_port.contains(':') {
-        host_port.to_string()
-    } else if use_tls {
-        format!("{host_port}:636")
-    } else {
-        format!("{host_port}:389")
-    };
-
-    let packet = encode_ldap_bind_request(1, bind_dn, password);
-    let tcp = TcpStream::connect(&addr)
-        .await
-        .map_err(|e| format!("failed to connect to LDAP '{addr}': {e}"))?;
-
-    let mut resp_buf = [0u8; 256];
-    let n = if use_tls {
-        let host_only = host_port.split(':').next().unwrap_or(host_port);
-        let connector = tokio_native_tls::native_tls::TlsConnector::new()
-            .map_err(|e| format!("LDAP TLS init failed: {e}"))?;
-        let connector = tokio_native_tls::TlsConnector::from(connector);
-        let mut tls_stream = connector
-            .connect(host_only, tcp)
-            .await
-            .map_err(|e| format!("LDAP TLS handshake failed: {e}"))?;
-        tls_stream
-            .write_all(&packet)
-            .await
-            .map_err(|e| format!("LDAP write failed: {e}"))?;
-        tls_stream
-            .read(&mut resp_buf)
-            .await
-            .map_err(|e| format!("LDAP read failed: {e}"))?
-    } else {
-        let mut tcp = tcp;
-        tcp.write_all(&packet)
-            .await
-            .map_err(|e| format!("LDAP write failed: {e}"))?;
-        tcp.read(&mut resp_buf)
-            .await
-            .map_err(|e| format!("LDAP read failed: {e}"))?
-    };
-
-    parse_ldap_bind_response(&resp_buf[..n])
-}
-
-fn ber_len(len: usize) -> Vec<u8> {
-    if len < 0x80 {
-        vec![len as u8]
-    } else if len <= 0xFF {
-        vec![0x81, len as u8]
-    } else {
-        vec![0x82, (len >> 8) as u8, (len & 0xFF) as u8]
-    }
-}
-
-fn ber_tlv(tag: u8, val: &[u8]) -> Vec<u8> {
-    let mut out = vec![tag];
-    out.extend_from_slice(&ber_len(val.len()));
-    out.extend_from_slice(val);
-    out
-}
-
-pub fn encode_ldap_bind_request(message_id: u8, bind_dn: &str, password: &str) -> Vec<u8> {
-    let mut bind_body = Vec::new();
-    bind_body.extend_from_slice(&[0x02, 0x01, 0x03]); // INTEGER version = 3
-    bind_body.extend_from_slice(&ber_tlv(0x04, bind_dn.as_bytes())); // OCTET STRING name
-    bind_body.extend_from_slice(&ber_tlv(0x80, password.as_bytes())); // [0] simple auth
-
-    let mut msg_body = Vec::new();
-    msg_body.extend_from_slice(&[0x02, 0x01, message_id]); // INTEGER messageID
-    msg_body.extend_from_slice(&ber_tlv(0x60, &bind_body)); // [APPLICATION 0] BindRequest
-    ber_tlv(0x30, &msg_body) // SEQUENCE
-}
-
-pub fn parse_ldap_bind_response(bytes: &[u8]) -> Result<bool, String> {
-    // Expect SEQUENCE { INTEGER msgId, [APPLICATION 1] BindResponse { ENUMERATED resultCode, ... } }
-    if bytes.len() < 7 || bytes[0] != 0x30 {
-        return Err("invalid LDAP BindResponse".to_string());
-    }
-    // Locate BindResponse tag 0x61
-    let Some(pos) = bytes.iter().position(|&b| b == 0x61) else {
-        return Err("missing BindResponse tag".to_string());
-    };
-    let rest = &bytes[pos + 1..];
-    if rest.is_empty() {
-        return Err("truncated BindResponse".to_string());
-    }
-    let len_offset = if rest[0] & 0x80 == 0 {
-        1
-    } else {
-        1 + (rest[0] & 0x7F) as usize
-    };
-    let body = rest.get(len_offset..).unwrap_or(&[]);
-    if body.len() >= 3 && body[0] == 0x0A && body[1] == 0x01 {
-        Ok(body[2] == 0x00) // 0 = success, 49 = invalidCredentials
-    } else {
-        Err("malformed LDAP BindResponse resultCode".to_string())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn managed_console_requires_an_enabled_login_provider() {
+        let mut cfg = AuthConfig::disabled();
+        cfg.local_user = Some("admin".into());
+        cfg.local_password = Some("fixture".into());
+        assert!(cfg.require_managed_login().is_err());
+        cfg.enabled = true;
+        assert!(cfg.require_managed_login().is_ok());
+        cfg.local_password = Some("  ".into());
+        assert!(cfg.require_managed_login().is_err());
+        cfg.ldap_url = Some("ldaps://directory.example".into());
+        assert!(cfg.require_managed_login().is_err());
+        cfg.ldap_bind_dn_template = Some("uid={username},dc=example".into());
+        assert!(cfg.require_managed_login().is_ok());
+    }
 
     #[test]
     fn session_hmac_matches_fixed_sha256_vector() {
@@ -493,30 +697,99 @@ mod tests {
         assert!(cfg.verify_local("admin", "s3cr3t"));
         assert!(!cfg.verify_local("admin", "wrong"));
 
-        let tok = cfg.issue_token("admin", "local");
-        assert_eq!(
-            cfg.verify_token(&tok),
-            Some(("admin".to_string(), "local".to_string()))
-        );
+        let admin = cfg.identity("admin", "local");
+        let (tok, _) = cfg.issue_token(&admin).unwrap();
+        assert_eq!(cfg.verify_token(&tok), Some(admin));
         assert!(cfg.verify_token(&format!("{tok}tampered")).is_none());
     }
 
     #[test]
-    fn ldap_ber_bind_encode_and_response_decode_work() {
-        let pkt = encode_ldap_bind_request(1, "uid=murat,ou=users,dc=defnex,dc=io", "pw123");
-        assert_eq!(pkt[0], 0x30);
-        assert!(pkt.windows(5).any(|w| w == b"pw123"));
+    fn group_sessions_are_bound_to_the_policy_and_expire() {
+        use crate::access::{GroupPolicy, Permission};
+        let mut cfg = AuthConfig::disabled();
+        cfg.enabled = true;
+        let user = "ada";
+        let (legacy, _) = cfg.issue_token(&cfg.identity(user, "ldap")).unwrap();
+        let (local, _) = cfg.issue_token(&cfg.identity(user, "local")).unwrap();
+        let configure =
+            |raw| Some(GroupPolicy::parse(raw, "ldaps://test", "uid={username},dc=test").unwrap());
+        cfg.access.groups = configure(r#"{"cn=ops":["job.stop"]}"#);
+        assert!(cfg.verify_token(&legacy).is_none());
+        assert_eq!(cfg.verify_token(&local), Some(cfg.identity(user, "local")));
+        let policy = cfg.access.groups.as_ref().unwrap();
+        let groups = policy.matched(["cn=ops".into()].iter());
+        let permissions = policy.resolve(&groups).unwrap();
+        let identity = Identity {
+            user: user.into(),
+            provider: "ldap".into(),
+            permissions,
+            groups,
+        };
+        let (token, ttl) = cfg.issue_token(&identity).unwrap();
+        assert_eq!(ttl, 900);
+        let restored = cfg.verify_token(&token).unwrap();
+        assert!(restored.permissions.allows(Permission::JobStop));
+        assert!(!restored.permissions.allows(Permission::JobStart));
+        let forged = token.replace(&hex::encode("[0]"), &hex::encode("[1]"));
+        assert_ne!(forged, token);
+        assert!(cfg.verify_token(&forged).is_none());
+        cfg.session_ttl_secs = 0;
+        assert!(cfg
+            .verify_token(&cfg.issue_token(&identity).unwrap().0)
+            .is_none());
+        cfg.access.groups = configure(r#"{"cn=ops":["viewer"]}"#);
+        assert!(cfg.verify_token(&token).is_none());
+        cfg.access.groups = None;
+        assert!(cfg.verify_token(&token).is_none());
+    }
 
-        // Minimal BindResponse: 30 0c 02 01 01 61 07 0a 01 00 04 00 04 00
-        let ok_resp = [
-            0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00,
-        ];
-        assert_eq!(parse_ldap_bind_response(&ok_resp), Ok(true));
+    #[tokio::test]
+    async fn ldap_search_uses_the_bound_dn_and_requires_success() {
+        use crate::access::{GroupPolicy, Permission};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ldap://{}", listener.local_addr().unwrap());
+        let template = "uid={username},dc=t";
+        let mut cfg = AuthConfig::disabled();
+        cfg.enabled = true;
+        cfg.access.groups =
+            Some(GroupPolicy::parse(r#"{"cn=ops":["job.stop"]}"#, &url, template).unwrap());
+        cfg.ldap_url = Some(url);
+        cfg.ldap_bind_dn_template = Some(template.into());
 
-        let bad_resp = [
-            0x30, 0x0c, 0x02, 0x01, 0x01, 0x61, 0x07, 0x0a, 0x01, 49, 0x04, 0x00, 0x04, 0x00,
-        ];
-        assert_eq!(parse_ldap_bind_response(&bad_resp), Ok(false));
+        let server = tokio::spawn(async move {
+            for code in [0, 50] {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                for tag in [0x60, 0x63] {
+                    // Both fixture requests fit in a short-form BER sequence.
+                    assert_eq!(sock.read_u8().await.unwrap(), 0x30);
+                    let mut body = vec![0; sock.read_u8().await.unwrap() as usize];
+                    sock.read_exact(&mut body).await.unwrap();
+                    assert_eq!(body[3], tag);
+                    let dn = br"uid=a\2cb,dc=t";
+                    assert!(body.windows(dn.len()).any(|w| w == dn));
+                    if tag == 0x60 {
+                        sock.write_all(b"\x30\x0c\x02\x01\x01\x61\x07\x0a\x01\x00\x04\x00\x04\x00")
+                            .await
+                            .unwrap();
+                    } else {
+                        assert!(body.windows(8).any(|w| w == b"memberOf"));
+                        // One entry followed by SearchResultDone. Partial results must grant nothing.
+                        sock.write_all(b"\x30\x2d\x02\x01\x02\x64\x28\x04\x0euid=a\\2cb,dc=t\x30\x16\x30\x14\x04\x08memberOf\x31\x08\x04\x06cn=ops").await.unwrap();
+                        sock.write_all(&[0x30, 12, 2, 1, 2, 0x65, 7, 10, 1, code, 4, 0, 4, 0])
+                            .await
+                            .unwrap();
+                    }
+                }
+            }
+        });
+        let identity = cfg.verify_ldap("a,b", "pw").await.unwrap();
+        assert!(identity.permissions.allows(Permission::JobStop));
+        assert!(!identity.permissions.allows(Permission::JobStart));
+        assert_eq!(
+            cfg.verify_ldap("a,b", "pw").await,
+            Err(LoginError::Directory)
+        );
+        server.await.unwrap();
     }
 
     #[tokio::test]
@@ -543,6 +816,9 @@ mod tests {
         cfg.ldap_url = Some(format!("ldap://{addr}"));
         cfg.ldap_bind_dn_template = Some("uid={username},ou=users,dc=defnex,dc=io".to_string());
 
-        assert_eq!(cfg.verify_ldap("murat", "ldapPw").await, Ok(true));
+        assert_eq!(
+            cfg.verify_ldap("murat", "ldapPw").await,
+            Ok(cfg.identity("murat", "ldap"))
+        );
     }
 }

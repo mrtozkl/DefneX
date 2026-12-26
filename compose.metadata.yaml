@@ -1,0 +1,89 @@
+services:
+  metadata:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: defnex
+      POSTGRES_PASSWORD: ${DEFNEX_POSTGRES_PASSWORD:?Set a private bootstrap password}
+      DEFNEX_METADATA_PASSWORD: ${DEFNEX_METADATA_PASSWORD:?Set a separate metadata password}
+    volumes:
+      - metadata-data:/var/lib/postgresql/data
+      - ./charts/defnex/files/bootstrap.sql:/docker-entrypoint-initdb.d/01-defnex.sql:ro
+    networks: [metadata]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "defnex", "-d", "defnex"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  backup:
+    profiles: [backup]
+    build:
+      context: .
+      target: backup
+    restart: unless-stopped
+    depends_on:
+      metadata:
+        condition: service_healthy
+    command: ["metadata", "backup", "watch", "--interval-minutes", "${DEFNEX_BACKUP_INTERVAL_MINUTES:-1440}"]
+    environment:
+      DEFNEX_METADATA_HOST: metadata
+      DEFNEX_METADATA_TLS: "false"
+      DEFNEX_METADATA_PASSWORD: ${DEFNEX_METADATA_PASSWORD:?Set a separate metadata password}
+      DEFNEX_BACKUP_S3_BUCKET:
+      DEFNEX_BACKUP_S3_ACCESS_KEY_ID:
+      DEFNEX_BACKUP_S3_SECRET_ACCESS_KEY:
+      DEFNEX_BACKUP_S3_SESSION_TOKEN:
+      DEFNEX_BACKUP_S3_REGION:
+      DEFNEX_BACKUP_S3_PREFIX:
+      DEFNEX_BACKUP_S3_ENDPOINT:
+      DEFNEX_BACKUP_S3_PATH_STYLE:
+      DEFNEX_BACKUP_S3_CA_FILE:
+      DEFNEX_RECOVERY_HOST:
+      DEFNEX_RECOVERY_PORT:
+      DEFNEX_RECOVERY_DATABASE:
+      DEFNEX_RECOVERY_USER:
+      DEFNEX_RECOVERY_PASSWORD:
+      DEFNEX_RECOVERY_TLS:
+      DEFNEX_RECOVERY_CA_FILE:
+    networks: [default, metadata]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  ui:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      metadata:
+        condition: service_healthy
+    command: ["ui", "--config", "/var/lib/defnex/defnex.toml", "--secrets", "/var/lib/defnex/secrets.env", "--bind", "0.0.0.0:8080", "--auth-enabled"]
+    environment:
+      DEFNEX_METADATA_HOST: metadata
+      DEFNEX_METADATA_TLS: "false"
+      DEFNEX_METADATA_PASSWORD: ${DEFNEX_METADATA_PASSWORD:?Set a separate metadata password}
+      DEFNEX_DLQ_KEY:
+      DEFNEX_UI_USER: ${DEFNEX_UI_USER:-admin}
+      DEFNEX_UI_PASSWORD: ${DEFNEX_UI_PASSWORD:?Set a private UI password}
+      # Optional. Compose omits these variables when unset.
+      DEFNEX_ARCHIVE_S3_BUCKET:
+      DEFNEX_ARCHIVE_S3_ACCESS_KEY_ID:
+      DEFNEX_ARCHIVE_S3_SECRET_ACCESS_KEY:
+      DEFNEX_ARCHIVE_S3_SESSION_TOKEN:
+      DEFNEX_ARCHIVE_S3_REGION:
+      DEFNEX_ARCHIVE_S3_PREFIX:
+      DEFNEX_ARCHIVE_S3_ENDPOINT:
+      DEFNEX_ARCHIVE_S3_PATH_STYLE:
+      DEFNEX_ARCHIVE_S3_CA_FILE:
+    volumes:
+      - ui-data:/var/lib/defnex
+    networks: [default, metadata]
+    ports:
+      - "127.0.0.1:${DEFNEX_UI_PORT:-8080}:8080"
+
+volumes:
+  metadata-data:
+  ui-data:
+
+networks:
+  metadata:
+    internal: true

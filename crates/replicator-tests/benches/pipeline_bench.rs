@@ -236,7 +236,10 @@ fn make_deterministic_event(engine: EngineKind, seq: u64) -> CdcEvent {
         1 | 2 => {
             let mut after = BTreeMap::new();
             after.insert("id".to_string(), CanonicalValue::Int64(id));
-            after.insert("status".to_string(), CanonicalValue::String("updated".to_string()));
+            after.insert(
+                "status".to_string(),
+                CanonicalValue::String("updated".to_string()),
+            );
             if engine.data_model() == replicator_core::DataModel::Document {
                 after.insert(
                     "profile".to_string(),
@@ -265,14 +268,26 @@ fn make_deterministic_event(engine: EngineKind, seq: u64) -> CdcEvent {
         _ => {
             let mut after = BTreeMap::new();
             after.insert("id".to_string(), CanonicalValue::Int64(id));
-            after.insert("status".to_string(), CanonicalValue::String("active".to_string()));
-            after.insert("amount".to_string(), CanonicalValue::Decimal("125.75".to_string()));
+            after.insert(
+                "status".to_string(),
+                CanonicalValue::String("active".to_string()),
+            );
+            after.insert(
+                "amount".to_string(),
+                CanonicalValue::Decimal("125.75".to_string()),
+            );
             if engine.data_model() == replicator_core::DataModel::Document {
                 after.insert(
                     "profile".to_string(),
                     CanonicalValue::Document(BTreeMap::from([
-                        ("city".to_string(), CanonicalValue::String("Istanbul".to_string())),
-                        ("zip".to_string(), CanonicalValue::String("34000".to_string())),
+                        (
+                            "city".to_string(),
+                            CanonicalValue::String("Istanbul".to_string()),
+                        ),
+                        (
+                            "zip".to_string(),
+                            CanonicalValue::String("34000".to_string()),
+                        ),
                     ])),
                 );
             } else {
@@ -482,10 +497,26 @@ fn main() {
     const EVENTS_PER_RUN: u64 = 100_000;
     let batch_sizes = [100usize, 500, 2000];
     let workloads = [
-        (MappingDirection::R2R, EngineKind::Postgres, EngineKind::Oracle),
-        (MappingDirection::D2D, EngineKind::MongoDb, EngineKind::Couchbase),
-        (MappingDirection::R2D, EngineKind::Mssql, EngineKind::MongoDb),
-        (MappingDirection::D2R, EngineKind::Couchbase, EngineKind::Postgres),
+        (
+            MappingDirection::R2R,
+            EngineKind::Postgres,
+            EngineKind::Oracle,
+        ),
+        (
+            MappingDirection::D2D,
+            EngineKind::MongoDb,
+            EngineKind::Couchbase,
+        ),
+        (
+            MappingDirection::R2D,
+            EngineKind::Mssql,
+            EngineKind::MongoDb,
+        ),
+        (
+            MappingDirection::D2R,
+            EngineKind::Couchbase,
+            EngineKind::Postgres,
+        ),
     ];
 
     let rt = tokio::runtime::Builder::new_multi_thread()

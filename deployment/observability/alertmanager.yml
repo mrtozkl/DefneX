@@ -1,0 +1,9 @@
+# Local-only mode keeps active alerts and silences without sending messages.
+route:
+  receiver: operations
+  group_by: [namespace, service, alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: operations

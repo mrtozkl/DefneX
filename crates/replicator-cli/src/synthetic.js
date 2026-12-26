@@ -2,24 +2,31 @@ function openSynthetic() {
   const dbs = Object.entries(workspace.databases)
     .filter(([, db]) => ['postgres', 'oracle'].includes(db.engine) && savedConnections.has(db))
     .map(([id, db]) => [id, id + ' · ' + engines[db.engine][0]]);
-  if (!dbs.length) throw Error('Save a PostgreSQL or Oracle connection first.');
+  const generate = can('synthetic.generate') || can('synthetic.start');
+  const available = generate && dbs.length > 0;
+  const browse = can('catalog.read');
+  const profiles = can('synthetic.provider.read');
+  const add = can('synthetic.provider.add');
+  const test = can('synthetic.provider.test');
   openEditor(
     'Synthetic data', 'synthetic', -1,
-    '<div id="generationJobs" aria-live="polite"></div><h3>Source and related tables</h3><div class="fieldset">' +
-      field('Database connection', 'database_id', dbs[0][0], dbs) +
-      field('Schema', 'schema', '', [], 'required') +
-      field('Source table', 'table', '', [], 'required') +
+    '<div id="generationJobs" aria-live="polite"></div>' +
+      (generate && !available ? '<p>Save a PostgreSQL or Oracle connection first.</p>' : '') +
+      '<div id="generationSource"><h3>Source and related tables</h3><div class="fieldset">' +
+      field('Database connection', 'database_id', dbs[0]?.[0], dbs) +
+      field('Schema', 'schema', '', browse ? [] : 'text', available ? 'required' : '') +
+      field('Source table', 'table', '', browse ? [] : 'text', available ? 'required' : '') +
       field('Rows to generate', 'rows', 100, 'number', 'required min="1"') +
       field('Seed', 'seed', 42, 'number', 'required min="0" max="4294967295"') +
       '</div><details class="syntheticOptions"><summary>Sampling, privacy and business rules</summary>' +
       field('Maximum sample rows per table', 'sample_rows', 8192, 'number', 'required min="1"') +
       field('Additional sensitive columns', 'sensitive', '', 'text', 'placeholder="account, home_location"') +
       field('Root table rules', 'rules', '', 'text', 'placeholder="amount >= 0, ordered < delivered"') +
-      '<p>Separate entries with commas. Use exact names and spaces around operators. Automatic privacy checks are always on.</p></details><h3>Text generation</h3><div class="fieldset">' +
+      '<p>Separate entries with commas. Use exact names and spaces around operators. Automatic privacy checks are always on.</p></details></div><div id="profileSelection"><h3>Text generation</h3><div class="fieldset">' +
       field('External LLM connection', 'llm', '', [['', 'Statistics only']]) +
       field('Served model', 'model', '', 'text', 'disabled placeholder="Select a connection"') +
       '</div><p class="syntheticNote" id="llmNote">Use an existing service. No model server will be started.</p>' +
-      '<button type="button" id="testSaved" hidden>Test selected model</button>' +
+      '<button type="button" id="testSaved" hidden>Test selected model</button></div>' +
       '<details class="syntheticOptions" id="addProvider"><summary>Add external LLM connection</summary>' +
       '<div class="fieldset"><label>Profile name<input id="profileName" placeholder="inference"></label>' +
       '<label>Protocol<select id="profileType"><option value="vllm">vLLM</option><option value="openai">OpenAI compatible</option><option value="ollama">Ollama</option></select></label>' +
@@ -29,18 +36,27 @@ function openSynthetic() {
       '<p>Use HTTPS for remote tokens. Testing sends only a fictional prompt.</p>' +
       '<div class="bar"><button type="button" id="testNew">Test model</button><button type="button" id="saveProvider">Save connection</button></div></details>' +
       '<p id="providerStatus" role="status"></p>' +
-      '<h3>Destination</h3>' +
+      '<div id="generationDestination"><h3>Destination</h3>' +
       field('<span id="schemaLabel"></span>', 'output_schema', '', 'text', 'placeholder="Leave blank for a read-only preview"') +
       '<p class="syntheticNote" id="oracleNote" hidden>Use an existing, separate Oracle owner. New tables are created before inserting rows. Empty tables may remain after a failure.</p>' +
       '<div id="summaryOption" hidden>' + check('Save to the database without a full JSON download', 'summary_only', false) + '</div>' +
+      '</div>' +
       check('Run in background and keep result for one hour', 'background', false) +
       '<div id="syntheticResult" aria-live="polite"></div>',
-    'Generate',
+    available ? (can('synthetic.generate') ? 'Generate' : 'Run in background') : false,
   );
   const state = dialogState;
   state.catalog = new Map();
   const f = $('editor').elements;
   const submit = $('buttons').querySelector('.primary');
+  $('generationSource').hidden = !available;
+  $('generationDestination').hidden = !available || !can('synthetic.write');
+  $('profileSelection').hidden = !profiles;
+  $('addProvider').hidden = !add && !test;
+  $('saveProvider').hidden = !add;
+  $('testNew').hidden = !test;
+  f.background.closest('label').hidden = !available || !can('synthetic.start') || !can('synthetic.generate');
+  f.background.checked = !can('synthetic.generate');
   const clear = () => {
     $('syntheticResult').replaceChildren();
     $('formError').textContent = '';
@@ -60,6 +76,12 @@ function openSynthetic() {
         f.output_schema.value = '';
         f.summary_only.checked = false;
         $('summaryOption').hidden = true;
+        if (!browse) {
+          f.schema.value = oracle ? db.username || '' : 'public';
+          f.table.value = '';
+          submit.disabled = false;
+          return;
+        }
         const schemas = await catalog(f.database_id.value);
         if (!current()) return;
         f.schema.innerHTML = options(schemas.map(({ name }) => [name, name]), oracle ? db.username?.toUpperCase() : 'public');
@@ -83,13 +105,14 @@ function openSynthetic() {
   const note = $('llmNote');
   const hint = note.textContent;
   async function profilesList(selected = '') {
+    if (!can('synthetic.provider.read')) return;
     const profiles = await request('/api/synthetic/providers');
     if (dialogState !== state) return;
     const choices = Object.entries(profiles).map(([id, p]) => [id, id + ' · ' + p.protocol]);
     f.llm.innerHTML = options([['', 'Statistics only'], ...choices], selected);
     f.llm.onchange = () => {
       $('providerStatus').textContent = '';
-      $('testSaved').hidden = !f.llm.value;
+      $('testSaved').hidden = !test || !f.llm.value;
       f.model.disabled = !f.llm.value;
       f.model.required = !!f.llm.value;
       f.model.value = profiles[f.llm.value]?.model || '';
@@ -128,17 +151,18 @@ function openSynthetic() {
   for (const input of [f.model, ...$('addProvider').querySelectorAll('input,select')]) {
     input.addEventListener('input', () => { $('providerStatus').textContent = ''; });
   }
-  state.refreshJobs = () => refreshGenerationJobs(state);
+  state.refreshJobs = () => can('synthetic.read') && refreshGenerationJobs(state);
   state.refreshJobs();
+  if (!available) return;
   f.database_id.onchange = () => load(false);
-  f.schema.onchange = () => load(true);
+  if (browse) f.schema.onchange = () => load(true);
   load(false);
 }
 
 async function generateSynthetic() {
   const state = dialogState;
   const submit = $('buttons').querySelector('.primary');
-  if (submit.disabled) return;
+  if (!submit || submit.disabled) return;
   const input = Object.fromEntries(new FormData($('editor')));
   input.rows = Number(input.rows);
   input.sample_rows = Number(input.sample_rows);
@@ -224,7 +248,7 @@ async function refreshGenerationJobs(state) {
       const done = ['failed','ready','cancelled'].includes(job.phase);
       if (!done) running = true;
       const percent = Math.floor(100 * job.completed / Math.max(1, job.total));
-      const action = (cmd, title) => '<button type="button" data-gen="' + cmd + '" data-id="' + job.id + '">' + title + '</button>';
+      const action = (cmd, title) => cmd !== 'view' && !can('synthetic.control') ? '' : '<button type="button" data-gen="' + cmd + '" data-id="' + job.id + '">' + title + '</button>';
       const buttons = done ? ((job.phase === 'ready' ? action('view','View result') : '') + action('remove','Remove')) :
         ['cancelling','committing'].includes(job.phase) ? '' : job.phase === 'pausing' ? action('cancel','Cancel job') :
         (job.phase === 'paused' ? action('resume','Resume') : action('pause','Pause')) + action('cancel','Cancel job');
@@ -234,7 +258,7 @@ async function refreshGenerationJobs(state) {
     }).join('');
     area.onclick = async (ev) => {
       const b = ev.target.closest('[data-gen]');
-      if (!b) return;
+      if (!b || (b.dataset.gen !== 'view' && !can('synthetic.control'))) return;
       const url = '/api/synthetic/jobs/' + b.dataset.id;
       b.disabled = true;
       try {

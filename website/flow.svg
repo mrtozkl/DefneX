@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 208" fill="none">
+  <defs>
+    <pattern id="dots" width="13" height="13" patternUnits="userSpaceOnUse"><circle fill="#66a9a3" opacity=".38" cx="6.5" cy="6.5" r="1"/></pattern>
+    <g id="box"><rect x="-23" y="-20" width="46" height="46" rx="12" fill="#057566" opacity=".12"/><rect x="-23" y="-23" width="46" height="46" rx="12" fill="#fbfffe" stroke="#92c9bf"/></g>
+    <g id="db" stroke="#15796e" stroke-width="2"><ellipse cy="-7" rx="10" ry="4"/><path d="M-10-7V7a10 4 0 0 0 20 0V-7M-10 0a10 4 0 0 0 20 0"/></g>
+    <g id="event"><rect width="12" height="7" x="-6" y="-3.5" rx="2.5" fill="#0d8b78" stroke="#cef6e8"/></g>
+  </defs>
+  <rect x="0" width="320" height="208" fill="url(#dots)"/>
+  <g stroke="#6ab3a8" stroke-width="2">
+    <path d="M42 51h35c31 0 15 53 48 53h73c32 0 17-53 48-53h36M42 157h35c31 0 15-53 48-53h73c32 0 17 53 48 53h36"/>
+  </g>
+  <use href="#event" x="83" y="52"/><use href="#event" transform="translate(103 133) rotate(-66)"/><use href="#event" transform="translate(219 81) rotate(-66)"/><use href="#event" x="244" y="157"/>
+  <use href="#box" x="39" y="51"/><use href="#db" x="39" y="51"/>
+  <use href="#box" x="39" y="157"/><path stroke="#15796e" stroke-width="2" stroke-linecap="round" d="M29 151h20m-20 6h14m-14 6h20"/>
+  <use href="#box" x="281" y="51"/><use href="#db" x="281" y="51"/>
+  <use href="#box" x="281" y="157"/>
+  <path stroke="#15796e" stroke-width="2" stroke-linejoin="round" d="m281 145 11 6-11 6-11-6zM270 157l11 6 11-6m-22 6 11 6 11-6"/>
+  <rect x="122" y="66" width="76" height="76" rx="23" fill="#76cfbd" opacity=".22"/>
+  <rect x="130" y="74" width="60" height="60" rx="17" fill="#096a61"/>
+  <g stroke-width="5" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M145 89h15a15 15 0 1 1 0 30h-15" stroke="#fff"/>
+    <path d="M142 104h20m-6-6 6 6-6 6" stroke="#9ef6d0"/>
+  </g>
+</svg>

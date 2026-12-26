@@ -30,7 +30,11 @@ use super::protocol::{
     PG_EPOCH_OFFSET_MICROS,
 };
 
+mod safety;
 mod snapshot;
+use replicator_core::traits::RelationSignature;
+mod spool;
+use replicator_core::{EngineConfig, SourceTransaction};
 
 /// Stream of PostgreSQL `CopyBoth` replication frames (`'w'` XLogData / `'k'` keepalive).
 #[async_trait]
@@ -44,6 +48,10 @@ pub struct PostgresWalSource {
     mapper: Arc<SchemaMapper>,
     injected_stream: Option<Box<dyn FrameStream>>,
     last_acked_lsn: Arc<AtomicU64>,
+    passwords: Option<Arc<dyn super::PasswordProvider>>,
+    prepared: Option<ReplicationSession>,
+    system_id: Option<u64>,
+    scanned: bool,
 }
 
 impl PostgresWalSource {
@@ -53,6 +61,10 @@ impl PostgresWalSource {
             mapper,
             injected_stream: None,
             last_acked_lsn: Arc::new(AtomicU64::new(0)),
+            passwords: None,
+            prepared: None,
+            system_id: None,
+            scanned: false,
         }
     }
 
@@ -66,7 +78,46 @@ impl PostgresWalSource {
             mapper,
             injected_stream: Some(stream),
             last_acked_lsn: Arc::new(AtomicU64::new(0)),
+            passwords: None,
+            prepared: None,
+            system_id: None,
+            scanned: false,
         }
+    }
+
+    pub fn with_password_provider(
+        mut self,
+        provider: Arc<dyn super::PasswordProvider>,
+    ) -> Result<Self> {
+        if self.injected_stream.is_some()
+            || self
+                .config
+                .connection_string
+                .as_deref()
+                .is_some_and(|s| !s.trim().is_empty())
+        {
+            return Err(ReplicatorError::config(
+                "password rotation requires separate PostgreSQL fields",
+            ));
+        }
+        self.passwords = Some(provider);
+        Ok(self)
+    }
+
+    async fn prepare(&mut self, password: String) -> bool {
+        let mut config = self.config.clone();
+        config.password = Some(password);
+        let Ok(Ok(session)) =
+            tokio::time::timeout(super::REAUTH_TIMEOUT, ReplicationSession::open(&config)).await
+        else {
+            return false;
+        };
+        if self.system_id.is_some_and(|id| id != session.system_id) {
+            return false;
+        }
+        self.config = config;
+        self.prepared = Some(session);
+        true
     }
 
     /// Returns the highest PostgreSQL `commit_lsn` acknowledged via `AckHandle`.
@@ -77,6 +128,39 @@ impl PostgresWalSource {
 
 #[async_trait]
 impl CdcSourceReader for PostgresWalSource {
+    fn snapshot_identity(&self) -> Result<String> {
+        let cfg = &self.config;
+        let pg = cfg
+            .effective_connection_string()?
+            .parse::<tokio_postgres::Config>()
+            .map_err(|_| ReplicatorError::config("invalid snapshot source"))?;
+        Ok(format!(
+            "{:?}",
+            (
+                pg.get_hosts(),
+                pg.get_ports(),
+                pg.get_dbname(),
+                pg.get_user(),
+                &cfg.slot_name,
+                &cfg.publication_name,
+                cfg.use_test_decoding
+            )
+        ))
+    }
+    async fn wait_for_reconnect(&mut self) {
+        let Some(provider) = self.passwords.clone() else {
+            return std::future::pending().await;
+        };
+        loop {
+            let password =
+                super::changed_password(provider.as_ref(), self.config.password.as_deref()).await;
+            if self.prepare(password).await {
+                return;
+            }
+            provider.record(false);
+        }
+    }
+
     fn engine(&self) -> EngineKind {
         EngineKind::Postgres
     }
@@ -108,9 +192,9 @@ impl CdcSourceReader for PostgresWalSource {
         if self.injected_stream.is_some() {
             return Ok(None);
         }
-        snapshot::open(&self.config, mode, mappings, capacity, cancel)
-            .await
-            .map(Some)
+        let snapshot = snapshot::open(&self.config, mode, mappings, capacity, cancel).await?;
+        self.scanned = true;
+        Ok(Some(snapshot))
     }
 
     async fn start(
@@ -119,13 +203,72 @@ impl CdcSourceReader for PostgresWalSource {
         channel_capacity: usize,
         cancel: CancellationToken,
     ) -> Result<SourceStream> {
+        self.stream(
+            resume_from,
+            channel_capacity,
+            cancel,
+            None,
+            |events, _, _| events,
+        )
+        .await
+    }
+
+    async fn start_transactions(
+        &mut self,
+        resume_from: Option<SourcePosition>,
+        config: &EngineConfig,
+        cancel: CancellationToken,
+    ) -> Result<SourceStream<SourceTransaction>> {
+        if self.config.use_test_decoding {
+            return Err(ReplicatorError::config(
+                "preserving transactions requires pgoutput",
+            ));
+        }
+        // Backpressure is per transaction here, regardless of the row channel capacity.
+        self.stream(
+            resume_from,
+            1,
+            cancel,
+            Some(config.clone()),
+            |events, spill, signatures| {
+                std::iter::once(match spill {
+                    Some(file) => SourceTransaction::Spilled(Box::new(file), signatures),
+                    None => SourceTransaction::Memory(events, signatures),
+                })
+            },
+        )
+        .await
+    }
+}
+
+impl PostgresWalSource {
+    async fn stream<T, I>(
+        &mut self,
+        resume_from: Option<SourcePosition>,
+        channel_capacity: usize,
+        cancel: CancellationToken,
+        limits: Option<EngineConfig>,
+        emit: fn(Vec<CdcEvent>, Option<spool::Committed>, Vec<RelationSignature>) -> I,
+    ) -> Result<SourceStream<T>>
+    where
+        T: Send + 'static,
+        I: IntoIterator<Item = T> + 'static,
+        I::IntoIter: Send,
+    {
         let _ = &self.mapper;
         let checkpoint = match resume_from {
             Some(SourcePosition::PostgresLsn {
                 commit_lsn,
                 op_seq_in_tx,
-                ..
-            }) => Some((commit_lsn, op_seq_in_tx)),
+                slot,
+            }) => {
+                if slot != self.config.slot_name {
+                    return Err(ReplicatorError::checkpoint(
+                        "checkpoint belongs to another PostgreSQL slot",
+                    ));
+                }
+                Some((commit_lsn, op_seq_in_tx))
+            }
             Some(other) => {
                 return Err(ReplicatorError::config(format!(
                     "PostgresWalSource expected PostgresLsn resume position, got {}",
@@ -147,8 +290,52 @@ impl CdcSourceReader for PostgresWalSource {
                     Some((lsn, _)) => Some(format_pg_lsn(lsn)),
                     None => self.config.start_lsn.clone(),
                 };
-                let (live_stream, writer) =
-                    LivePgReplicationStream::connect(&self.config, start_lsn.as_deref()).await?;
+                // Never interrupt a consistent scan. Check once before opening
+                // the WAL sender, in case the scan outlived a password.
+                if std::mem::take(&mut self.scanned) {
+                    if let Some(provider) = self.passwords.clone() {
+                        match tokio::time::timeout(super::REAUTH_TIMEOUT, provider.password()).await
+                        {
+                            Ok(Ok(p)) if Some(&p) == self.config.password.as_ref() => {}
+                            Ok(Ok(p)) if !p.is_empty() => {
+                                if !self.prepare(p).await {
+                                    provider.record(false);
+                                }
+                            }
+                            _ => provider.record(false),
+                        }
+                    }
+                }
+                let replacing = self.prepared.is_some();
+                let session = match self.prepared.take() {
+                    Some(session) => session,
+                    None => ReplicationSession::open(&self.config).await?,
+                };
+                self.system_id = Some(session.system_id);
+                let start = LivePgReplicationStream::connect(
+                    session,
+                    &self.config,
+                    start_lsn.as_deref(),
+                    checkpoint.is_none() && !replacing,
+                    replacing,
+                );
+                let (live_stream, writer) = if replacing {
+                    let result = tokio::select! {
+                        _ = cancel.cancelled() => return Err(ReplicatorError::cancelled("source handover cancelled")),
+                        result = tokio::time::timeout(super::REAUTH_TIMEOUT, start) => result,
+                    };
+                    let ok = matches!(result, Ok(Ok(_)));
+                    if let Some(provider) = &self.passwords {
+                        provider.record(ok);
+                    }
+                    result.ok().and_then(Result::ok).ok_or_else(|| {
+                        ReplicatorError::checkpoint(
+                            "PostgreSQL slot handover failed. Resume the job from its checkpoint",
+                        )
+                    })?
+                } else {
+                    start.await?
+                };
                 (Box::new(live_stream), Some(writer))
             };
 
@@ -165,6 +352,11 @@ impl CdcSourceReader for PostgresWalSource {
 
         tokio::spawn(async move {
             let mut state = PgDecodeState::new(slot_name, use_test_decoding, checkpoint);
+            if let Some(config) = limits {
+                state.max_tx_bytes = Some(config.max_batch_bytes);
+                state.spool_limit = config.transaction_spool_bytes;
+                state.spool_dir = config.transaction_spool_dir;
+            }
             let mut keepalive_timer = tokio::time::interval(status_interval);
             keepalive_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -194,9 +386,30 @@ impl CdcSourceReader for PostgresWalSource {
                                     Ok(CopyBothMessage::XLogData { wal_start, data, .. }) => {
                                         match state.process_xlog_data(wal_start, &data) {
                                             Ok(events) => {
-                                                for ev in events {
+                                                let completed = state.completed.take();
+                                                if events.is_empty() && completed.is_none() { continue; }
+                                                let (spill,release) = completed.unzip();
+                                                let signatures=std::mem::take(&mut state.touched).into_values().collect();
+                                                for ev in emit(events,spill,signatures) {
                                                     if tx.send(Ok(ev)).await.is_err() {
                                                         return;
+                                                    }
+                                                }
+                                                if let Some(mut release) = release {
+                                                    // One spill file at a time per source. Keep the WAL sender alive
+                                                    // without advancing the confirmed position during target writes.
+                                                    loop {
+                                                        tokio::select! {
+                                                            _ = cancel.cancelled() => return,
+                                                            _ = tx.closed() => return,
+                                                            _ = &mut release => break,
+                                                            _ = keepalive_timer.tick(), if live_writer.is_some() => {
+                                                                if let Some(writer) = &live_writer {
+                                                                    let applied = applied_lsn_ref.load(Ordering::SeqCst);
+                                                                    let _ = send_standby_status(writer, applied, applied, applied, false).await;
+                                                                }
+                                                            }
+                                                        }
                                                     }
                                                 }
                                             }
@@ -213,6 +426,9 @@ impl CdcSourceReader for PostgresWalSource {
                                 }
                             }
                             Ok(None) => {
+                                if state.max_tx_bytes.is_some() && state.active_xid.is_some() {
+                                    let _ = tx.send(Err(ReplicatorError::protocol("pgoutput ended before COMMIT"))).await;
+                                }
                                 trace!("PostgresWalSource stream reached EOF");
                                 break;
                             }
@@ -306,25 +522,35 @@ async fn send_standby_status(
 
 #[derive(Debug, Clone)]
 struct RelationMeta {
+    replica_identity: u8,
+    signature: RelationSignature,
     entity: EntityRef,
     columns: Vec<PgRelationColumn>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct PendingTxOp {
     entity: EntityRef,
     key: RecordKey,
     op: ChangeOp,
 }
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct PendingTx {
+    count: u32,
+    spool: Option<spool::Spool>,
+    bytes: usize,
     final_lsn: u64,
     commit_time_micros: i64,
     ops: Vec<PendingTxOp>,
 }
 
 struct PgDecodeState {
+    touched: BTreeMap<u32, RelationSignature>,
+    spool_limit: u64,
+    spool_dir: Option<std::path::PathBuf>,
+    completed: Option<(spool::Committed, tokio::sync::oneshot::Receiver<()>)>,
+    max_tx_bytes: Option<usize>,
     slot_name: String,
     use_test_decoding: bool,
     checkpoint: Option<(u64, u32)>,
@@ -342,7 +568,12 @@ impl PgDecodeState {
             slot_name,
             use_test_decoding,
             checkpoint,
+            touched: BTreeMap::new(),
             relations: HashMap::new(),
+            max_tx_bytes: None,
+            spool_limit: 0,
+            spool_dir: None,
+            completed: None,
             open_txs: HashMap::new(),
             tx_stack: Vec::new(),
             active_xid: None,
@@ -355,6 +586,9 @@ impl PgDecodeState {
         self.open_txs.insert(
             xid,
             PendingTx {
+                count: 0,
+                spool: None,
+                bytes: 0,
                 final_lsn,
                 commit_time_micros,
                 ops: Vec::new(),
@@ -396,6 +630,9 @@ impl PgDecodeState {
     fn process_xlog_data(&mut self, wal_start: u64, data: &[u8]) -> Result<Vec<CdcEvent>> {
         if data.is_empty() {
             return Ok(Vec::new());
+        }
+        if self.max_tx_bytes.is_some() {
+            return self.process_pgoutput(wal_start, decode_pgoutput(data)?);
         }
         let is_pgoutput_tag = matches!(
             data[0],
@@ -439,6 +676,10 @@ impl PgDecodeState {
                 commit_time_micros,
                 xid,
             } => {
+                if self.max_tx_bytes.is_some() && self.active_xid.is_some() {
+                    return Err(ReplicatorError::protocol("nested pgoutput BEGIN"));
+                }
+                self.touched.clear();
                 self.begin_tx(xid, final_lsn, commit_time_micros);
                 Ok(Vec::new())
             }
@@ -447,17 +688,34 @@ impl PgDecodeState {
                 namespace,
                 name,
                 columns,
-                ..
+                replica_identity,
             } => {
                 let ns = if namespace.is_empty() {
                     None
                 } else {
                     Some(namespace)
                 };
+                let entity = EntityRef::new(ns, name);
+                let signature =
+                    safety::signature(relation_id, &entity, replica_identity, &columns)?;
+                if self.max_tx_bytes.is_some() {
+                    safety::check_relation(&entity, replica_identity, &columns)?;
+                    if self
+                        .relations
+                        .get(&relation_id)
+                        .is_some_and(|old| old.signature != signature)
+                    {
+                        return Err(ReplicatorError::fatal(format!(
+                            "pgoutput schema changed for {entity}. Reconcile before resuming"
+                        )));
+                    }
+                }
                 self.relations.insert(
                     relation_id,
                     RelationMeta {
-                        entity: EntityRef::new(ns, name),
+                        replica_identity,
+                        signature,
+                        entity,
                         columns,
                     },
                 );
@@ -469,6 +727,12 @@ impl PgDecodeState {
                         "pgoutput Insert references unknown relation_id {relation_id}"
                     ))
                 })?;
+                if self.max_tx_bytes.is_some() {
+                    self.touched
+                        .entry(relation_id)
+                        .or_insert_with(|| rel.signature.clone());
+                    safety::check_tuple(rel, &tuple, false)?;
+                }
                 let after = tuple_to_map(&rel.columns, &tuple, None);
                 let key = extract_pg_key(&rel.columns, &after, None);
                 let pending = PendingTxOp {
@@ -476,24 +740,41 @@ impl PgDecodeState {
                     key,
                     op: ChangeOp::Insert { after },
                 };
-                self.push_tx_op(wal_start, pending);
+                self.push_tx_op(wal_start, pending)?;
                 Ok(Vec::new())
             }
             PgOutputMessage::Update {
                 relation_id,
                 old_tuple,
                 new_tuple,
-                ..
+                old_is_key,
             } => {
                 let rel = self.relations.get(&relation_id).ok_or_else(|| {
                     ReplicatorError::protocol(format!(
                         "pgoutput Update references unknown relation_id {relation_id}"
                     ))
                 })?;
+                if self.max_tx_bytes.is_some() {
+                    self.touched
+                        .entry(relation_id)
+                        .or_insert_with(|| rel.signature.clone());
+                    safety::check_tuple(rel, &new_tuple, false)?;
+                }
                 let before = old_tuple
                     .as_ref()
-                    .map(|t| tuple_to_map(&rel.columns, t, None));
+                    .map(|t| safety::old_row(rel, t, old_is_key))
+                    .transpose()?;
                 let after = tuple_to_map(&rel.columns, &new_tuple, before.as_ref());
+                if let Some(before) = &before {
+                    if old_is_key || rel.replica_identity != b'f' {
+                        safety::check_key_change(rel, before, &after)?;
+                    }
+                }
+                if self.max_tx_bytes.is_some() && after.len() != rel.columns.len() {
+                    return Err(ReplicatorError::fatal(
+                        "cannot reconstruct unchanged TOAST value in transaction mode",
+                    ));
+                }
                 let key = extract_pg_key(&rel.columns, &after, before.as_ref());
                 let pending = PendingTxOp {
                     entity: rel.entity.clone(),
@@ -505,20 +786,25 @@ impl PgDecodeState {
                         is_partial_diff: false,
                     },
                 };
-                self.push_tx_op(wal_start, pending);
+                self.push_tx_op(wal_start, pending)?;
                 Ok(Vec::new())
             }
             PgOutputMessage::Delete {
                 relation_id,
                 old_tuple,
-                ..
+                is_key,
             } => {
                 let rel = self.relations.get(&relation_id).ok_or_else(|| {
                     ReplicatorError::protocol(format!(
                         "pgoutput Delete references unknown relation_id {relation_id}"
                     ))
                 })?;
-                let before = tuple_to_map(&rel.columns, &old_tuple, None);
+                if self.max_tx_bytes.is_some() {
+                    self.touched
+                        .entry(relation_id)
+                        .or_insert_with(|| rel.signature.clone());
+                }
+                let before = safety::old_row(rel, &old_tuple, is_key)?;
                 let key = extract_pg_key(&rel.columns, &before, Some(&before));
                 let pending = PendingTxOp {
                     entity: rel.entity.clone(),
@@ -527,7 +813,7 @@ impl PgDecodeState {
                         before: Some(before),
                     },
                 };
-                self.push_tx_op(wal_start, pending);
+                self.push_tx_op(wal_start, pending)?;
                 Ok(Vec::new())
             }
             PgOutputMessage::Commit {
@@ -536,7 +822,21 @@ impl PgDecodeState {
                 commit_time_micros,
                 ..
             } => {
-                let tx = self.take_tx_for_commit(None, commit_lsn);
+                let mut tx = self.take_tx_for_commit(None, commit_lsn);
+                if self.max_tx_bytes.is_some() {
+                    if commit_lsn == 0 || tx.final_lsn != commit_lsn {
+                        return Err(ReplicatorError::protocol(
+                            "pgoutput COMMIT does not match BEGIN",
+                        ));
+                    }
+                    if self.checkpoint.is_some_and(|(lsn, seq)| {
+                        lsn == commit_lsn && seq.saturating_add(1) < tx.count
+                    }) {
+                        return Err(ReplicatorError::checkpoint(
+                            "checkpoint is inside a transaction. Reconcile the target before enabling preserve_transactions",
+                        ));
+                    }
+                }
                 let effective_lsn = if commit_lsn != 0 {
                     commit_lsn
                 } else if tx.final_lsn != 0 {
@@ -554,10 +854,51 @@ impl PgDecodeState {
                 let unix_micros = (effective_time != 0)
                     .then_some(effective_time.saturating_add(PG_EPOCH_OFFSET_MICROS));
 
+                if let Some(mut file) = tx.spool {
+                    if self.checkpoint.is_some_and(|(lsn, _)| effective_lsn <= lsn) {
+                        return Ok(Vec::new());
+                    }
+                    file.push(&mut tx.ops)?;
+                    let (release, wait) = tokio::sync::oneshot::channel();
+                    self.completed = Some((
+                        spool::Committed {
+                            spool: file,
+                            slot: self.slot_name.clone(),
+                            lsn: effective_lsn,
+                            count: tx.count,
+                            time: unix_micros,
+                            prior_seq: self.seq_in_stream,
+                            _release: release,
+                        },
+                        wait,
+                    ));
+                    self.seq_in_stream += u64::from(tx.count);
+                    return Ok(Vec::new());
+                }
                 Ok(self.finalize_tx_events(effective_lsn, unix_micros, tx.ops))
             }
-            PgOutputMessage::Truncate { .. }
-            | PgOutputMessage::Origin { .. }
+            PgOutputMessage::Truncate { relation_ids, .. } => {
+                // Row-level operations cannot represent TRUNCATE. Fail before COMMIT
+                // releases any buffered rows or a later event advances the checkpoint.
+                let relations = relation_ids
+                    .iter()
+                    .take(8)
+                    .map(|id| match self.relations.get(id) {
+                        Some(rel) => format!("{} ({id})", rel.entity),
+                        None => format!("relation_id {id}"),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err(ReplicatorError::fatal(format!(
+                    "Unsupported pgoutput TRUNCATE at WAL {} on slot '{}' affecting {} relations [{}]. \
+                     Reconcile the target and establish a new consistent snapshot before resuming.",
+                    format_pg_lsn(wal_start),
+                    self.slot_name,
+                    relation_ids.len(),
+                    relations,
+                )))
+            }
+            PgOutputMessage::Origin { .. }
             | PgOutputMessage::Type { .. }
             | PgOutputMessage::Message { .. } => Ok(Vec::new()),
         }
@@ -592,7 +933,7 @@ impl PgDecodeState {
                             key,
                             op: ChangeOp::Insert { after },
                         },
-                    );
+                    )?;
                 }
                 TestDecodingMessage::Update {
                     entity,
@@ -612,7 +953,7 @@ impl PgDecodeState {
                                 is_partial_diff: false,
                             },
                         },
-                    );
+                    )?;
                 }
                 TestDecodingMessage::Delete { entity, old_key } => {
                     let key = RecordKey::from_fields(old_key.clone());
@@ -625,16 +966,19 @@ impl PgDecodeState {
                                 before: Some(old_key),
                             },
                         },
-                    );
+                    )?;
                 }
             }
         }
         Ok(out)
     }
 
-    fn push_tx_op(&mut self, wal_start: u64, op: PendingTxOp) {
+    fn push_tx_op(&mut self, wal_start: u64, op: PendingTxOp) -> Result<()> {
         let xid = match self.active_xid {
             Some(id) if self.open_txs.contains_key(&id) => id,
+            _ if self.max_tx_bytes.is_some() => {
+                return Err(ReplicatorError::protocol("pgoutput change without BEGIN"));
+            }
             _ => {
                 self.synthetic_xid_seq = self.synthetic_xid_seq.wrapping_add(1);
                 let id = self.synthetic_xid_seq;
@@ -643,8 +987,36 @@ impl PgDecodeState {
             }
         };
         if let Some(tx) = self.open_txs.get_mut(&xid) {
+            if let Some(limit) = self.max_tx_bytes {
+                let size = CdcEvent::estimate_size(&op.entity, &op.key, &op.op);
+                if size > limit || tx.count == u32::MAX {
+                    return Err(ReplicatorError::fatal(format!(
+                        "PostgreSQL transaction {xid} exceeds engine.max_batch_bytes ({limit}) for one row or the operation limit"
+                    )));
+                }
+                if tx.bytes > limit - size {
+                    if self.spool_limit == 0 {
+                        return Err(ReplicatorError::fatal(format!(
+                            "PostgreSQL transaction {xid} exceeds engine.max_batch_bytes ({limit})"
+                        )));
+                    }
+                    if tx.spool.is_none() {
+                        tx.spool = Some(spool::Spool::new(
+                            self.spool_dir.as_deref(),
+                            self.spool_limit,
+                        )?);
+                    }
+                    if let Some(file) = &mut tx.spool {
+                        file.push(&mut tx.ops)?;
+                    }
+                    tx.bytes = 0;
+                }
+                tx.bytes += size;
+                tx.count += 1;
+            }
             tx.ops.push(op);
         }
+        Ok(())
     }
 
     fn finalize_tx_events(
@@ -813,6 +1185,24 @@ impl AsyncWrite for PgTransport {
 type PgStreamReader = tokio::io::ReadHalf<PgTransport>;
 type PgStreamWriter = tokio::io::WriteHalf<PgTransport>;
 
+struct ReplicationSession {
+    transport: PgTransport,
+    read_buf: BytesMut,
+    system_id: u64,
+}
+
+impl ReplicationSession {
+    async fn open(config: &PostgresSourceConfig) -> Result<Self> {
+        let (mut transport, mut read_buf) = LivePgReplicationStream::session(config).await?;
+        let system_id = pg_identify_system(&mut transport, &mut read_buf).await?;
+        Ok(Self {
+            transport,
+            read_buf,
+            system_id,
+        })
+    }
+}
+
 struct LivePgReplicationStream {
     reader: PgStreamReader,
     read_buf: BytesMut,
@@ -908,12 +1298,17 @@ impl LivePgReplicationStream {
     }
 
     async fn connect(
+        session: ReplicationSession,
         config: &PostgresSourceConfig,
         start_lsn: Option<&str>,
+        allow_create_slot: bool,
+        replacing: bool,
     ) -> Result<(Self, Arc<Mutex<PgStreamWriter>>)> {
-        let (mut transport, mut read_buf) = Self::session(config).await?;
-        // IDENTIFY_SYSTEM
-        let system_lsn = pg_identify_system(&mut transport, &mut read_buf).await?;
+        let ReplicationSession {
+            mut transport,
+            mut read_buf,
+            ..
+        } = session;
 
         // CREATE_REPLICATION_SLOT if missing
         let plugin = if config.use_test_decoding {
@@ -921,7 +1316,7 @@ impl LivePgReplicationStream {
         } else {
             "pgoutput"
         };
-        if config.create_slot_if_missing {
+        if allow_create_slot && config.create_slot_if_missing {
             pg_create_slot_if_missing(&mut transport, &mut read_buf, &config.slot_name, plugin)
                 .await?;
         }
@@ -933,7 +1328,9 @@ impl LivePgReplicationStream {
                 let _ = parse_pg_lsn(lsn)?;
                 lsn.trim().to_string()
             }
-            _ => system_lsn.unwrap_or_else(|| "0/0".to_string()),
+            // PostgreSQL clamps this to the slot's confirmed_flush_lsn. Starting at
+            // the current server tip would skip retained changes before our first ACK.
+            _ => "0/0".to_owned(),
         };
 
         let slot_q = quote_pg_ident_str(&config.slot_name);
@@ -949,25 +1346,27 @@ impl LivePgReplicationStream {
         let mut cmd_buf = BytesMut::new();
         frontend::query(&start_cmd, &mut cmd_buf)
             .map_err(|e| ReplicatorError::protocol(format!("PG START_REPLICATION encode: {e}")))?;
-        transport
-            .write_all(&cmd_buf)
-            .await
-            .map_err(ReplicatorError::from)?;
-        transport.flush().await.map_err(ReplicatorError::from)?;
-
-        // Wait for CopyBothResponse ('W')
-        loop {
-            let raw = read_raw_pg_frame(&mut transport, &mut read_buf).await?;
-            match raw.tag {
-                b'W' | b'H' => break,
-                b'N' | b'S' => continue,
-                b'E' => {
-                    return Err(parse_pg_error_payload(&raw.payload));
-                }
-                other => {
-                    return Err(ReplicatorError::protocol(format!(
+        'start: loop {
+            transport.write_all(&cmd_buf).await?;
+            transport.flush().await?;
+            loop {
+                let raw = read_raw_pg_frame(&mut transport, &mut read_buf).await?;
+                match raw.tag {
+                    b'W' | b'H' => break 'start,
+                    b'N' | b'S' => continue,
+                    // Backend teardown can lag the previous reader dropping its
+                    // socket. Only retry object_in_use, within the handover timeout.
+                    b'E' if replacing && raw.payload.split(|b| *b == 0).any(|v| v == b"C55006") => {
+                        while read_raw_pg_frame(&mut transport, &mut read_buf).await?.tag != b'Z' {}
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        continue 'start;
+                    }
+                    b'E' => return Err(parse_pg_error_payload(&raw.payload)),
+                    other => {
+                        return Err(ReplicatorError::protocol(format!(
                         "expected CopyBothResponse ('W') after START_REPLICATION, got 0x{other:02x}"
-                    )));
+                    )))
+                    }
                 }
             }
         }
@@ -1256,10 +1655,7 @@ async fn pg_startup_and_auth(
     }
 }
 
-async fn pg_identify_system(
-    transport: &mut PgTransport,
-    read_buf: &mut BytesMut,
-) -> Result<Option<String>> {
+async fn pg_identify_system(transport: &mut PgTransport, read_buf: &mut BytesMut) -> Result<u64> {
     let mut out = BytesMut::new();
     frontend::query("IDENTIFY_SYSTEM", &mut out)
         .map_err(|e| ReplicatorError::protocol(e.to_string()))?;
@@ -1269,43 +1665,22 @@ async fn pg_identify_system(
         .map_err(ReplicatorError::from)?;
     transport.flush().await.map_err(ReplicatorError::from)?;
 
-    let mut xlogpos_idx: Option<usize> = None;
-    let mut xlogpos: Option<String> = None;
-
+    let mut id = None;
     loop {
         match read_pg_backend_message(transport, read_buf).await? {
-            backend::Message::RowDescription(desc) => {
-                let mut fields = desc.fields();
-                let mut idx = 0usize;
-                while let Some(f) = fields
-                    .next()
-                    .map_err(|e| ReplicatorError::protocol(e.to_string()))?
-                {
-                    if f.name().eq_ignore_ascii_case("xlogpos") {
-                        xlogpos_idx = Some(idx);
-                    }
-                    idx += 1;
-                }
-            }
             backend::Message::DataRow(row) => {
-                let target_idx = xlogpos_idx.unwrap_or(2);
-                let mut ranges = row.ranges();
-                let mut idx = 0usize;
-                while let Some(range_opt) = ranges
-                    .next()
-                    .map_err(|e| ReplicatorError::protocol(e.to_string()))?
-                {
-                    if idx == target_idx {
-                        if let Some(range) = range_opt {
-                            if let Ok(s) = std::str::from_utf8(&row.buffer()[range]) {
-                                xlogpos = Some(s.to_string());
-                            }
-                        }
-                    }
-                    idx += 1;
+                // IDENTIFY_SYSTEM returns systemid in its first field.
+                if let Some(Some(range)) = row.ranges().next()? {
+                    id = std::str::from_utf8(&row.buffer()[range])
+                        .ok()
+                        .and_then(|s| s.parse().ok());
                 }
             }
-            backend::Message::ReadyForQuery(_) => return Ok(xlogpos),
+            backend::Message::ReadyForQuery(_) => {
+                return id.ok_or_else(|| {
+                    ReplicatorError::protocol("missing PostgreSQL system identifier")
+                });
+            }
             backend::Message::ErrorResponse(err) => return Err(pg_error_from_body(&err)),
             _ => {}
         }

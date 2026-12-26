@@ -5,6 +5,7 @@ on:
     branches: [main]
   push:
     branches: [main]
+    tags: ['v*']
   merge_group:
   workflow_dispatch:
 
@@ -37,6 +38,9 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         run: |
+          if [[ "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            BASE=$(git rev-parse HEAD^)
+          fi
           git diff --check "$BASE" HEAD
           git diff --name-only --diff-filter=ACMR -z "$BASE" HEAD -- '*.rs' |
             xargs -0 -r rustfmt --edition 2021 --config skip_children=true --check --
@@ -60,6 +64,74 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --workspace --locked
+      - name: Verify metadata storage against disposable PostgreSQL
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          DEFNEX_TEST_METADATA: "1"
+          DEFNEX_METADATA_HOST: 127.0.0.1
+          DEFNEX_METADATA_TLS: "false"
+        run: |
+          set -euo pipefail
+          POSTGRES_PASSWORD=$(openssl rand -hex 32)
+          DEFNEX_METADATA_PASSWORD=$(openssl rand -hex 32)
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          echo "::add-mask::$DEFNEX_METADATA_PASSWORD"
+          export POSTGRES_PASSWORD DEFNEX_METADATA_PASSWORD
+          pg=$(docker create --publish 127.0.0.1::5432 \
+            -e POSTGRES_DB=defnex -e POSTGRES_PASSWORD -e DEFNEX_METADATA_PASSWORD \
+            -v "$PWD/charts/defnex/files/bootstrap.sql:/docker-entrypoint-initdb.d/01-defnex.sql:ro" \
+            postgres:16-alpine -c wal_level=logical)
+          trap 'docker rm -fv "$pg" >/dev/null' EXIT
+          unset POSTGRES_PASSWORD
+          docker start "$pg"
+          timeout 60s docker exec "$pg" sh -c \
+            'until pg_isready -q -h 127.0.0.1 -U defnex -d defnex; do sleep 1; done'
+          DEFNEX_METADATA_PORT=$(docker port "$pg" 5432/tcp | cut -d: -f2)
+          export DEFNEX_METADATA_PORT
+          cargo test --locked -p replicator-cli --bin defnex metadata::tests::live_metadata_postgres \
+            -- --ignored --exact --color never | tee "$RUNNER_TEMP/metadata.log"
+          grep -Fx 'test metadata::tests::live_metadata_postgres ... ok' "$RUNNER_TEMP/metadata.log"
+          cargo build --locked -p replicator-cli --bin defnex
+          python3 -B scripts/check-metadata-tls.py target/debug/defnex
+          python3 -B scripts/check-pg-transactions.py "$pg" target/debug/defnex
+          python3 -B scripts/check-snapshot-copy.py "$pg" target/debug/defnex
+          python3 -B scripts/check-secret-providers.py "$pg" target/debug/defnex
+          python3 -B scripts/check-siem.py "$pg" target/debug/defnex
+          python3 -B scripts/check-external-retry.py "$pg" target/debug/defnex
+          python3 -B scripts/check-archive-cleanup.py "$pg" target/debug/defnex
+          trap 'docker compose -f docker-compose.test.yml down -v; docker rm -fv "$pg" >/dev/null' EXIT
+          docker compose -f docker-compose.test.yml up -d --wait s3
+          DEFNEX_TEST_S3_ENDPOINT=127.0.0.1:19000 python3 -B scripts/check-metadata-recovery.py "$pg" target/debug/defnex
+          if ! test -x /usr/lib/postgresql/16/bin/pg_dump; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql-client-16
+          fi
+          DEFNEX_PG_BIN=/usr/lib/postgresql/16/bin DEFNEX_TEST_S3_ENDPOINT=127.0.0.1:19000 \
+            python3 -B scripts/check-metadata-backup.py "$pg" target/debug/defnex
+      - name: Verify Kafka partition assignment and resume
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          DEFNEX_TEST_KAFKA: 127.0.0.1:19092
+        run: |
+          set -euo pipefail
+          broker=$(docker run -d --rm -p 127.0.0.1:19092:9092 \
+            -e KAFKA_NODE_ID=1 -e KAFKA_PROCESS_ROLES=broker,controller \
+            -e KAFKA_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093 \
+            -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:19092 \
+            -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+            -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+            apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed)
+          trap 'docker stop -t 5 "$broker" >/dev/null' EXIT
+          for i in {1..60}; do
+            if docker logs "$broker" 2>&1 | grep -E 'Kafka Server started|KafkaRaftServer.*started'; then break; fi
+            sleep 1
+          done
+          cargo test -p replicator-connectors --locked --lib kafka::source::tests::kafka_live_snapshot_and_resume \
+            -- --exact --ignored --color never | tee "$RUNNER_TEMP/kafka.log"
+          grep -Fx 'test kafka::source::tests::kafka_live_snapshot_and_resume ... ok' "$RUNNER_TEMP/kafka.log"
       - name: Verify Parquet restart against disposable S3 storage
         if: runner.os == 'Linux'
         shell: bash
@@ -88,6 +160,14 @@ jobs:
           version: v3.22.2
       - run: docker compose -f docker-compose.test.yml config --quiet
       - run: helm lint --strict charts/defnex
+      - run: helm lint --strict charts/defnex-postgres --set archive.destination=s3://test-bucket/protected/ --set archive.existingSecret=offsite
+      - run: python3 -B scripts/check-postgres-chart.py
+      - name: Recover an isolated PostgreSQL cluster to a timestamp
+        run: |
+          docker build -t defnex-pitr:local-check deployment/pitr
+          DEFNEX_TEST_METADATA=1 python3 -B scripts/check-pitr.py
+          DEFNEX_TEST_METADATA=1 python3 -B scripts/check-pitr.py --s3
+          DEFNEX_TEST_METADATA=1 python3 -B scripts/check-postgres-ha.py
       - name: Verify worker configuration and alert behavior
         shell: bash
         run: |
@@ -97,6 +177,15 @@ jobs:
             -v "$PWD/target/alert-check:/checks:ro" -w /checks \
             prom/prometheus@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996 \
             test rules alerts.test.yml
+      - name: Test OpenTelemetry, Grafana and Alertmanager
+        env:
+          DEFNEX_TEST_MONITORING: "1"
+        run: |
+          docker run --rm --network none --entrypoint /bin/amtool \
+            -v "$PWD/deployment/observability:/config:ro" \
+            prom/alertmanager@sha256:88b605de9aba0410775c1eb3438f951115054e0d307f23f274a4c705f51630c1 \
+            check-config /config/alertmanager.yml /config/alertmanager-webhook.yml /config/alertmanager-email.yml
+          python3 -B scripts/check-observability.py
       - name: Render optional services and check the UI backend
         shell: bash
         run: |
@@ -106,14 +195,120 @@ jobs:
           grep -F 'name: defnex-ui' ingress.yaml
           grep -F 'number: 8088' ingress.yaml
 
+  supply-chain:
+    name: Cargo and image security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify Trivy 0.77.0
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz -o trivy.tar.gz
+          echo 'c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz' | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Scan dependencies and the release image
+        run: bash scripts/scan-release.sh
+      - name: Save inventories and findings
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: security-reports
+          path: target/security/*.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Test a clean installation with the scanned binary and runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+          container=$(docker create "defnex:$GITHUB_SHA")
+          trap 'docker rm -v "$container" >/dev/null' EXIT
+          docker cp "$container:/usr/local/bin/defnex" target/security/defnex
+          python3 -B scripts/check-clean-install.py target/security/defnex \
+            --mongo --kafka --image "defnex:$GITHUB_SHA" --hours 0.003
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.22.2
+      - name: Verify Helm persistence and Kubernetes worker takeover
+        shell: bash
+        env:
+          DEFNEX_TEST_KIND: "1"
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/kind-bin"
+          curl -fsSL --retry 3 https://github.com/kubernetes-sigs/kind/releases/download/v0.30.0/kind-linux-amd64 \
+            -o "$RUNNER_TEMP/kind-bin/kind"
+          echo "517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889  $RUNNER_TEMP/kind-bin/kind" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/kind-bin/kind"
+          PATH="$RUNNER_TEMP/kind-bin:$PATH" python3 -B scripts/check-metadata-kind.py target/security/defnex "defnex:$GITHUB_SHA"
+      - name: Package the scanned image and its binary
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd target/security
+          tar -czf defnex-linux-amd64.tar.gz defnex
+          gzip -n image.tar
+          sha256sum defnex-linux-amd64.tar.gz image.tar.gz cargo.cdx.json image.cdx.json > SHA256SUMS
+      - name: Transfer artifacts to the isolated signing job
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-input
+          path: |
+            target/security/*.gz
+            target/security/*.cdx.json
+            target/security/SHA256SUMS
+          retention-days: 1
+          if-no-files-found: error
+
   gate:
     name: CI gate
     if: always()
-    needs: [quality, tests, packaging]
+    needs: [quality, tests, packaging, supply-chain]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - name: Require all jobs to pass
         env:
           RESULTS: ${{ join(needs.*.result, ',') }}
-        run: test "$RESULTS" = "success,success,success"
+        run: test "$RESULTS" = "success,success,success,success"
+
+  sign:
+    name: Sign and verify versioned release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [gate, supply-chain]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-input
+          path: release
+      - name: Sign the verified set of checksums with GitHub OIDC
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          curl -fsSL --retry 3 https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 -o "$RUNNER_TEMP/cosign"
+          echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  $RUNNER_TEMP/cosign" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/cosign"
+          cd release
+          sha256sum defnex-linux-amd64.tar.gz image.tar.gz cargo.cdx.json image.cdx.json | cmp - SHA256SUMS
+          "$RUNNER_TEMP/cosign" sign-blob --yes --bundle SHA256SUMS.sigstore.json SHA256SUMS
+          "$RUNNER_TEMP/cosign" verify-blob --certificate-identity "https://github.com/$GITHUB_WORKFLOW_REF" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --bundle SHA256SUMS.sigstore.json SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: defnex-${{ github.ref_name }}-linux-amd64
+          path: release/
+          if-no-files-found: error

@@ -6,8 +6,8 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 use tiberius::{ColumnData, Row};
 
 use replicator_core::{
-    CanonicalValue, CdcEvent, ChangeOp, EngineKind, EntityRef, RecordKey, ReplicatorError,
-    Result, SourcePosition,
+    CanonicalValue, CdcEvent, ChangeOp, EngineKind, EntityRef, RecordKey, ReplicatorError, Result,
+    SourcePosition,
 };
 
 /// A single row returned from `cdc.fn_cdc_get_all_changes_<capture_instance>`.
@@ -27,7 +27,10 @@ pub struct MssqlCdcRow {
 /// Stream of MSSQL CDC row batches for live polling or deterministic test harnesses.
 #[async_trait]
 pub trait MssqlCdcRowStream: Send + Sync {
-    async fn next_rows(&mut self, checkpoint: Option<&SourcePosition>) -> Result<Option<Vec<MssqlCdcRow>>>;
+    async fn next_rows(
+        &mut self,
+        checkpoint: Option<&SourcePosition>,
+    ) -> Result<Option<Vec<MssqlCdcRow>>>;
 }
 
 /// Compares two MSSQL `binary(10)` LSN / seqval values lexicographically (big-endian unsigned).
@@ -272,10 +275,7 @@ fn build_mssql_key(
 ) -> RecordKey {
     let mut fields = BTreeMap::new();
     for kc in key_columns {
-        if let Some((_, v)) = columns
-            .iter()
-            .find(|(col, _)| col.eq_ignore_ascii_case(kc))
-        {
+        if let Some((_, v)) = columns.iter().find(|(col, _)| col.eq_ignore_ascii_case(kc)) {
             fields.insert(kc.clone(), v.clone());
         }
     }
@@ -384,7 +384,8 @@ pub fn column_data_to_canonical(data: &ColumnData<'_>) -> CanonicalValue {
             let total_nanos = (u64::from(dt.seconds_fragments()) * 1_000_000_000) / 300;
             let secs = (total_nanos / 1_000_000_000) as u32;
             let nanos = (total_nanos % 1_000_000_000) as u32;
-            let time = NaiveTime::from_num_seconds_from_midnight_opt(secs, nanos).unwrap_or_default();
+            let time =
+                NaiveTime::from_num_seconds_from_midnight_opt(secs, nanos).unwrap_or_default();
             let ndt = NaiveDateTime::new(date, time);
             CanonicalValue::TimestampMicros {
                 micros_utc: ndt.and_utc().timestamp_micros(),
@@ -417,7 +418,8 @@ pub fn column_data_to_canonical(data: &ColumnData<'_>) -> CanonicalValue {
             let nanos = t.increments() as u128 * 10u128.pow(9 - u32::from(scale));
             let secs = (nanos / 1_000_000_000) as u32;
             let sub_nanos = (nanos % 1_000_000_000) as u32;
-            let nt = NaiveTime::from_num_seconds_from_midnight_opt(secs, sub_nanos).unwrap_or_default();
+            let nt =
+                NaiveTime::from_num_seconds_from_midnight_opt(secs, sub_nanos).unwrap_or_default();
             CanonicalValue::String(format!(
                 "{:02}:{:02}:{:02}.{:06}",
                 nt.hour(),
@@ -485,7 +487,10 @@ mod tests {
                 update_mask: None,
                 columns: BTreeMap::from([
                     ("id".to_string(), CanonicalValue::Int64(10)),
-                    ("status".to_string(), CanonicalValue::String("paid".to_string())),
+                    (
+                        "status".to_string(),
+                        CanonicalValue::String("paid".to_string()),
+                    ),
                 ]),
                 key_columns: vec!["id".to_string()],
                 event_time_micros: None,
@@ -499,7 +504,10 @@ mod tests {
                 update_mask: None,
                 columns: BTreeMap::from([
                     ("id".to_string(), CanonicalValue::Int64(10)),
-                    ("status".to_string(), CanonicalValue::String("new".to_string())),
+                    (
+                        "status".to_string(),
+                        CanonicalValue::String("new".to_string()),
+                    ),
                 ]),
                 key_columns: vec!["id".to_string()],
                 event_time_micros: None,
@@ -513,7 +521,10 @@ mod tests {
                 update_mask: None,
                 columns: BTreeMap::from([
                     ("id".to_string(), CanonicalValue::Int64(10)),
-                    ("status".to_string(), CanonicalValue::String("new".to_string())),
+                    (
+                        "status".to_string(),
+                        CanonicalValue::String("new".to_string()),
+                    ),
                 ]),
                 key_columns: vec!["id".to_string()],
                 event_time_micros: None,
@@ -533,7 +544,10 @@ mod tests {
                 after,
                 ..
             } => {
-                assert_eq!(b.get("status"), Some(&CanonicalValue::String("new".to_string())));
+                assert_eq!(
+                    b.get("status"),
+                    Some(&CanonicalValue::String("new".to_string()))
+                );
                 assert_eq!(
                     after.get("status"),
                     Some(&CanonicalValue::String("paid".to_string()))

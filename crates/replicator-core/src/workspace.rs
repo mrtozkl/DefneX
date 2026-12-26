@@ -104,6 +104,10 @@ pub struct JobSourceOptions {
     pub capture_instances: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub partitions: Vec<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_workers: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_index: Option<usize>,
     pub scope: Option<String>,
 }
 
@@ -165,6 +169,7 @@ impl WorkspaceConfig {
 
     pub fn validate(&self) -> Result<()> {
         let mut seen_ids = std::collections::BTreeSet::new();
+        let mut owners = std::collections::BTreeSet::new();
         for job in &self.jobs {
             if job.job_id.trim().is_empty() {
                 return Err(ReplicatorError::config("job_id must not be empty"));
@@ -175,7 +180,23 @@ impl WorkspaceConfig {
                     job.job_id
                 )));
             }
-            let _ = self.build_pipeline_config(&job.job_id)?;
+            let cfg = self.build_pipeline_config(&job.job_id)?;
+            if job.enabled && job.source_options.partition_workers.is_some() {
+                if let SourceConfig::Kafka(k) = cfg.source {
+                    for id in k.partitions {
+                        if !owners.insert((
+                            &job.source_db_id,
+                            &job.target_db_id,
+                            k.topic.clone(),
+                            id,
+                        )) {
+                            return Err(ReplicatorError::config(
+                                "two Kafka workers own the same source partition and target",
+                            ));
+                        }
+                    }
+                }
+            }
         }
         Ok(())
     }
@@ -454,18 +475,35 @@ fn is_placeholder(s: &str) -> bool {
     s.starts_with("${") && s.ends_with('}')
 }
 
-fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<SourceConfig> {
+impl JobSourceOptions {
+    /// Stable distribution by the sorted partition list, even if inputs are reordered.
+    pub fn assigned_partitions(&self) -> Result<Vec<i32>> {
+        let mut ids = self.partitions.clone();
+        if ids.iter().any(|&id| id < 0)
+            || ids.iter().collect::<std::collections::BTreeSet<_>>().len() != ids.len()
+        {
+            return Err(ReplicatorError::config(
+                "Kafka partitions must be unique and non-negative",
+            ));
+        }
+        match (self.partition_workers,self.partition_index){
+            (None,None)=> Ok(ids),
+            (Some(count),Some(index)) if count>0 && count<=ids.len() && index<count => {
+                ids.sort_unstable();
+                Ok(ids.into_iter().skip(index).step_by(count).collect())
+            }
+            _ => Err(ReplicatorError::config("choose both Kafka partition_workers and zero-based partition_index, with at least one partition per worker")),
+        }
+    }
+}
+
+pub fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<SourceConfig> {
     let o = &job.source_options;
-    if db.engine == EngineKind::Kafka
-        && (o.partitions.iter().any(|&id| id < 0)
-            || o.partitions
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                != o.partitions.len())
+    if db.engine != EngineKind::Kafka
+        && (o.partition_workers.is_some() || o.partition_index.is_some())
     {
         return Err(ReplicatorError::config(
-            "Kafka partitions must be unique and non-negative",
+            "partition workers require a Kafka source",
         ));
     }
     Ok(match db.engine {
@@ -631,7 +669,7 @@ fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<S
                 .clone()
                 .or_else(|| job.mappings.first().map(|m| m.source_name.clone()))
                 .unwrap_or_else(|| "cdc-events".to_string()),
-            partitions: o.partitions.clone(),
+            partitions: o.assigned_partitions()?,
             sasl_username: db.username.clone(),
             sasl_password: db.password.clone(),
             poll_interval_ms: 250,
@@ -641,7 +679,7 @@ fn build_source_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<S
     })
 }
 
-fn build_target_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<TargetConfig> {
+pub fn build_target_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<TargetConfig> {
     let o = &job.target_options;
     Ok(match db.engine {
         EngineKind::Postgres => TargetConfig::Postgres(PostgresTargetConfig {
@@ -765,6 +803,26 @@ fn build_target_config(db: &DatabaseDefinition, job: &JobDefinition) -> Result<T
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kafka_shards_cover_once_and_reject_invalid_assignments() {
+        let mut o = JobSourceOptions {
+            partitions: vec![9, 0, 5, 1, 8],
+            partition_workers: Some(2),
+            partition_index: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(o.assigned_partitions().unwrap(), vec![0, 5, 9]);
+        o.partition_index = Some(1);
+        assert_eq!(o.assigned_partitions().unwrap(), vec![1, 8]);
+        for n in [None, Some(2), Some(10)] {
+            o.partition_index = n;
+            assert!(o.assigned_partitions().is_err());
+        }
+        o.partition_index = Some(0);
+        o.partition_workers = Some(6);
+        assert!(o.assigned_partitions().is_err());
+    }
 
     #[test]
     fn kafka_workspace_preserves_partition_selection() {

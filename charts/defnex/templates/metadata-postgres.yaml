@@ -1,0 +1,149 @@
+{{- $pg := .Values.metadataPostgres | default dict -}}
+{{- $mode := $pg.mode | default "disabled" -}}
+{{- if not (has $mode (list "disabled" "bundled" "external")) }}
+{{- fail "metadataPostgres.mode must be disabled, bundled or external" }}
+{{- end }}
+{{- if ne $mode "disabled" }}
+{{- if and .Values.controlPlane.enabled (not .Values.controlPlane.auth.enabled) }}
+{{- fail "metadataPostgres requires controlPlane.auth.enabled=true when the UI is enabled" }}
+{{- end }}
+{{- if not $pg.existingSecret }}
+{{- fail "metadataPostgres.existingSecret is required" }}
+{{- end }}
+{{- if eq $pg.existingSecret (include "defnex.secretName" .) }}
+{{- fail "Use a dedicated metadataPostgres.existingSecret separate from the workspace Secret" }}
+{{- end }}
+{{- if and (eq $mode "external") $pg.external.caSecret (not $pg.external.tls) }}
+{{- fail "metadataPostgres.external.caSecret requires TLS" }}
+{{- end }}
+{{- end }}
+{{- if eq $mode "bundled" }}
+{{- $name := include "defnex.metadataName" . }}
+{{- $labels := printf "%s\napp.kubernetes.io/component: metadata" (include "defnex.labels" .) }}
+{{- $selector := printf "%s\napp.kubernetes.io/component: metadata" (include "defnex.selectorLabels" .) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}
+  labels: {{- $labels | nindent 4 }}
+data:
+  01-defnex.sql: |
+    {{- .Files.Get "files/bootstrap.sql" | nindent 4 }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}
+  labels: {{- $labels | nindent 4 }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- with $pg.bundled.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $pg.bundled.size | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels: {{- $labels | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector: {{- $selector | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  labels: {{- $labels | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels: {{- $selector | nindent 6 }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {{- include "defnex.selectorLabels" . | nindent 14 }}
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values: [control-plane, worker{{ if (dig "enabled" false (.Values.metadataBackup | default dict)) }}, backup{{ end }}{{ if .Values.siem.existingSecret }}, siem{{ end }}]
+      ports:
+        - protocol: TCP
+          port: 5432
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels: {{- $labels | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {{- $selector | nindent 6 }}
+  template:
+    metadata:
+      labels: {{- $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+      containers:
+        - name: postgres
+          image: {{ $pg.bundled.image | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+            - name: POSTGRES_DB
+              value: defnex
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pg.existingSecret | quote }}
+                  key: postgres-password
+            - name: DEFNEX_METADATA_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pg.existingSecret | quote }}
+                  key: app-password
+          ports:
+            - name: postgres
+              containerPort: 5432
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "defnex", "-d", "defnex"]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: bootstrap
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+          resources: {{- $pg.bundled.resources | toYaml | nindent 12 }}
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: {{ $name }}
+        - name: bootstrap
+          configMap:
+            name: {{ $name }}
+{{- end }}

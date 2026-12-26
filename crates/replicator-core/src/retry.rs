@@ -61,7 +61,9 @@ where
     loop {
         if let Some(tok) = cancel {
             if tok.is_cancelled() {
-                return Err(ReplicatorError::cancelled("operation cancelled before attempt"));
+                return Err(ReplicatorError::cancelled(
+                    "operation cancelled before attempt",
+                ));
             }
         }
 

@@ -1,4 +1,4 @@
-# Maintaining Defnex
+# Maintaining DefneX
 
 ## Review and merge
 

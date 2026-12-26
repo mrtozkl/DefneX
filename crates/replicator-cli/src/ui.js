@@ -14,6 +14,8 @@ const csv = (value) =>
     .map((x) => x.trim())
     .filter(Boolean);
 const icons = {
+  audit: 'M5 3h14v18H5z M9 8h6 M9 12h6 M9 16h3',
+  archive: 'M3 4h18v5H3z M5 9v11h14V9 M10 13h4',
   grid: 'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z',
   pipe: 'M2 5h6v6H2z M16 13h6v6h-6z M8 8h4v8h4 M14 5h7 M3 19h7',
   db: 'M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0 M4 6v12a8 3 0 0 0 16 0V6 M4 12a8 3 0 0 0 16 0',
@@ -75,12 +77,21 @@ const pages = {
   home: ['Overview', 'grid', 'Replication overview', 'Monitor data movement and pipeline health.'],
   jobs: ['Pipelines', 'pipe', 'Pipelines', 'Manage sources, destinations, mappings and checkpoints.'],
   dbs: ['Connections', 'db', 'Connections', 'Configure shared database, storage and streaming endpoints.'],
+  versions: ['Versions', 'layers', 'Workspace versions', 'Review the latest 100 configurations and restore an earlier version. Times are local.'],
   metrics: [
     'Metrics',
     'pulse',
     'Metrics',
     'Latest run per pipeline. Prometheus counters span all runs since startup.',
   ],
+  schedules: ['Schedules', 'clock', 'Pipeline schedules', 'Start a saved pipeline once or at fixed intervals. All times use your local time zone.'],
+  schema: ['Schema changes', 'layers', 'Schema changes', 'Compare live column names, data types and key positions with a reviewed baseline.'],
+  workers: ['Workers', 'grid', 'Workers', 'Latest worker per pipeline. Select a pipeline for run history. Times are local.'],
+  runs: ['Run history', 'clock', 'Run history', 'The latest 50 runs for the selected pipeline, including independent workers. Times are local.'],
+  logs: ['Worker logs', 'alert', 'Worker logs', 'Recent worker events recorded in PostgreSQL. Times are local.'],
+  audit: ['Audit log', 'audit', 'Audit log', 'Up to 500 recent requests on this server. Times are local. Select an action to inspect its details.'],
+  retention: ['Log retention', 'archive', 'Log retention', 'Manage live logs, archived records and legal holds. Times are local.'],
+  backups: ['Backups', 'clock', 'Backups and recovery', 'Manage logical backups and verify recovery points. Times are local.'],
   deploy: [
     'Deployment',
     'cube',
@@ -89,6 +100,8 @@ const pages = {
   ],
 };
 let workspace,
+  workspaceVersion = null,
+  versionConflict = false,
   page = 'home',
   statuses = new Map(),
   dirty = false,
@@ -101,8 +114,38 @@ let paused = false,
   routeId = '',
   session,
   dialogState;
-const admin = () => !session?.auth_enabled || session.role === 'admin';
-const operator = () => admin() || session.role === 'operator';
+const can = (permission) => session?.permissions?.includes(permission);
+const canAudit = () => session?.auth_enabled && can('audit.read');
+let auditEvents = [], auditMessage = '', auditRevision = 0;
+const canEdit = () => can('workspace.save');
+const managed = () => workspaceVersion != null;
+const recordPage = () => ['versions', 'workers', 'runs', 'logs'].includes(page);
+let records = [], recordsMessage = '', recordsRevision = 0;
+function canVisit(id) {
+  if (id === 'metrics' && session?.scoped) return false;
+  if (['schedules','schema'].includes(id)) return managed() && canEdit() && !session?.scoped &&
+    can(id === 'schedules' ? 'job.start' : 'catalog.read');
+  if (id === 'versions') return managed() && canEdit();
+  if (id === 'runs' || id === 'workers') return managed() && can('console.read');
+  if (id === 'logs' || id === 'retention') return managed() && session?.authenticated && canAudit();
+  if (id === 'audit') return canAudit();
+  if (id === 'backups') return managed() && session?.authenticated && can('backup.read');
+  if (id === 'deploy') return can('deployment.export');
+  return Object.hasOwn(pages, id);
+}
+const canOpenSynthetic = () => ['synthetic.generate', 'synthetic.start', 'synthetic.read',
+  'synthetic.provider.read', 'synthetic.provider.add', 'synthetic.provider.test'].some(can);
+function allowedAction(action) {
+  if (action === 'rollback' || action === 'reloadWorkspace') return canVisit('versions');
+  if (action === 'runHistory') return canVisit('runs');
+  if (action === 'workerStart') return canVisit('workers') && can('job.start');
+  if (action === 'workerStop') return canVisit('workers') && can('job.stop');
+  if (['edit', 'db', 'add', 'remove', 'addMap', 'removeMap'].includes(action)) return canEdit();
+  if (['start', 'stop'].includes(action)) return can('job.' + action);
+  if (action === 'reset') return can('checkpoint.reset');
+  if (action === 'synthetic') return canOpenSynthetic();
+  return true;
+}
 const busy = new Set();
 const active = (state) => ['running', 'starting', 'stopping'].includes(state);
 const status = (id) => statuses.get(id) || { state: 'idle', events_applied: 0, batches_committed: 0 };
@@ -114,17 +157,31 @@ function toast(message, error = false) {
   toastTimer = setTimeout(() => ($('toast').hidden = true), 4500);
 }
 async function request(path, method = 'GET', body, raw = false) {
+  const versioned = (method === 'PUT' && path === '/api/workspace') ||
+    (method === 'POST' && path === '/api/workspace/rollback');
   const res = await fetch(path, {
     method,
     cache: 'no-store',
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(versioned && managed() ? { 'If-Match': '"' + workspaceVersion + '"' } : {}),
       ...(raw === 'dataset' ? { Accept: 'application/x-ndjson' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && !path.startsWith('/api/auth/')) {
+  if (res.status === 401 && !['/api/auth/login','/api/auth/session'].includes(path)) {
+    $('sessionDialog').close();
+    $('sessionList').replaceChildren();
     clearInterval(timer);
+    auditEvents = [];
+    auditRevision++;
+    records = [];
+    recordsRevision++;
+    clearRetention();
+    if (page === 'audit' || recordPage()) {
+      $('rows').replaceChildren();
+      $('fields').replaceChildren();
+    }
     $('drawer').close();
     $('confirm').close();
     $('app').hidden = true;
@@ -145,7 +202,13 @@ async function request(path, method = 'GET', body, raw = false) {
   } catch {
     data = null;
   }
-  if (!res.ok) throw Error(data?.error || text || 'Request failed');
+  if (!res.ok) {
+    const message = data?.error || text || 'Request failed';
+    if (versioned && managed() && res.status === 409 && /workspace changed/i.test(message)) {
+      versionConflict = true;
+    }
+    throw Object.assign(Error(message), { status: res.status });
+  }
   return raw ? text : data;
 }
 function options(items, current) {
@@ -156,19 +219,34 @@ function options(items, current) {
     )
     .join('');
 }
-function navigate(next) {
-  if (next === 'deploy' && !admin()) return;
+function navigate(next, pipeline = '') {
+  if (!canVisit(next)) return;
+  clearRetention();
+  records = [];
+  recordsRevision++;
+  auditEvents = [];
+  auditRevision++;
   page = next;
   document.body.classList.remove('open');
   const [name, , title, subtitle] = pages[page];
   $('pageName').textContent = name;
   $('title').textContent = title;
-  $('subtitle').textContent = subtitle;
+  $('subtitle').textContent = page === 'audit' && managed()
+    ? 'Recent requests saved in PostgreSQL across restarts. Times are local. Select an action to inspect its details.'
+    : subtitle;
   document.title = name + ' · DefneX';
   $('search').value = '';
-  $('search').placeholder = page === 'dbs' ? 'Search connections' : 'Search pipelines';
+  $('auditAction').hidden = page !== 'audit';
+  $('auditAction').replaceChildren();
+  $('logSource').hidden = !managed() || !['audit', 'logs', 'runs'].includes(page);
+  $('logSource').value = 'live';
+  $('filter').hidden = page === 'versions';
+  $('filter').setAttribute('aria-label', page === 'runs' ? 'Select pipeline' : 'Filter');
+  $('search').placeholder = page === 'audit' ? 'Search audit log' : page === 'dbs' ? 'Search connections' : 'Search pipelines';
   $('filter').innerHTML = options(
-    page === 'dbs'
+    page === 'audit'
+      ? [['', 'All outcomes'], ['success', 'Success'], ['denied', 'Denied'], ['failed', 'Failed']]
+      : page === 'dbs'
       ? [['', 'All engines'], ...Object.entries(engines).map(([k, v]) => [k, v[0]])]
       : [
           ['', 'All statuses'],
@@ -177,21 +255,61 @@ function navigate(next) {
     '',
   );
   $('listTitle').textContent =
-    page === 'dbs' ? 'Data connections' : page === 'metrics' ? 'Worker activity' : 'Pipelines';
+    page === 'audit' ? 'Requests' : page === 'dbs' ? 'Data connections' : page === 'metrics' ? 'Worker activity' : 'Pipelines';
   $('kpis').hidden = !['home', 'metrics'].includes(page);
   $('trend').hidden = page !== 'metrics';
   $('flow').hidden = page !== 'home';
-  $('list').hidden = page === 'deploy';
+  $('list').hidden = page === 'deploy' || maintenancePage();
+  $('operations').hidden = !['schedules','schema'].includes(page);
+  opsGeneration++;
+  $('opsForm').replaceChildren();
+  $('opsRows').replaceChildren();
+  $('backups').hidden = page !== 'backups';
+  $('retention').hidden = page !== 'retention';
+  for (const id of ['refresh', 'poll', 'update']) $(id).hidden = maintenancePage();
+  $('policyUpdated').hidden = page !== 'retention';
+  document.querySelector('header .line').hidden = maintenancePage();
   $('output').hidden = !['deploy', 'metrics'].includes(page);
   $('outTitle').textContent = page === 'deploy' ? 'Kubernetes YAML' : 'Prometheus exposition';
   $('raw').textContent = page === 'deploy' ? 'Generate YAML to preview the saved configuration.' : '';
   $('generate').textContent = page === 'deploy' ? 'Generate YAML' : 'Refresh';
   $('copy').disabled = true;
   $('actions').innerHTML =
-    !admin() || ['deploy', 'metrics'].includes(page)
+    !canEdit() || ['deploy', 'metrics', 'audit'].includes(page)
       ? ''
       : `<button class="primary" data-action="add">${icon('plus')}New ${page === 'dbs' ? 'connection' : 'pipeline'}</button>`;
-  if (page === 'dbs' && admin())
+  if (recordPage()) {
+    const titles = { versions: 'Versions', workers: 'Workers', runs: 'Runs', logs: 'Events' };
+    $('listTitle').textContent = titles[page];
+    $('search').placeholder = 'Search ' + titles[page].toLowerCase();
+    if (page === 'runs') {
+      const jobs = workspace.jobs.map(j => [j.job_id, j.job_id]);
+      if (pipeline && !jobs.some(([id]) => id === pipeline)) jobs.unshift([pipeline, pipeline]);
+      $('filter').innerHTML = options(jobs, pipeline);
+    } else if (page === 'workers') {
+      $('filter').innerHTML = options([['', 'All workers'], ['active', 'Active'], ['inactive', 'Inactive']], '');
+    } else if (page === 'logs') {
+      $('filter').innerHTML = options([['', 'All levels'], ['info', 'Info'], ['warning', 'Warning'], ['error', 'Error']], '');
+    }
+    $('actions').innerHTML = '<button data-action="reloadRecords">' + icon('refresh') + 'Refresh</button>';
+    loadRecords();
+  } else if (page === 'audit') {
+    $('actions').innerHTML = '<button data-action="reloadAudit">' + icon('refresh') + 'Refresh log</button>';
+    loadAudit();
+  } else if (['schedules','schema'].includes(page)) {
+    $('actions').innerHTML = '<button id="opsReload">' + icon('refresh') + 'Refresh</button>';
+    $('opsReload').onclick = () => navigate(page);
+    loadOperations(opsGeneration);
+  } else if (page === 'backups') {
+    $('actions').innerHTML = '<button id="reloadBackups">' + icon('refresh') + 'Refresh</button>';
+    $('reloadBackups').onclick = () => loadBackups();
+    loadBackups();
+  } else if (page === 'retention') {
+    $('actions').innerHTML = '<button id="policyReload">' + icon('refresh') + 'Refresh</button>';
+    $('policyReload').onclick = loadRetention;
+    loadRetention();
+  }
+  if (page === 'dbs' && canOpenSynthetic())
     $('actions').insertAdjacentHTML('beforeend', '<button data-action="synthetic">' + icon('layers') + 'Synthetic data</button>');
   render();
   if (page === 'metrics') loadOutput();
@@ -200,26 +318,32 @@ function render() {
   const jobs = workspace.jobs,
     count = Object.keys(workspace.databases).length;
   $('nav').innerHTML = Object.entries(pages)
-    .filter(([id]) => id !== 'deploy' || admin())
+    .filter(([id]) => canVisit(id))
     .map(
       ([id, [name, ico]]) =>
         (id === 'home' ? '<h3>Workspace</h3>' : id === 'metrics' ? '<h3>Operations</h3>' : '') +
         `<button data-page="${id}" class="${page === id ? 'active' : ''}" ${page === id ? 'aria-current="page"' : ''}>${icon(ico)}${name}${id === 'jobs' ? '<span>' + jobs.length + '</span>' : id === 'dbs' ? '<span>' + count + '</span>' : ''}</button>`,
     )
     .join('');
-  $('save').hidden = $('validate').hidden = !admin();
-  $('save').disabled = (!dirty && saved) || busy.has('save');
+  $('save').hidden = maintenancePage() || !canEdit();
+  $('validate').hidden = maintenancePage() || !can('workspace.validate');
+  $('save').disabled = (!dirty && saved) || busy.has('save') || versionConflict;
+  $('versionConflict').hidden = maintenancePage() || !versionConflict;
+  if (page === 'versions') {
+    $('listTitle').textContent = workspaceVersion ? 'Loaded version ' + num(workspaceVersion) : 'No saved version';
+    recordList();
+  }
   $('save').classList.toggle('primary', dirty || !saved);
-  $('notice').hidden = online && saved && !dirty;
+  $('notice').hidden = online && (maintenancePage() || (saved && !dirty));
   $('notice').className = online ? '' : 'error';
   $('notice').textContent = !online
     ? 'Status unavailable. Last known values are shown.'
     : dirty
       ? 'Unsaved changes. Validate and save before starting pipelines or exporting YAML.'
       : !saved
-        ? 'Sample workspace · Configure connections and save before starting pipelines.'
+        ? (managed() ? 'New workspace' : 'Sample workspace') + ' · Configure connections and save before starting pipelines.'
         : '';
-  $('generate').disabled = page === 'deploy' && (dirty || !saved);
+  $('generate').disabled = page === 'deploy' && (dirty || !saved || versionConflict);
   if (page === 'home') {
     if (!jobs.some((j) => j.job_id === routeId)) routeId = '';
     $('route').innerHTML = options(
@@ -257,7 +381,7 @@ function liveView() {
     .join('');
   if (page === 'home') drawMap();
   if (page === 'metrics') drawChart();
-  if (page !== 'deploy') list();
+  if (['home', 'jobs', 'dbs', 'metrics'].includes(page)) list();
 }
 function drawMap() {
   const jobs = workspace.jobs.filter((j) => !routeId || routeId === j.job_id);
@@ -294,7 +418,7 @@ function drawMap() {
               ? `<path class="moving" d="${d}" stroke="${color}" vector-effect="non-scaling-stroke"/>`
               : '');
           const label = group.length > limit && i === limit - 1;
-          return `<button class="node" data-action="${label || !admin() ? 'all' : 'db'}" data-index="${ids.indexOf(id)}" title="${safe(id)}">
+          return `<button class="node" data-action="${label || !canEdit() ? 'all' : 'db'}" data-index="${ids.indexOf(id)}" title="${safe(id)}">
         ${label ? icon('more') : badge(eng)}<span class="grow"><strong>${label ? '+' + (group.length - limit + 1) + ' more' : safe(id)}</strong>
         <small>${index ? 'Target' : 'Source'} · ${label ? 'View all' : engines[eng]?.[0] || 'Unknown'}</small></span></button>`;
         })
@@ -311,11 +435,788 @@ function drawMap() {
     `<svg class="wires" viewBox="0 0 400 ${h}" preserveAspectRatio="none" fill="none" stroke-width="2" aria-hidden="true">${paths}</svg>`;
 }
 function tool(action, label, i, disabled = false, ico = action) {
-  if (['db', 'edit'].includes(action) && !admin()) return '';
-  if (['start', 'stop'].includes(action) && !operator()) return '';
+  if (!allowedAction(action)) return '';
   return `<button data-action="${action}" data-index="${i}" class="icon ${action}" aria-label="${label}" title="${label}" ${disabled ? 'disabled' : ''}>${icon(ico)}</button>`;
 }
+const maintenancePage = () => ['retention','backups','schedules','schema'].includes(page);
+let opsGeneration = 0;
+async function loadOperations(generation) {
+  const form = $('opsForm'), rows = $('opsRows'), title = $('opsSummary');
+  const current = () => generation === opsGeneration;
+  const message = (text, error = false) => {
+    if (!current()) return;
+    title.classList.toggle('error', error);
+    title.textContent = text;
+  };
+  function table(head, data) {
+    rows.innerHTML = '<table><thead><tr>' + head.map(h => '<th>' + safe(h) + '</th>').join('') +
+      '</tr></thead><tbody>' + data.map(([kind, ...values]) =>
+        '<tr class="' + kind + '">' + values.map(v => '<td>' + safe(v) + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+  }
+  if (!saved || dirty || versionConflict || !workspaceVersion)
+    return message('Save or reload the workspace before continuing.', true);
+  const version = workspaceVersion;
+  const time = t => t ? new Date(t).toLocaleString() : '—';
+  const field = (label, html) => '<label>' + label + html + '</label>';
+  const select = (id, list) => '<select id="' + id + '" required>' + options(list, '') + '</select>';
+  const busyForm = b => { for (const item of form.elements) item.disabled = b; };
+  message('Loading…');
+  if (page === 'schedules') {
+    if (!workspace.jobs.length) return message('Create a pipeline to schedule a start.');
+    let plans;
+    try { plans = await request('/api/schedules'); }
+    catch (e) { return message(e.message, true); }
+    if (!current()) return;
+    const byJob = new Map(plans.map(s => [s.job_id, s]));
+    const jobs = workspace.jobs.map(j => [j.job_id, j.job_id + (j.enabled === false ? ' · disabled' : '')]);
+    form.innerHTML = field('Pipeline', select('opsJob', jobs)) +
+      field('Next start', '<input id="opsNext" type="datetime-local" required>') +
+      field('Repeat every (min)', '<input id="opsEvery" type="number" min="0" max="525600" step="1" required>') +
+      '<button class="primary" id="opsSave">Save schedule</button><button type="button" id="opsPause">Pause</button>' +
+      '<p>Use 0 for a single start. Running jobs are skipped. Missed starts are combined. After a workspace change, review and save each schedule again. Pausing leaves running jobs active.</p>';
+    const job = $('opsJob'), next = $('opsNext'), repeat = $('opsEvery');
+    job.onchange = () => {
+      const s = byJob.get(job.value);
+      const date = new Date(s?.next_run || Date.now() + 10 * 60000);
+      next.value = new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+      repeat.value = s?.every_minutes || 0;
+      $('opsPause').disabled = !s?.next_run;
+      $('opsSave').disabled = workspace.jobs.find(j => j.job_id === job.value)?.enabled === false;
+    };
+    job.onchange();
+    message('Saved schedules · Workspace v' + version);
+    table(['Pipeline','Next start','Interval','Last attempt','Status'], jobs.map(([id]) => {
+      const s = byJob.get(id), stale = s && s.workspace_version !== version;
+      return [stale ? 'removed' : '', id, stale ? '—' : time(s?.next_run),
+        !s ? '—' : s.every_minutes ? num(s.every_minutes) + ' min' : 'Once',
+        time(s?.claimed_at), stale ? 'Review required' : s?.outcome || 'Unscheduled'];
+    }));
+    async function save(pause) {
+      const ms = pause ? null : new Date(next.value).getTime();
+      if (!pause && (!Number.isFinite(ms) || ms <= Date.now())) return message('Choose a future start time.', true);
+      const id = job.value;
+      const data = {job_id:id, workspace_version:version, revision:byJob.get(id)?.revision || 0,
+        next_ms:ms, every_minutes:pause ? 0 : Number(repeat.value)};
+      if (!pause && !await confirmAction('Schedule ' + id + '?', 'Next start ' + time(ms) +
+          (data.every_minutes ? ', then every ' + num(data.every_minutes) + ' minutes.' : ', once.'), 'Schedule')) return;
+      if (!current()) return;
+      busyForm(true);
+      try {
+        await request('/api/schedules','PUT',data);
+        if (current()) { toast(pause ? 'Schedule paused' : 'Schedule saved'); navigate('schedules'); }
+      } catch(e) {
+        if (current()) { message(e.message,true); busyForm(false); $('opsPause').disabled = !byJob.get(id)?.next_run; }
+      }
+    }
+    form.onsubmit = e => { e.preventDefault(); save(false); };
+    $('opsPause').onclick = () => save(true);
+    return;
+  }
+  const databases = Object.entries(workspace.databases).filter(([,d]) => ['postgres','mssql','oracle'].includes(d.engine));
+  if (!databases.length) return message('Save a PostgreSQL, SQL Server or Oracle connection first.');
+  form.innerHTML = field('Connection', select('opsDb', databases.map(([id]) => [id,id]))) +
+    field('Schema', '<input id="opsSchema" required maxlength="256" placeholder="public">') +
+    field('Table', '<input id="opsTable" required maxlength="256" placeholder="orders">') +
+    '<button class="primary">Compare</button><button type="button" id="opsCapture" disabled>Save baseline</button>' +
+    '<p>Baselines belong to the current workspace version. A comparison reads the catalog only. No DDL is executed.</p>';
+  let revision = null;
+  const reset = () => {
+    revision = null;
+    $('opsCapture').disabled = true;
+    rows.replaceChildren();
+    message('Choose a table to compare');
+  };
+  form.oninput = reset;
+  reset();
+  async function compare(capture) {
+    const query = {database_id:$('opsDb').value, table:$('opsTable').value,
+      schema:$('opsSchema').value, workspace_version:version};
+    if (capture) {
+      if (revision == null || !await confirmAction('Save current schema?',
+          'Read the live columns again and replace the baseline for ' + query.schema + '.' + query.table + '.', 'Save baseline')) return;
+      query.revision = revision;
+    }
+    if (!current()) return;
+    busyForm(true);
+    message('Checking catalog…');
+    try {
+      const {baseline,columns} = await request('/api/schema/compare','POST',query);
+      if (!current()) return;
+      const before = new Map((baseline?.columns || []).map(c => [c.name,c]));
+      const after = new Map(columns.map(c => [c.name,c]));
+      const detail = c => !c ? '—' : (c.data_type || 'Unknown') + (c.key_position ? ' · Key ' + c.key_position : '');
+      const data = Array.from(new Set([...before.keys(), ...after.keys()]), name => {
+        const a = before.get(name), b = after.get(name);
+        const state = !baseline ? 'Current' : !a ? 'Added' : !b ? 'Removed' : detail(a) !== detail(b) ? 'Changed' : 'Unchanged';
+        return [state === 'Removed' ? 'removed' : ['Added','Changed'].includes(state) ? 'changed' : '',name,detail(a),detail(b),state];
+      });
+      table(['Column','Baseline','Live','Status'],data);
+      revision = columns.length ? baseline?.revision || 0 : null;
+      message(!columns.length ? 'No visible columns. Check table visibility and permissions.' :
+        baseline ? data.filter(r => r[0]).length + ' changes · Baseline from ' + time(baseline.captured_at) :
+        'No baseline · Review ' + columns.length + ' columns before saving.', !columns.length);
+    } catch(e) { if (current()) { reset(); message(e.message,true); } }
+    finally { if (current()) { busyForm(false); $('opsCapture').disabled = revision == null; } }
+  }
+  form.onsubmit = e => { e.preventDefault(); compare(false); };
+  $('opsCapture').onclick = () => compare(true);
+}
+let backupState, backupTimer, restoreJob, backupRevision = 0;
+function resetBackupView() {
+  clearTimeout(backupTimer);
+  backupRevision++;
+  backupState = restoreJob = null;
+  $('restoreForm').reset();
+  $('restoreForm').hidden = $('backupNow').hidden = true;
+  for (const id of ['agentState','backupSummary','backupHistory','backupMessage','restoreDetails']) $(id).replaceChildren();
+}
+function drawBackups() {
+  const state = backupState;
+  if (!state) return;
+  const {online, recovery_db: db, jobs} = state;
+  const busy = jobs.some(j => ['queued','running'].includes(j.state));
+  const latest = jobs.find(j => j.operation === 'backup' && j.state === 'succeeded');
+  const date = s => s ? new Date(s).toLocaleString() : '—';
+  $('agentState').textContent = !online ? 'Agent offline' : busy ? 'In progress' : 'Ready';
+  $('agentState').className = 'state' + (online ? ' running' : '');
+  $('backupNow').hidden = !can('backup.manage');
+  $('backupNow').disabled = !online || busy;
+  $('backupSummary').innerHTML = [['Latest backup', date(latest?.finished_at)],
+    ['Compressed size', latest ? formatBytes(latest.bytes) : '—'], ['Recovery database',db || 'Disabled'],
+    ['Last archived WAL',state.archiving ? date(state.last_wal) : 'Archiving off'], ['Connected replicas',num(state.replicas)]]
+    .map(([label,value]) => '<div><dt>' + label + '</dt><dd>' + safe(value) + '</dd></div>').join('');
+  const filter = $('backupFilter').value;
+  $('backupHistory').innerHTML = jobs.filter(j => !filter || j.operation === filter).map(j => {
+    const actions = j.operation === 'backup' && j.state === 'succeeded' && j.available && online && !busy;
+    const button = (op,label) => '<button data-operation="' + op + '" data-job="' + j.id + '">' + label + '</button>';
+    return '<li><div><strong>' + ({backup:'Backup', verify:'Verification', restore:'Restore'})[j.operation] +
+      ' · #' + j.id + '</strong><small>' + safe(date(j.created_at)) + ' · ' + safe(j.actor) +
+      (j.bytes ? ' · ' + formatBytes(j.bytes) : '') + (j.recovery_db ? ' · ' + safe(j.recovery_db) : '') + '</small>' +
+      (j.backup_id ? '<code>' + safe(j.backup_id) + '</code>' : '') +
+      (j.state === 'interrupted' ? '<small>Outcome unknown. Check the destination before retrying.</small>' :
+       j.state === 'failed' ? '<small>Check the backup agent logs before retrying.</small>' : '') +
+      '</div><span class="state ' + (j.state === 'succeeded' ? 'running' : j.state === 'failed' ? 'error' : '') +
+      '">' + safe(j.state) + '</span>' + (actions && can('backup.manage') ? button('verify','Verify') : '') +
+      (actions && db && can('backup.restore') ? button('restore','Restore') : '') + '</li>';
+  }).join('') || '<li>No matching operations in the latest 100 jobs.</li>';
+}
+async function loadBackups(message = '', error = false) {
+  resetBackupView();
+  const revision = backupRevision;
+  $('backupMessage').textContent = 'Reading backup history…';
+  try {
+    const data = await request('/api/backups');
+    if (revision !== backupRevision || page !== 'backups') return;
+    backupState = data;
+    drawBackups();
+    const active = data.jobs.some(j => ['queued','running'].includes(j.state));
+    if (active && data.online) backupTimer = setTimeout(() => loadBackups(), 3500);
+    $('backupMessage').textContent = message || (!data.online ? 'Start the dedicated backup agent to enable operations. History remains available.' :
+      active ? 'Refreshing while the operation is in progress…' : '');
+  } catch (e) {
+    if (revision !== backupRevision) return;
+    $('backupMessage').textContent = e.message;
+    error = true;
+  }
+  $('backupMessage').className = error ? 'error' : '';
+}
+async function submitBackup(op, job) {
+  const data = backupState;
+  if (!data?.online || !can(op === 'restore' ? 'backup.restore' : 'backup.manage')) return;
+  const body = {version:data.version};
+  if (job) body.backup_id = job.backup_id;
+  if (op === 'restore') {
+    if (!data.recovery_db || $('restoreName').value !== data.recovery_db) return;
+    body.confirm_database = data.recovery_db;
+    if (!await confirmAction('Restore backup #' + job.id + '?','Import into ' + data.recovery_db +
+      ' only if empty. Retention schedules will be disabled. Check the result before connecting any workers.', 'Restore backup')) return;
+  }
+  if (data !== backupState) return;
+  $('backupMessage').textContent = 'Submitting operation…';
+  backupState = null;
+  const revision = backupRevision;
+  try {
+    const result = await request('/api/backups/' + op,'POST',body);
+    if (revision === backupRevision) loadBackups('Operation #' + result.job_id + ' queued.');
+  } catch (e) {
+    if (revision === backupRevision) loadBackups(e.message,true);
+  }
+}
+let retention = null;
+const policyInputs = () => $('retentionForm').querySelectorAll('input');
+function clearRetention() {
+  resetBackupView();
+  retention = null;
+  $('retentionData').hidden = true;
+  $('exportBatch').textContent = 'Export one batch';
+  $('retentionForm').reset();
+  $('cleanupForm').reset();
+  $('holdForm').reset();
+  for (const id of ['retentionMessage', 'policyPreview', 'retentionStorage', 'storageWarning',
+    'lastMaintenance', 'lastBatch', 'nextMaintenance', 'maintenanceError', 'policyState', 'policyVersion', 'policyUpdated',
+    'externalState', 'pendingAudit', 'pendingRuns', 'verifiedObjects', 'verifiedRecords', 'verifiedBytes',
+    'lastVerification', 'externalError', 'externalNote', 'cleanupState', 'cleanupPreview', 'cleanupLast',
+    'cleanupNext', 'cleanupDeleted', 'cleanupError', 'cleanupNote', 'holdPipelines', 'activeHolds', 'holdCount']) {
+    $(id).replaceChildren();
+  }
+}
+function policyDraft() {
+  const draft = {version: retention.policy.version};
+  for (const field of policyInputs()) {
+    draft[field.name] = field.type === 'checkbox' ? field.checked : field.valueAsNumber;
+  }
+  return draft;
+}
+function policyChanged() {
+  return retention?.policy && Object.entries(policyDraft()).some(([k, v]) => retention.policy[k] !== v);
+}
+function cleanupChanged() {
+  const saved = retention?.cleanup;
+  return saved && (saved.days !== $('cleanupDays').valueAsNumber || saved.enabled !== $('cleanupEnabled').checked);
+}
+function retentionChanged() {
+  return policyChanged() || cleanupChanged() || (retention?.cleanup &&
+    ($('caseRef').value || $('holdScope').value !== 'all' || $('holdJob').value));
+}
+function policyMessage(text, error = false) {
+  $('retentionMessage').textContent = text;
+  $('retentionMessage').className = error ? 'error' : '';
+  $('retentionMessage').hidden = !text;
+}
+function logCounts(audits, runs) {
+  return num(audits) + (audits === 1 ? ' audit event' : ' audit events') + ' · ' +
+    num(runs) + (runs === 1 ? ' run' : ' runs');
+}
+function formatBytes(bytes) {
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+  let i = 0;
+  while (bytes >= 1024 && i < units.length - 1) { bytes /= 1024; i++; }
+  return Number(bytes).toLocaleString('en-US', { maximumFractionDigits: 2 }) + ' ' + units[i];
+}
+function displayExternalArchive(external, enabled) {
+  const ready = !!external?.configured;
+  const error = external?.last_error;
+  const retry = external?.next_retry_at;
+  retention.external = external;
+  $('externalSetup').hidden = ready;
+  $('externalStats').hidden = !ready;
+  $('externalNote').hidden = !ready;
+  $('externalError').hidden = !error && !retry;
+  $('externalError').textContent = [error, retry && 'Next retry · ' + new Date(retry).toLocaleString()]
+    .filter(Boolean).join(' · ');
+  $('externalState').className = 'state' + (error ? ' error' : ready && enabled ? ' running' : '');
+  $('externalState').textContent = !ready ? (error ? 'Check settings' : 'Not configured') :
+    retry ? 'Retry scheduled' : error ? 'Export failed' : enabled ? 'Automatic' : 'Manual';
+  if (!ready) return;
+  $('pendingAudit').textContent = num(external.pending_audit);
+  $('pendingRuns').textContent = num(external.pending_runs);
+  $('verifiedObjects').textContent = num(external.verified_objects);
+  $('verifiedRecords').textContent = num(external.verified_records);
+  $('verifiedBytes').textContent = formatBytes(external.verified_bytes);
+  $('lastVerification').textContent = external.last_verified_at
+    ? new Date(external.last_verified_at).toLocaleString() : 'Never';
+}
+function hasPendingExport(external) {
+  return external?.configured && (external.pending_audit > 0 || external.pending_runs > 0);
+}
+function holdLabel(hold) {
+  return {all: 'All records', audit: 'Audit events', runs: 'Runs and worker logs',
+    job: 'Pipeline · ' + hold.job_id}[hold.scope];
+}
+function cleanupBatchLabel({records, kind}) {
+  if (!records) return '0';
+  return num(records) + (kind === 'runs' ? (records === 1 ? ' run' : ' runs') :
+    (records === 1 ? ' audit event' : ' audit events'));
+}
+function displayCleanup(cleanup, keepDraft = false) {
+  retention.cleanup = cleanup;
+  retention.cleanupPreview = null;
+  $('cleanupForm').hidden = $('legalHolds').hidden = !cleanup;
+  if (!cleanup) return;
+  if (!keepDraft) {
+    $('cleanupDays').value = cleanup.days;
+    $('cleanupEnabled').checked = cleanup.enabled;
+  }
+  const paused = cleanup.enabled && !cleanup.destination_matches;
+  $('cleanupState').className = 'state' + (paused ? ' error' : cleanup.enabled ? ' running' : '');
+  $('cleanupState').textContent = paused ? 'Paused' : cleanup.enabled ? 'Scheduled' : 'Schedule off';
+  $('cleanupLast').textContent = cleanup.last_run_at ? new Date(cleanup.last_run_at).toLocaleString() : 'Never';
+  $('cleanupDeleted').textContent = cleanup.last_run_at ? num(cleanup.last_deleted) : '—';
+  $('cleanupNext').textContent = paused ? 'Paused' : cleanup.next_run_at
+    ? new Date(cleanup.next_run_at).toLocaleString() : cleanup.enabled ? 'Pending' : 'Off';
+  $('cleanupError').hidden = !cleanup.last_error;
+  $('cleanupError').textContent = cleanup.last_error || '';
+  $('holdCount').textContent = num(cleanup.holds.length) + ' active';
+  $('holdPipelines').innerHTML = workspace.jobs.map(j => '<option value="' + safe(j.job_id) + '"></option>').join('');
+  $('activeHolds').innerHTML = cleanup.holds.map(hold => {
+    const release = can('retention.hold') ? '<button type="button" data-release-id="' + safe(hold.id) +
+      '" aria-label="Release hold ' + safe(hold.case_ref) + ' for ' + safe(holdLabel(hold)) + '">Release</button>' : '';
+    return '<li><div><strong>' + safe(hold.case_ref) + '</strong> · ' + safe(holdLabel(hold)) +
+      '<small>' + safe(hold.created_by) + ' · ' + safe(new Date(hold.created_at).toLocaleString()) +
+      '</small></div>' + release + '</li>';
+  }).join('');
+}
+function cleanupControls() {
+  const {cleanup, cleanupPreview: preview, pending, stale, external, policy} = retention;
+  if (!cleanup) return;
+  const blocked = pending || stale || !can('retention.purge');
+  const configured = external?.configured && cleanup.destination_matches;
+  const enabled = $('cleanupEnabled').checked;
+  const changed = cleanupChanged();
+  $('cleanupDays').disabled = blocked;
+  $('cleanupEnabled').disabled = blocked || (!cleanup.enabled && !enabled && !(configured && policy.enabled));
+  $('cleanupNote').className = cleanup.enabled && !configured ? 'error' : '';
+  $('cleanupNote').textContent = !external?.configured ? 'Cleanup requires a configured S3 or MinIO destination.' :
+    !cleanup.destination_matches ? 'The destination changed. Disable cleanup and save before enabling it for the new destination.' :
+    !policy.enabled ? 'Turn on automatic archiving to schedule cleanup. Manual cleanup is available.' :
+    'When enabled, cleanup runs every ' + num(policy.interval_minutes) + ' minutes, up to ' +
+      num(policy.batch_size) + ' records at a time.';
+  $('cleanupControls').hidden = !can('retention.purge');
+  $('cleanupForm').querySelector('button[type=submit]').disabled = blocked || !configured;
+  $('cleanupSave').hidden = !changed;
+  $('cleanupSave').disabled = blocked || !changed || (enabled && !(configured && policy.enabled && preview && !policyChanged()));
+  $('cleanupRun').hidden = !!changed;
+  $('cleanupRun').disabled = blocked || !configured || changed || policyChanged() || !preview?.batch_id || !(preview.records > 0);
+  const summary = preview ? 'Eligible · ' + num(preview.eligible) + ' · Held · ' + num(preview.held) +
+    ' · Next batch · ' + cleanupBatchLabel(preview) : '';
+  $('cleanupPreview').textContent = stale ? 'Refresh to load the latest policy and holds.' :
+    !configured ? 'Manual cleanup is unavailable.' :
+    changed && !enabled && !preview ? 'Save with automatic cleanup off.' :
+    !preview ? 'Preview eligible records before enabling cleanup or deleting a batch.' :
+    summary + (policyChanged() ? '. Save or discard retention edits first.' : changed ? '. Save changes before deleting.' : '');
+
+  const holdBlocked = pending || stale || !can('retention.hold');
+  $('holdForm').hidden = !can('retention.hold');
+  $('holdJobField').hidden = $('holdScope').value !== 'job';
+  for (const field of $('holdForm').elements) {
+    field.disabled = holdBlocked || (field.id === 'holdJob' && $('holdJobField').hidden);
+  }
+  for (const button of $('activeHolds').querySelectorAll('button')) button.disabled = holdBlocked;
+}
+function displayRetention(data) {
+  retention.policy = data.policy;
+  retention.preview = null;
+  const {policy, storage} = data;
+  for (const field of policyInputs()) {
+    if (field.type === 'checkbox') field.checked = policy.enabled;
+    else field.value = policy[field.name];
+  }
+  $('policyVersion').textContent = 'v' + num(policy.version);
+  $('policyState').textContent = policy.enabled ? 'Automatic' : 'Manual';
+  $('policyState').className = policy.enabled ? 'state running' : 'state';
+  $('retentionStorage').innerHTML = [['hot', 'Live', 'db'], ['archive', 'Archive', 'archive']].map(
+    ([key, label, ico]) => '<div><div class="tag">' + icon(ico) + label + '</div><strong>' +
+      formatBytes(storage[key + '_bytes']) + '</strong><small>' +
+      logCounts(storage[key + '_audit'], storage[key + '_runs']) + '</small></div>',
+  ).join('');
+  $('storageWarning').hidden = !data.warning;
+  $('storageWarning').textContent = 'Combined log storage reached the warning threshold of ' + num(policy.warn_mib) + ' MiB.';
+  const local = value => new Date(value).toLocaleString();
+  $('policyUpdated').textContent = data.updated_at
+    ? 'Policy updated ' + local(data.updated_at) + ' by ' + data.updated_by : '';
+  $('lastMaintenance').textContent = data.last_run_at ? local(data.last_run_at) : 'Never';
+  $('lastBatch').textContent = data.last_run_at ? logCounts(data.last_audit, data.last_runs) : '—';
+  $('nextMaintenance').textContent = data.next_run_at ? local(data.next_run_at) : policy.enabled ? 'Pending' : 'Off';
+  $('maintenanceError').hidden = !data.last_error;
+  $('maintenanceError').textContent = data.last_error || '';
+  displayExternalArchive(data.external, policy.enabled);
+  displayCleanup(data.cleanup, cleanupChanged());
+  $('retentionData').hidden = false;
+}
+function policyControls() {
+  const {pending, preview, stale, external} = retention;
+  const changed = policyChanged();
+  const writable = can('retention.manage');
+  const blocked = pending || stale || !writable;
+  $('policyReload').disabled = pending;
+  for (const field of policyInputs()) field.disabled = blocked;
+  $('retentionControls').hidden = !writable;
+  $('retentionForm').querySelector('button[type=submit]').disabled = blocked;
+  $('policySave').hidden = !changed;
+  $('policySave').disabled = blocked || !preview;
+  $('archiveBatch').hidden = !!changed;
+  $('archiveBatch').disabled = blocked || !(preview?.audit_events || preview?.runs);
+  $('exportBatch').hidden = !writable || !external?.configured;
+  $('exportBatch').disabled = blocked || changed || !hasPendingExport(external);
+  $('externalNote').textContent = 'Exports send compressed JSON Lines (.jsonl.gz) to the configured S3 or MinIO bucket. ' +
+    'Exports leave the original records in PostgreSQL. Archive cleanup is a separate step.' +
+    (changed ? ' Save or discard policy edits before exporting.' : '');
+  $('policyPreview').textContent = preview
+    ? 'Eligible now · ' + logCounts(preview.audit_events, preview.runs)
+    : changed ? 'Preview your changes before saving.' : 'Preview eligible records before archiving a batch.';
+  cleanupControls();
+}
+async function loadRetention() {
+  if (page !== 'retention' || !canVisit(page) || retention?.pending) return;
+  if (retentionChanged() && !await confirmAction('Discard retention edits?',
+    'Refresh replaces your drafts with the latest saved policies and holds.', 'Discard and refresh')) return;
+  $('holdForm').reset();
+  const state = retention = { pending: true };
+  $('policyReload').disabled = true;
+  $('retentionData').hidden = true;
+  $('policyUpdated').textContent = '';
+  policyMessage('Loading log retention…');
+  try {
+    const data = await request('/api/retention');
+    if (retention !== state) return;
+    displayRetention(data);
+    policyMessage('');
+  } catch (err) {
+    if (retention === state) policyMessage(err.message, true);
+  } finally {
+    if (retention === state) {
+      state.pending = false;
+      policyControls();
+    }
+  }
+}
+async function runRetentionBatch(action, state, body = {version: state.policy.version}) {
+  let failure;
+  try {
+    const result = await request('/api/retention/' + action, 'POST', body);
+    if (retention !== state) return;
+    if (action === 'export') {
+      toast(result.objects ? 'Verified · ' + num(result.objects) + (result.objects === 1 ? ' object' : ' objects') +
+        ' · ' + num(result.records) + (result.records === 1 ? ' record' : ' records') + ' · ' + formatBytes(result.bytes)
+        : 'No pending records to export.');
+    } else if (action === 'cleanup/run') {
+      toast('Deleted from the PostgreSQL archive · ' + num(result.deleted));
+    } else {
+      toast('Archived · ' + logCounts(result.audit_events, result.runs));
+    }
+  } catch (err) {
+    failure = err;
+  }
+  if (retention !== state) return;
+  // A failed export can still update the verified totals or schedule a retry.
+  try {
+    const data = await request('/api/retention');
+    if (retention !== state) return;
+    displayRetention(data);
+    const message = failure ? failure.message + (failure.status === 409 ? ' Review the refreshed policy before retrying.' : '') : '';
+    policyMessage(message, !!failure);
+    if (failure) toast(message, true);
+  } catch (err) {
+    if (retention !== state) return;
+    state.stale = true;
+    const message = (failure ? failure.message + ' ' : '') + 'Status refresh failed. ' + err.message + ' Refresh before retrying.';
+    policyMessage(message, true);
+    toast(message, true);
+  }
+}
+async function updateRetention(action) {
+  const state = retention;
+  if (!state?.policy || state.pending || state.stale || !canVisit('retention') ||
+      !can('retention.manage') || !$('retentionForm').reportValidity()) return;
+  const draft = policyDraft();
+  const preview = state.preview;
+  if (action === 'save') {
+    if (!preview || !policyChanged()) return;
+    const schedule = draft.enabled ? 'Archiving starts at the next scheduler check and repeats every ' +
+      num(draft.interval_minutes) + ' minutes.' : 'Automatic archiving will be off.';
+    if (!await confirmAction('Save the retention policy?', schedule +
+      (draft.enabled && state.external?.configured ? ' Automatic exports include previously archived records pending upload to S3 or MinIO.' : '') +
+      (!draft.enabled && state.cleanup?.enabled ? ' This also turns off automatic archive cleanup.' : '') +
+      ' Each batch moves up to ' + num(draft.batch_size) + ' records per category. Eligible now · ' +
+      logCounts(preview.audit_events, preview.runs) + '.', 'Save policy')) return;
+  } else if (action === 'archive') {
+    if (policyChanged() || !(preview?.audit_events || preview?.runs)) return;
+    if (!await confirmAction('Archive one batch now?', 'Move up to ' + num(draft.batch_size) +
+      ' records per category into the PostgreSQL archive.' +
+      (draft.enabled ? ' The automatic interval restarts after this batch.' : '') + ' Eligible at preview · ' +
+      logCounts(preview.audit_events, preview.runs) + '.', 'Archive batch')) return;
+  } else if (action === 'export') {
+    if (policyChanged() || !hasPendingExport(state.external)) return;
+    if (!await confirmAction('Export one batch?', 'Send a compressed batch from the PostgreSQL archive to the configured S3 or MinIO bucket. ' +
+      'The original records stay in PostgreSQL. Pending · ' + logCounts(state.external.pending_audit, state.external.pending_runs) +
+      '.', 'Export batch')) return;
+  }
+  if (retention !== state) return;
+  state.pending = true;
+  state.preview = null;
+  policyControls();
+  policyMessage({preview: 'Checking eligibility…', save: 'Saving policy…', archive: 'Archiving…', export: 'Exporting and verifying…'}[action]);
+  if (action === 'export') $('exportBatch').textContent = 'Exporting…';
+  try {
+    if (action === 'preview') {
+      state.preview = await request('/api/retention/preview', 'POST', draft);
+    } else if (action === 'save') {
+      const data = await request('/api/retention', 'PUT', draft);
+      if (retention !== state) return;
+      displayRetention(data);
+      toast('Retention policy saved.');
+    } else {
+      await runRetentionBatch(action, state);
+      return;
+    }
+    if (retention === state) policyMessage('');
+  } catch (err) {
+    if (retention !== state) return;
+    state.stale = err.status === 409;
+    policyMessage(err.message + (state.stale ? ' Refresh to load the current policy.' : ''), true);
+  } finally {
+    if (retention === state) {
+      state.pending = false;
+      $('exportBatch').textContent = 'Export one batch';
+      policyControls();
+    }
+  }
+}
+async function updateCleanup(action, id) {
+  const state = retention;
+  const holdAction = action === 'holds' || action === 'holds/release';
+  if (!state?.cleanup || state.pending || state.stale || !canVisit('retention') ||
+      !can(holdAction ? 'retention.hold' : 'retention.purge')) return;
+  const {cleanup, cleanupPreview: preview} = state;
+  const body = {version: cleanup.version};
+  let success;
+  if (action === 'holds') {
+    if (!$('holdForm').reportValidity()) return;
+    body.scope = $('holdScope').value;
+    body.case_ref = $('caseRef').value;
+    if (body.scope === 'job') body.job_id = $('holdJob').value;
+    success = 'Legal hold placed.';
+  } else if (action === 'holds/release') {
+    const hold = cleanup.holds.find(item => String(item.id) === id);
+    if (!hold || !await confirmAction('Release legal hold?', 'Release ' + hold.case_ref + ' for ' +
+      holdLabel(hold) + '? Eligible records may be permanently deleted from the PostgreSQL archive at the next cleanup. ' +
+      'The S3 or MinIO copy stays in place.', 'Release hold')) return;
+    body.id = hold.id;
+    success = 'Legal hold released.';
+  } else if (action === 'cleanup/run') {
+    if ($('cleanupRun').disabled || !preview) return;
+    body.batch_id = preview.batch_id;
+    body.records = preview.records;
+    if (!await confirmAction('Delete one PostgreSQL batch?', 'Permanently delete up to ' + cleanupBatchLabel(preview) +
+      (preview.kind === 'runs' ? ' and associated worker logs' : '') + ' from the PostgreSQL archive? ' +
+      'The verified S3 or MinIO copy stays in place. This cannot be undone.', 'Delete batch')) return;
+  } else {
+    if (!$('cleanupForm').reportValidity()) return;
+    body.days = $('cleanupDays').valueAsNumber;
+    if (action === 'cleanup') {
+      if ($('cleanupSave').disabled) return;
+      body.enabled = $('cleanupEnabled').checked;
+      const details = body.enabled ? 'Automatic cleanup will permanently delete eligible records from the PostgreSQL archive after ' +
+        num(body.days) + ' days. Eligible now · ' + num(preview.eligible) + '. The S3 or MinIO copy stays in place.' :
+        'Automatic cleanup will be off. Manual cleanup uses the saved period of ' + num(body.days) + ' days.';
+      if (!await confirmAction('Save archive cleanup?', details, 'Save cleanup')) return;
+      success = 'Cleanup settings saved.';
+    } else if (action !== 'cleanup/preview' || !state.external?.configured || !cleanup.destination_matches) return;
+  }
+  if (retention !== state) return;
+  state.pending = true;
+  state.cleanupPreview = null;
+  policyControls();
+  policyMessage('');
+  if (!holdAction) {
+    $('cleanupPreview').textContent = action === 'cleanup/run' ? 'Verifying the object and cleaning up the local batch…' :
+      action === 'cleanup/preview' ? 'Checking eligible records and holds…' : 'Saving cleanup settings…';
+  }
+  try {
+    if (action === 'cleanup/run') {
+      await runRetentionBatch(action, state, body);
+      return;
+    }
+    const result = await request('/api/retention/' + action, action === 'cleanup' ? 'PUT' : 'POST', body);
+    if (retention !== state) return;
+    if (action === 'cleanup/preview') {
+      state.cleanupPreview = result;
+    } else {
+      if (action === 'holds') $('holdForm').reset();
+      displayCleanup(result, holdAction && cleanupChanged());
+      toast(success);
+    }
+  } catch (err) {
+    if (retention !== state) return;
+    state.stale = err.status === 409;
+    const message = err.message + (state.stale ? ' Refresh to load the latest policy and holds.' : '');
+    policyMessage(message, true);
+    toast(message, true);
+  } finally {
+    if (retention === state) {
+      state.pending = false;
+      policyControls();
+    }
+  }
+}
+function logQuery() {
+  return !$('logSource').hidden && $('logSource').value === 'archive' ? '?archive=true' : '';
+}
+async function loadRecords(background = false) {
+  if (!recordPage() || !canVisit(page)) return;
+  const revision = ++recordsRevision;
+  if (!background) records = [];
+  if (page === 'runs' && (!$('filter').value || !saved)) {
+    recordsMessage = 'Save a pipeline to view its run history.';
+    return recordList();
+  }
+  const url = page === 'runs' ? jobUrl($('filter').value, 'history')
+    : page === 'workers' ? '/api/workers'
+    : page === 'logs' ? '/api/logs' : '/api/workspace/versions';
+  recordsMessage = 'Loading…';
+  if (!background) recordList();
+  try {
+    const data = await request(url + logQuery());
+    if (revision !== recordsRevision || !canVisit(page)) return;
+    records = data;
+    recordsMessage = 'No records yet.';
+    if (page === 'versions' && records[0]?.version > workspaceVersion) {
+      versionConflict = true;
+      return render();
+    }
+  } catch (err) {
+    if (revision !== recordsRevision) return;
+    records = [];
+    recordsMessage = err.message;
+  }
+  recordList();
+}
+function canStartWorker(id) {
+  return saved && workspaceVersion > 0 && !dirty && !versionConflict && online &&
+    workspace.jobs.some(job => job.job_id === id);
+}
+function recordList() {
+  const query = $('search').value.trim().toLowerCase();
+  const filter = $('filter').value;
+  const labels = {
+    versions: ['Version', 'Saved', 'User', 'Connections', 'Pipelines', 'Action'],
+    workers: ['Pipeline', 'State', 'Started', 'Last heartbeat', 'Finished', 'Events', 'Batches', 'Actions'],
+    runs: ['Run', 'State', 'Started', 'Last heartbeat', 'Finished', 'Events', 'Batches', 'Errors', 'DLQ'],
+    logs: ['Time', 'Pipeline', 'Run', 'Event', 'Error kind', 'Level'],
+  }[page];
+  const time = (value) => {
+    if (!value) return '—';
+    const date = new Date(value);
+    return '<time title="' + safe(value) + '">' + safe(date.toLocaleTimeString()) +
+      '<small>' + safe(date.toLocaleDateString()) + '</small></time>';
+  };
+  const rows = [];
+  records.forEach((r, i) => {
+    if (query && !JSON.stringify(r).toLowerCase().includes(query)) return;
+    const takeover = r.takeover_of == null ? '' : '<small>Took over from #' + safe(r.takeover_of) + '</small>';
+    const version = r.workspace_version == null ? '' : ' · v' + num(r.workspace_version);
+    let cells;
+    if (page === 'versions') {
+      const current = r.version === workspaceVersion;
+      const disabled = dirty || versionConflict || busy.has('save');
+      cells = [
+        '<strong>v' + num(r.version) + '</strong>' + (r.rollback_from == null ? '' : '<small>Restored from v' + num(r.rollback_from) + '</small>'),
+        time(r.created_at), safe(r.actor), num(r.connections), num(r.pipelines),
+        current ? '<span class="state running">Loaded</span>' :
+          '<button data-action="rollback" data-index="' + i + '" aria-label="Restore version ' + num(r.version) +
+          '"' + (disabled ? ' disabled' : '') + '>Restore</button>',
+      ];
+    } else if (page === 'workers') {
+      const on = active(r.state);
+      if (filter && (filter === 'active') !== on) return;
+      const state = on && r.stop_requested ? 'stopping' : r.state;
+      const disabled = busy.has(r.job_id) || (on
+        ? state === 'stopping' || !Number.isSafeInteger(r.run_id)
+        : !canStartWorker(r.job_id));
+      cells = [
+        '<button class="link" data-action="workerHistory" data-index="' + i + '">' + safe(r.job_id) + '</button>' +
+          (r.run_id == null ? '' : '<small>#' + safe(r.run_id) + version + '</small>') + takeover,
+        '<span class="state ' + (state === 'interrupted' ? 'error' : safe(state)) + '">' + safe(state) + '</span>',
+        time(r.started_at), time(r.heartbeat_at), time(r.finished_at), num(r.events_applied), num(r.batches_committed),
+        '<div class="tools">' + (on ? tool('workerStop', 'Stop this run', i, disabled, 'stop')
+          : tool('workerStart', 'Start pipeline', i, disabled, 'start')) + '</div>',
+      ];
+    } else if (page === 'runs') {
+      const tone = r.state === 'interrupted' ? 'error' : safe(r.state);
+      cells = [
+        '#' + safe(r.run_id) + version + '<small>' + safe(r.source_engine) + ' → ' + safe(r.target_engine) + '</small>' + takeover,
+        '<span class="state ' + tone + '">' + safe(r.state) + '</span>' +
+          (r.error_kind ? '<small>' + safe(r.error_kind) + '</small>' : ''),
+        time(r.started_at), time(r.heartbeat_at), time(r.finished_at),
+        num(r.events_applied), num(r.batches_committed), num(r.batch_errors), num(r.dlq_records),
+      ];
+    } else {
+      const rawLevel = r.level.toLowerCase();
+      const level = rawLevel === 'warn' ? 'warning' : rawLevel;
+      if (filter && level !== filter) return;
+      const tone = level === 'error' ? 'error' : level === 'warning' ? 'starting' : '';
+      cells = [
+        time(r.timestamp), safe(r.job_id), r.run_id == null ? '—' : '#' + safe(r.run_id) + version,
+        safe(r.event) + takeover, safe(r.error_kind || '—'), '<span class="state ' + tone + '">' + safe(level) + '</span>',
+      ];
+    }
+    rows.push('<tr>' + cells.map((cell, k) => '<td data-label="' + labels[k] + '">' + cell + '</td>').join('') + '</tr>');
+  });
+  $('count').textContent = rows.length;
+  $('rows').innerHTML = rows.length
+    ? '<table class="audit-table"><thead><tr><th>' + labels.join('</th><th>') +
+      '</th></tr></thead><tbody>' + rows.join('') + '</tbody></table>'
+    : '<div class="empty">' + safe(records.length ? 'No matching records.' : recordsMessage) + '</div>';
+}
+async function loadAudit() {
+  if (!canAudit() || page !== 'audit') return;
+  const revision = ++auditRevision;
+  auditEvents = [];
+  auditMessage = 'Loading audit log…';
+  list();
+  try {
+    const events = await request('/api/audit' + logQuery());
+    if (revision !== auditRevision || !canAudit()) return;
+    auditEvents = events;
+    const actions = Array.from(new Set(events.map(e => e.action))).sort();
+    $('auditAction').innerHTML = options([['', 'All actions'], ...actions.map(a => [a, a])], $('auditAction').value);
+    auditMessage = 'No requests recorded yet.';
+  } catch (err) {
+    if (revision !== auditRevision) return;
+    auditMessage = err.message;
+  }
+  list();
+}
+function auditList() {
+  const query = $('search').value.trim().toLowerCase();
+  const outcome = $('filter').value;
+  const action = $('auditAction').value;
+  const rows = [];
+  auditEvents.forEach((e, i) => {
+    if (action && action !== e.action) return;
+    if (outcome && outcome !== e.outcome) return;
+    if (query && !JSON.stringify(e).toLowerCase().includes(query)) return;
+    const when = new Date(e.timestamp_ms);
+    const actor = e.actor ?? e.target.attempted_user ?? 'Unauthenticated';
+    const role = e.actor ? [e.provider, e.role].join(' · ') : 'Unverified';
+    const target = e.changes.length ? e.changes.map(c => c.operation + ' ' + c.resource + ' ' + c.id).join(', ') :
+      Object.values(e.target).join(' · ') || e.route;
+    const tone = { success: 'running', denied: 'error', failed: 'starting' }[e.outcome];
+    rows.push(`<tr>
+      <td title="${safe(e.timestamp)}">${safe(when.toLocaleTimeString())}<small>${safe(when.toLocaleDateString())}</small></td>
+      <td data-label="User">${safe(actor)}<small>${safe(role)}</small></td>
+      <td data-label="Action"><button class="link" data-action="auditDetails" data-index="${i}">${safe(e.action)}</button>
+        <small>${safe(e.method)} ${safe(e.route)}</small></td>
+      <td data-label="Target">${safe(target.slice(0, 90))}${target.length > 90 ? '…' : ''}</td>
+      <td data-label="Permission">${e.authorization.map(a => safe(a.permission)).join('<br>') || '—'}</td>
+      <td data-label="Outcome"><span class="state ${tone}">${safe(e.outcome)} · ${safe(e.status)}</span></td>
+    </tr>`);
+  });
+  $('count').textContent = rows.length;
+  $('rows').innerHTML = rows.length
+    ? '<table class="audit-table"><thead><tr><th>Time</th><th>User</th><th>Action</th><th>Target</th><th>Permission</th><th>Outcome</th></tr></thead><tbody>' +
+      rows.join('') + '</tbody></table>'
+    : '<div class="empty">' + safe(auditEvents.length ? 'No matching requests.' : auditMessage) + '</div>';
+}
+function auditDetails(i) {
+  const e = auditEvents[i];
+  if (!e || !canAudit()) return;
+  const checks = e.authorization.map(a =>
+    '<p><strong>' + safe(a.permission) + '</strong> · ' + (a.granted ? 'Granted' : 'Denied') + '</p>' +
+    a.groups.map(g => '<p>' + safe(g) + '</p>').join('')).join('');
+  const changes = e.changes.map(c => '<p><strong>' + safe(c.id) + '</strong> · ' +
+    safe(c.resource + ' ' + c.operation) + '</p><p>' + safe(c.fields.join(', ')) + '</p>').join('');
+  const target = Object.entries({...e.target, ...e.resources}).map(([k, v]) =>
+    '<p><strong>' + safe(k.replaceAll('_', ' ')) + '</strong> · ' + safe(Array.isArray(v) ? v.join(', ') : v) + '</p>').join('');
+  openEditor(e.action, 'audit', i, '<div class="audit-details"><p>' + safe(e.timestamp) + '</p><p>' +
+    safe(e.method + ' ' + e.route + ' · ' + e.status + ' ' + e.outcome) + '</p><h3>Identity</h3><p>' +
+    safe(e.actor ? [e.actor, e.provider, e.role].join(' · ') : 'No verified session') + '</p>' +
+    (target ? '<h3>Target</h3>' + target : '') + (checks ? '<h3>Permission checks</h3>' + checks : '') +
+    (changes ? '<h3>Saved changes</h3>' + changes : '') + '</div>', false, false);
+}
 function list() {
+  if (recordPage()) return recordList();
+  if (page === 'audit') return auditList();
   const query = $('search').value.trim().toLowerCase(),
     filter = $('filter').value;
   const dbs = workspace.databases,
@@ -337,7 +1238,7 @@ function list() {
       if ((filter && eng !== filter) || !(id + ' ' + engines[eng]?.[0]).toLowerCase().includes(query)) return;
       const count = workspace.jobs.filter((j) => [j.source_db_id, j.target_db_id].includes(id)).length;
       rows.push([
-        admin() ? link('db', id, i) : safe(id),
+        canEdit() ? link('db', id, i) : safe(id),
         '<span class="engine">' + badge(eng) + safe(engines[eng]?.[0]) + '</span>',
         count + ' pipeline' + (count === 1 ? '' : 's'),
         '<div class="tools">' + tool('db', 'Edit connection', i, false, 'edit') + '</div>',
@@ -358,9 +1259,9 @@ function list() {
       const tools =
         tool(
           on ? 'stop' : 'start',
-          on ? 'Stop pipeline' : 'Start pipeline',
+          st.external ? 'Managed by another worker' : on ? 'Stop pipeline' : 'Start pipeline',
           i,
-          busy.has(id) || st.state === 'stopping' || (!on && (dirty || !saved || !online)),
+          st.external || busy.has(id) || st.state === 'stopping' || (!on && (dirty || !saved || !online || versionConflict)),
         ) +
         tool('details', 'Inspect pipeline and checkpoint', i, dirty || !saved, 'clock') +
         tool('edit', 'Edit pipeline', i, on);
@@ -441,6 +1342,8 @@ const labels = {
   hosts: 'Hosts (comma separated)',
   kafka_topic: 'Topic',
   partitions: 'Partitions (comma-separated, default 0)',
+  partition_workers: 'Worker count (optional)',
+  partition_index: 'Worker index (starts at 0)',
   s3_bucket: 'S3 bucket',
   s3_prefix: 'Key prefix',
   s3_region: 'Region',
@@ -587,7 +1490,7 @@ function sourceFields(engine, options = {}, mappings = []) {
   const fields = {
     postgres: ['slot_name', 'publication_name'],
     mssql: ['capture_instances'],
-    kafka: ['partitions'],
+    kafka: ['partitions', 'partition_workers', 'partition_index'],
     couchbase: ['scope', 'collections'],
     iceberg: ['schemas', 'tables'],
   };
@@ -637,12 +1540,28 @@ function openJob(i) {
       '</div>' +
       '<h3>Replication settings</h3><div class="fieldset">' +
       field('Batch size', 'size', cfg.batch_size ?? 500, 'number', 'required min="1"') +
+      field('Maximum batch bytes', 'maxBytes', cfg.max_batch_bytes ?? 8388608, 'number', 'required min="1"') +
+      check('Commit receipts with data (PostgreSQL CDC to MongoDB, SQL Server or Oracle)', 'targetReceipts', cfg.target_receipts) +
+      check('Block automatic retries after ambiguous CDC writes (managed worker)', 'deliveryGuard', cfg.delivery_guard) +
+      check('Verify both catalogs before each CDC batch (fixed relational tables)', 'catalogGuard', cfg.catalog_guard) +
+      check('Fence stale workers (PostgreSQL epoch or guarded manual takeover)', 'targetFence', cfg.target_fencing) +
+      check('Keep source transactions together', 'preserveTx', cfg.preserve_transactions) +
+      '<div id="txNote">' +
+      field('Transaction spill limit (bytes, 0 disables)', 'txLimit', cfg.transaction_spool_bytes ?? 0, 'number', 'min="0" max="9007199254740991"') +
+      check('Verify target transaction receipts', 'txReceipts', cfg.transaction_receipts) +
+      '<p>Each commit stays together. Preinstall the receipt tables on the target before enabling verification. Spill and receipt checks require fixed target columns.</p></div>' +
       field('Batch timeout (ms)', 'timeout', cfg.batch_timeout_ms ?? 250, 'number', 'required min="1"') +
+      field('Events per second (0 unlimited)', 'maxRate', cfg.max_events_per_second ?? 0, 'number', 'required min="0" max="4294967295"') +
       field('Start mode', 'mode', cfg.snapshot_mode || 'cdc_only', [
         ['cdc_only', 'CDC only'],
         ['initial_and_cdc', 'Initial copy + CDC'],
         ['initial_only', 'Initial copy only'],
       ]) +
+      '<div id="copyOptions" class="wide">' +
+      field('Rows per resumable part (0 streams directly)', 'copyRows', cfg.snapshot_chunk_rows ?? 0, 'number', 'min="0" max="1000000"') +
+      field('Parallel writers', 'copyWorkers', cfg.snapshot_parallelism ?? 1, 'number', 'required min="1" max="16"') +
+      field('Staging limit (bytes)', 'copyBytes', cfg.snapshot_max_bytes ?? 8589934592, 'number', 'required min="1" max="9007199254740991"') +
+      '<p>Resumable copy needs snapshot tables and a dedicated encryption key. Use independent keys and fixed target columns.</p></div>' +
       field(
         'Checkpoint path',
         'path',
@@ -651,7 +1570,8 @@ function openJob(i) {
         'placeholder="Generated from identifier"',
       ) +
       check('Enable dead letter queue', 'dlq', cfg.dlq?.enabled) +
-      field('DLQ file (optional)', 'dlq_path', cfg.dlq?.path) +
+      field('Encrypted DLQ directory', 'dlq_path', cfg.dlq?.path) +
+      '<p>Enable the dead letter queue only after setting DEFNEX_DLQ_KEY on the worker.</p>' +
       '</div><div class="bar"><h3>Mappings</h3><div class="grow"></div><button type="button" data-action="addMap">+ Add mapping</button></div>' +
       '<p>Select a table to match columns by name. Edit targets, keys and masking below.</p>' +
       '<div id="mappings">' +
@@ -670,6 +1590,27 @@ function openJob(i) {
   const fields = $('editor').elements;
   function modes() {
     const eng = workspace.databases[fields.source.value]?.engine;
+    const dst = workspace.databases[fields.target.value]?.engine;
+    fields.deliveryGuard.disabled = fields.mode.value !== 'cdc_only';
+    fields.catalogGuard.disabled = fields.deliveryGuard.disabled || ![eng, dst].every(x => ['postgres', 'mssql', 'oracle'].includes(x));
+    fields.targetReceipts.disabled = fields.mode.value !== 'cdc_only' || eng !== 'postgres' || !['mongodb','mssql','oracle'].includes(dst);
+    const native = !fields.targetReceipts.disabled && fields.targetReceipts.checked;
+    fields.deliveryGuard.disabled ||= native;
+    fields.targetFence.disabled = !native && dst !== 'postgres' && (fields.deliveryGuard.disabled || !fields.deliveryGuard.checked);
+    if (native) fields.targetFence.checked = true;
+    if (fields.targetFence.disabled) fields.targetFence.checked = false;
+    const pgPair = eng === 'postgres' && dst === 'postgres';
+    $('copyOptions').hidden = dst !== 'postgres' || !['postgres', 'mssql', 'oracle', 'mongodb', 'couchbase', 'kafka'].includes(eng) || fields.mode.value === 'cdc_only';
+    const serialCopy = ['kafka', 'couchbase'].includes(eng);
+    fields.copyWorkers.max = serialCopy ? 1 : 16;
+    if (serialCopy) fields.copyWorkers.value = 1;
+    fields.copyRows.disabled = $('copyOptions').hidden;
+    fields.copyWorkers.disabled = fields.copyBytes.disabled = $('copyOptions').hidden || !Number(fields.copyRows.value);
+    fields.preserveTx.disabled = ![eng, dst].every(x => ['postgres', 'mssql', 'oracle'].includes(x));
+    if (fields.preserveTx.disabled) fields.preserveTx.checked = false;
+    const atomic = pgPair && fields.preserveTx.checked;
+    $('txNote').hidden = !atomic;
+    fields.txLimit.disabled = fields.txReceipts.disabled = !atomic;
     for (const opt of fields.mode.options)
       opt.disabled =
         opt.value !== 'cdc_only' &&
@@ -686,7 +1627,12 @@ function openJob(i) {
     if (fields.mode.selectedOptions[0]?.disabled) fields.mode.value = 'cdc_only';
     reloadMappings('source');
   };
-  fields.target.onchange = () => reloadMappings('target');
+  fields.deliveryGuard.onchange = modes;
+  fields.targetReceipts.onchange = modes;
+  fields.preserveTx.onchange = modes;
+  fields.mode.onchange = modes;
+  fields.copyRows.oninput = modes;
+  fields.target.onchange = () => { modes(); reloadMappings('target'); };
   modes();
 }
 function applyEdit(event) {
@@ -740,9 +1686,37 @@ function applyEdit(event) {
             throw Error('Enter each partition only once.');
           continue;
         }
+        if (key === 'partition_workers' || key === 'partition_index') {
+          if (!el.value.trim()) delete source_options[key];
+          else {
+            if (!/^\d+$/.test(el.value.trim())) throw Error('Enter whole numbers for Kafka workers.');
+            source_options[key] = Number(el.value);
+          }
+          continue;
+        }
         source_options[key] = ['tables', 'schemas', 'capture_instances', 'collections'].includes(key)
           ? csv(el.value)
           : el.value.trim() || null;
+      }
+      if (source_options.partition_workers != null || source_options.partition_index != null) {
+        const {partition_workers:n,partition_index:i,partitions:ids} = source_options;
+        if (!(n > 0 && n <= ids.length && i >= 0 && i < n))
+          throw Error('Enter the partition list, worker count and a zero-based index smaller than that count.');
+      }
+      const targetReceipts = !f.targetReceipts.disabled && f.targetReceipts.checked;
+      if (targetReceipts && (!f.targetFence.checked || (!f.preserveTx.checked && Number(f.size.value) !== 1))) {
+        throw Error('Target receipts require fencing and batch size 1 or preserved transactions.');
+      }
+      const deliveryGuard = !f.deliveryGuard.disabled && f.deliveryGuard.checked;
+      const catalogGuard = !f.catalogGuard.disabled && f.catalogGuard.checked;
+      if (deliveryGuard && (f.dlq.checked || (!f.txReceipts.disabled && (f.txReceipts.checked || Number(f.txLimit.value))))) {
+        throw Error('Disable DLQ, transaction receipts and spooling to guard uncertain deliveries.');
+      }
+      if (f.targetFence.checked && f.dlq.checked) {
+        throw Error('Disable the dead letter queue to fence stale workers.');
+      }
+      if (f.preserveTx.checked && f.dlq.checked) {
+        throw Error('Disable the dead letter queue to keep transactions together.');
       }
       const job = {
         ...old,
@@ -752,12 +1726,26 @@ function applyEdit(event) {
         target_db_id: f.target.value,
         checkpoint_path: path,
         source_options,
-        target_options: old.target_options || { auto_create_target: true, ordered_writes: true },
+        target_options: f.targetFence.checked || catalogGuard || deliveryGuard
+          ? { ...old.target_options, auto_create_target: false }
+          : old.target_options || { auto_create_target: true, ordered_writes: true },
         engine: {
           ...old.engine,
           batch_size: Number(f.size.value),
+          max_batch_bytes: Number(f.maxBytes.value),
+          target_receipts: targetReceipts,
+          delivery_guard: deliveryGuard,
+          catalog_guard: catalogGuard,
+          target_fencing: f.targetFence.checked,
+          preserve_transactions: f.preserveTx.checked,
+          transaction_spool_bytes: !f.txLimit.disabled ? Number(f.txLimit.value) : 0,
+          transaction_receipts: !f.txReceipts.disabled && f.txReceipts.checked,
           batch_timeout_ms: Number(f.timeout.value),
           snapshot_mode: f.mode.value,
+          max_events_per_second: Number(f.maxRate.value),
+          snapshot_chunk_rows: f.copyRows.disabled ? 0 : Number(f.copyRows.value),
+          snapshot_parallelism: f.copyWorkers.disabled ? 1 : Number(f.copyWorkers.value),
+          snapshot_max_bytes: Number(f.copyBytes.value) || 8589934592,
           dlq: { enabled: f.dlq.checked, path: f.dlq_path.value || null },
         },
         mappings,
@@ -797,7 +1785,7 @@ async function removeItem() {
   if (
     !(await confirmAction(
       'Delete ' + id + '?',
-      'This removes the configuration when you save. Existing checkpoint files are retained.',
+      'This removes the configuration when you save. Existing checkpoints are retained.',
       'Delete',
     ))
   )
@@ -814,15 +1802,22 @@ async function details(i) {
     'details',
     i,
     `<span class="state ${safe(s.state)}">${safe(s.state)}</span>${s.last_error ? '<div class="alert">' + safe(s.last_error) + '</div>' : ''}
+    ${s.external ? '<p>Another worker owns this pipeline. See Workers for details.</p>' : ''}
     <h3>${safe(j.source_db_id)} → ${safe(j.target_db_id)}</h3>
     <p>${num(s.events_applied)} events · ${num(s.batches_committed)} batches · ${num(s.dlq_records)} DLQ records</p>
+    ${canVisit('runs') ? '<button type="button" data-action="runHistory">' + icon('clock') + 'Run history</button>' : ''}
     <h3>Mappings</h3>${j.mappings.map((m) => '<p>' + safe([m.source_namespace, m.source_name].filter(Boolean).join('.')) + ' → ' + safe([m.target_namespace, m.target_name].filter(Boolean).join('.')) + '</p>').join('') || '<p>No explicit mappings</p>'}
-    <div class="bar"><h3>Checkpoint</h3><div class="grow"></div><button class="danger" type="button" data-action="reset" ${admin() ? '' : 'hidden'} disabled>Reset checkpoint</button></div>
+    <div class="bar" ${can('checkpoint.read') || can('checkpoint.reset') ? '' : 'hidden'}><h3>Checkpoint</h3><div class="grow"></div><button class="danger" type="button" data-action="reset" ${can('checkpoint.reset') ? '' : 'hidden'} disabled>Reset checkpoint</button></div>
     <pre id="checkpoint">Reading checkpoint…</pre>`,
     false,
     false,
   );
   const box = $('checkpoint');
+  if (!can('checkpoint.read')) {
+    box.hidden = true;
+    $('fields').querySelector('[data-action=reset]').disabled = dirty || !saved || versionConflict || active(s.state);
+    return;
+  }
   if (dirty || !saved) {
     box.textContent = 'Save changes before inspecting the checkpoint.';
     return;
@@ -832,9 +1827,9 @@ async function details(i) {
     if (!box.isConnected) return;
     box.textContent = data.found
       ? JSON.stringify(data.checkpoint, null, 2)
-      : 'No checkpoint yet.\n' + data.path;
+      : 'No checkpoint yet.' + (data.path ? '\n' + data.path : '');
     $('fields').querySelector('[data-action=reset]').disabled =
-      !data.found || active(s.state) || data.checkpoint?.pipeline_id !== j.job_id;
+      !data.found || versionConflict || active(s.state) || data.checkpoint?.pipeline_id !== j.job_id;
   } catch (err) {
     box.textContent = err.message;
   }
@@ -882,13 +1877,15 @@ function drawChart() {
     <polyline fill="none" stroke="var(--teal)" stroke-width="2" vector-effect="non-scaling-stroke" points="${path}"/></svg>
     <p><span>${stamp(data[0].time)}</span><span>Peak ${max.toFixed(1)} events/s</span><span>${stamp(data.at(-1).time)}</span></p>`;
 }
-async function run(id, action) {
+async function run(id, action, runId) {
   if (busy.has(id)) return;
+  const remote = runId != null;
   if (
     action === 'stop' &&
     !(await confirmAction(
-      'Stop ' + id + '?',
-      'The worker will finish shutting down before it can restart.',
+      'Stop ' + id + (remote ? ' run #' + runId : '') + '?',
+      remote ? 'Only this run will receive the stop request. An orchestrator may restart the worker.'
+        : 'The worker will finish shutting down before it can restart.',
       'Stop',
     ))
   )
@@ -896,12 +1893,13 @@ async function run(id, action) {
   busy.add(id);
   list();
   try {
-    await request(jobUrl(id, action), 'POST');
+    await request(jobUrl(id, action), 'POST', remote ? {run_id: runId} : undefined);
     toast(action === 'stop' ? 'Stop requested.' : 'Start requested.');
     await refreshStatus();
   } finally {
     busy.delete(id);
-    list();
+    if (page === 'workers') await loadRecords(true);
+    else list();
   }
 }
 async function refreshStatus() {
@@ -912,12 +1910,13 @@ async function refreshStatus() {
     const next = new Map(data.jobs.map((s) => [s.job_id, s]));
     sample(next);
     statuses = next;
-    $('update').textContent = 'Last updated ' + new Date().toLocaleTimeString();
+    $('update').textContent = (data.metadata === 'postgres' ? 'PostgreSQL · ' : '') + 'Last updated ' + new Date().toLocaleTimeString();
     if (!online) {
       online = true;
       render();
     } else liveView();
     if (page === 'metrics' && !paused) await loadOutput();
+    if (page === 'workers' && !busy.size) await loadRecords(true);
   } catch (err) {
     online = false;
     render();
@@ -932,8 +1931,47 @@ function pollLabel() {
   $('poll').innerHTML = '<span class="dot"></span>' + (paused ? 'Paused' : online ? 'Live · 4s' : 'Offline');
   $('poll').title = paused ? 'Resume live updates' : 'Pause live updates';
 }
+function replaceWorkspace(data) {
+  workspace = data.workspace;
+  workspaceVersion = data.version ?? null;
+  saved = data.saved !== false;
+  savedConnections = new WeakSet(saved ? Object.values(workspace.databases) : []);
+  dirty = false;
+  versionConflict = false;
+  measuredAt = 0;
+  historySamples.length = 0;
+  statuses.clear();
+}
+async function restoreWorkspace(version) {
+  const reload = version == null;
+  if (!canVisit('versions') || busy.has('save')) return;
+  if (reload) {
+    if (dirty && !(await confirmAction('Discard unsaved edits?',
+      'Reloading replaces your local changes with the latest saved workspace.', 'Discard and reload'))) return;
+  } else {
+    if (dirty || versionConflict || version === workspaceVersion) return;
+    if (!(await confirmAction('Restore version ' + num(version) + '?',
+      'This creates a new workspace version with the earlier connections and pipelines. Checkpoints stay unchanged.',
+      'Restore'))) return;
+  }
+  busy.add('save');
+  $('app').inert = true;
+  try {
+    const data = reload ? await request('/api/workspace')
+      : await request('/api/workspace/rollback', 'POST', {version});
+    replaceWorkspace(data);
+    navigate(page);
+    toast(reload ? 'Workspace reloaded.' : 'Restored as version ' + num(workspaceVersion) + '.');
+    await refreshStatus();
+  } finally {
+    busy.delete('save');
+    $('app').inert = false;
+    render();
+  }
+}
 async function save(validate) {
-  if (busy.has('save')) return;
+  if (!validate && versionConflict) return;
+  if (!can(validate ? 'workspace.validate' : 'workspace.save') || busy.has('save')) return;
   busy.add('save');
   $('save').disabled = true;
   $('validate').disabled = true;
@@ -950,6 +1988,7 @@ async function save(validate) {
       );
     else {
       saved = true;
+      workspaceVersion = result.version ?? null;
       if (JSON.stringify(body) === JSON.stringify(workspace)) {
         workspace = result.workspace;
         savedConnections = new WeakSet(Object.values(workspace.databases));
@@ -957,7 +1996,8 @@ async function save(validate) {
       }
       $('raw').textContent = '';
       $('copy').disabled = true;
-      toast('Workspace saved.');
+      toast(managed() ? 'Workspace saved as version ' + num(workspaceVersion) + '.' : 'Workspace saved.');
+      if (page === 'versions' || page === 'runs' || page === 'workers') loadRecords();
       await refreshStatus();
     }
   } catch (err) {
@@ -983,9 +2023,34 @@ async function loadOutput() {
   }
 }
 async function handleAction(action, i, button) {
-  if (!admin() && ['edit', 'db', 'reset', 'add', 'remove', 'synthetic'].includes(action)) return;
-  if (!operator() && ['start', 'stop'].includes(action)) return;
+  if (!allowedAction(action)) return;
   switch (action) {
+    case 'workerStart':
+    case 'workerStop':
+    case 'workerHistory': {
+      const worker = records[i];
+      if (page !== 'workers' || !worker || !canVisit('workers')) return;
+      const {job_id, run_id, state, stop_requested} = worker;
+      if (action === 'workerHistory') return navigate('runs', job_id);
+      if (action === 'workerStart' && !active(state) && canStartWorker(job_id)) return run(job_id, 'start');
+      if (action === 'workerStop' && active(state) && !stop_requested && Number.isSafeInteger(run_id))
+        return run(job_id, 'stop', run_id);
+      return;
+    }
+    case 'runHistory':
+      $('drawer').close();
+      return navigate('runs', workspace.jobs[dialogState.i].job_id);
+    case 'reloadRecords':
+      return loadRecords();
+    case 'reloadWorkspace':
+      return restoreWorkspace(null);
+    case 'rollback':
+      if (page === 'versions' && records[i]) return restoreWorkspace(records[i].version);
+      return;
+    case 'auditDetails':
+      return auditDetails(i);
+    case 'reloadAudit':
+      return loadAudit();
     case 'synthetic':
       return openSynthetic();
     case 'add':
@@ -1017,7 +2082,7 @@ async function handleAction(action, i, button) {
       if (
         !(await confirmAction(
           'Reset checkpoint for ' + id + '?',
-          'The saved cursor and its backup will be deleted. Restarting can replay or skip records depending on the source.',
+          'The saved checkpoint will be deleted. Restarting can replay or skip records depending on the source.',
           'Reset',
         ))
       )
@@ -1029,9 +2094,13 @@ async function handleAction(action, i, button) {
     }
   }
 }
-document.addEventListener('click', (e) => {
+document.addEventListener('click', async (e) => {
   const b = e.target.closest('button');
-  if (b?.dataset.page) navigate(b.dataset.page);
+  if (b?.dataset.page) {
+    if (retentionChanged() && !await confirmAction('Discard retention edits?',
+      'Leaving this page will discard your changes to log retention.', 'Discard edits')) return;
+    navigate(b.dataset.page);
+  }
   if (b?.dataset.action)
     handleAction(b.dataset.action, Number(b.dataset.index), b).catch((err) => {
       if ($('drawer').open) $('formError').textContent = err.message;
@@ -1042,7 +2111,60 @@ function theme(dark) {
   document.documentElement.classList.toggle('dark', dark);
   $('theme').innerHTML = icon(dark ? 'sun' : 'moon');
 }
+async function showSessions() {
+  if (!can('session.manage')) return;
+  const list = $('sessionList'), message = $('sessionMessage');
+  if (!$('sessionDialog').open) $('sessionDialog').showModal();
+  list.replaceChildren();
+  message.textContent = 'Loading sessions…';
+  $('sessionRefresh').disabled = true;
+  try {
+    const data = await request('/api/auth/sessions');
+    if (!$('sessionDialog').open) return;
+    message.textContent = 'Showing up to 500 recent sessions. Revocation takes effect on the next request.';
+    for (const item of data.sessions) {
+      const current = data.current === item.id;
+      const li = document.createElement('li');
+      const time = n => new Date(n * 1000).toLocaleString();
+      li.innerHTML = '<div><strong>' + safe(item.username) + '</strong> · ' + safe(item.provider.toUpperCase()) +
+        (current ? ' · This session' : '') + '<small>Started ' + safe(time(item.issued_at)) +
+        '</small><small>Expires ' + safe(time(item.expires_at)) + '</small></div>';
+      for (const all of [false, true]) {
+        const button = document.createElement('button');
+        button.textContent = all ? 'Revoke all for user' : 'Revoke';
+        button.onclick = async () => {
+          const title = all ? 'Revoke all sessions for this user?' : 'Revoke this session?';
+          if (!await confirmAction(title, item.provider + ' · ' + item.username, 'Revoke')) return;
+          button.disabled = true;
+          try {
+            const scope = all ? {provider:item.provider,username:item.username} : {id:item.id};
+            await request('/api/auth/sessions/revoke','POST',scope);
+            if (current || (all && item.username === session.username && item.provider === session.provider)) {
+              dirty = false;
+              clearRetention();
+              location.reload();
+              return;
+            }
+            await showSessions();
+          } catch (err) {
+            message.textContent = err.message;
+            button.disabled = false;
+          }
+        };
+        li.append(button);
+      }
+      list.append(li);
+    }
+  } catch (err) {
+    message.textContent = err.message;
+  } finally {
+    $('sessionRefresh').disabled = false;
+  }
+}
 function initControls() {
+  $('manageSessions').onclick = $('sessionRefresh').onclick = showSessions;
+  $('sessionClose').onclick = () => $('sessionDialog').close();
+  $('sessionDialog').onclose = () => $('sessionList').replaceChildren();
   for (const [id, name] of Object.entries({
     menu: 'menu',
     close: 'close',
@@ -1066,6 +2188,61 @@ function initControls() {
   $('yes').onclick = () => $('confirm').close('yes');
   $('close').onclick = () => $('drawer').close();
   $('editor').onsubmit = applyEdit;
+  $('backupFilter').onchange = drawBackups;
+  $('backupNow').onclick = () => submitBackup('run');
+  $('backupHistory').onclick = event => {
+    const button = event.target.closest('button[data-operation]');
+    if (!button || !backupState) return;
+    const job = backupState.jobs.find(j => j.id === Number(button.dataset.job));
+    if (!job) return;
+    if (button.dataset.operation === 'verify') return submitBackup('verify',job);
+    restoreJob = job;
+    $('restoreForm').reset();
+    $('restoreForm').hidden = false;
+    $('queueRestore').disabled = true;
+    $('restoreDetails').textContent = 'Backup #' + job.id + ' · ' + job.backup_id +
+      '. Confirm the isolated target ' + backupState.recovery_db + '. Existing databases with data are refused.';
+    $('restoreName').focus();
+  };
+  $('cancelRestore').onclick = () => { $('restoreForm').hidden = true; restoreJob = null; };
+  $('restoreName').oninput = () => { $('queueRestore').disabled = $('restoreName').value !== backupState?.recovery_db; };
+  $('restoreForm').onsubmit = e => { e.preventDefault(); if (restoreJob) submitBackup('restore',restoreJob); };
+  $('retentionForm').oninput = () => {
+    if (!retention?.policy) return;
+    retention.preview = null;
+    policyMessage('');
+    policyControls();
+  };
+  $('retentionForm').onsubmit = (event) => {
+    event.preventDefault();
+    updateRetention('preview');
+  };
+  $('policySave').onclick = () => updateRetention('save');
+  $('archiveBatch').onclick = () => updateRetention('archive');
+  $('exportBatch').onclick = () => updateRetention('export');
+  $('cleanupForm').oninput = () => {
+    if (!retention?.cleanup) return;
+    retention.cleanupPreview = null;
+    cleanupControls();
+  };
+  $('cleanupForm').onsubmit = event => {
+    event.preventDefault();
+    updateCleanup('cleanup/preview');
+  };
+  $('cleanupSave').onclick = () => updateCleanup('cleanup');
+  $('cleanupRun').onclick = () => updateCleanup('cleanup/run');
+  $('holdScope').onchange = () => {
+    $('holdJob').value = '';
+    cleanupControls();
+  };
+  $('holdForm').onsubmit = event => {
+    event.preventDefault();
+    updateCleanup('holds');
+  };
+  $('activeHolds').onclick = event => {
+    const button = event.target.closest('button[data-release-id]');
+    if (button) updateCleanup('holds/release', button.dataset.releaseId);
+  };
   $('route').onchange = (e) => {
     routeId = e.target.value;
     drawMap();
@@ -1073,7 +2250,9 @@ function initControls() {
   matchMedia('(max-width:760px)').onchange = () => {
     if (workspace && page === 'home') drawMap();
   };
-  $('filter').onchange = list;
+  $('filter').onchange = () => page === 'runs' ? loadRecords() : list();
+  $('logSource').onchange = () => page === 'audit' ? loadAudit() : loadRecords();
+  $('auditAction').onchange = list;
   $('search').oninput = list;
   $('generate').onclick = loadOutput;
   $('copy').onclick = async () => {
@@ -1093,31 +2272,37 @@ function initControls() {
   $('refresh').onclick = refreshStatus;
   $('logout').onclick = async () => {
     if (
-      dirty &&
+      (dirty || retentionChanged()) &&
       !(await confirmAction('Discard unsaved changes?', 'Signing out will discard your edits.', 'Sign out'))
     )
       return;
     try {
       await request('/api/auth/logout', 'POST');
       dirty = false;
+      clearRetention();
       location.reload();
     } catch (err) {
       toast(err.message, true);
     }
   };
   window.addEventListener('beforeunload', (e) => {
-    if (dirty) {
+    if (dirty || retentionChanged()) {
       e.preventDefault();
       e.returnValue = true;
     }
   });
+  $('oidcLogin').onclick = () => location.assign('/api/auth/oidc/start');
   $('loginForm').onsubmit = async (e) => {
     e.preventDefault();
     $('loginError').textContent = '';
     try {
       await request('/api/auth/login', 'POST', Object.fromEntries(new FormData(e.target)));
       e.target.reset();
-      await init();
+      if (session?.authenticated) {
+        dirty = false;
+        clearRetention();
+        location.reload();
+      } else await init();
     } catch (err) {
       $('loginError').textContent = err.message;
     }
@@ -1127,6 +2312,10 @@ async function init() {
   try {
     const previous = session;
     session = await request('/api/auth/session');
+    const sso = Boolean(session.oidc_enabled);
+    $('oidcLogin').hidden = !sso;
+    for (const item of $('loginForm').querySelectorAll('label, button:not(#oidcLogin)')) item.hidden = sso;
+    for (const field of $('loginForm').querySelectorAll('select, input')) field.disabled = sso;
     if (session.auth_enabled && !session.authenticated) {
       $('login').hidden = false;
       return;
@@ -1135,17 +2324,10 @@ async function init() {
       !workspace ||
       !dirty ||
       previous?.username !== session.username ||
-      previous?.role !== session.role ||
+      JSON.stringify(previous?.permissions) !== JSON.stringify(session.permissions) ||
       previous?.provider !== session.provider
     ) {
-      const data = await request('/api/workspace');
-      workspace = data.workspace;
-      saved = data.saved !== false;
-      savedConnections = new WeakSet(saved ? Object.values(workspace.databases) : []);
-      dirty = false;
-      measuredAt = 0;
-      historySamples.length = 0;
-      statuses.clear();
+      replaceWorkspace(await request('/api/workspace'));
     }
     $('login').hidden = true;
     $('app').hidden = false;
@@ -1154,6 +2336,8 @@ async function init() {
     $('provider').textContent = session.auth_enabled
       ? session.provider.toUpperCase() + ' · ' + session.role
       : 'Authentication off';
+    $('provider').title = session.permissions.join(', ');
+    $('manageSessions').hidden = !can('session.manage');
     $('logout').hidden = !session.auth_enabled;
     online = true;
     navigate('home');

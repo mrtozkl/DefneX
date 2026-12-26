@@ -27,7 +27,9 @@ pub enum CopyBothMessage {
 /// Decodes a `CopyBoth` `CopyData` payload (`'w'` XLogData or `'k'` PrimaryKeepaliveMessage).
 pub fn decode_copy_both_frame(frame: &[u8]) -> Result<CopyBothMessage> {
     if frame.is_empty() {
-        return Err(ReplicatorError::protocol("empty CopyBoth replication frame"));
+        return Err(ReplicatorError::protocol(
+            "empty CopyBoth replication frame",
+        ));
     }
     match frame[0] {
         b'w' => {
@@ -499,7 +501,10 @@ pub fn pg_text_to_canonical(type_oid: u32, text: &str) -> CanonicalValue {
         1700 => CanonicalValue::Decimal(text.to_string()),
         // bytea (`\xdeadbeef` or raw)
         17 => {
-            if let Some(hex) = text.strip_prefix("\\x").or_else(|| text.strip_prefix("\\X")) {
+            if let Some(hex) = text
+                .strip_prefix("\\x")
+                .or_else(|| text.strip_prefix("\\X"))
+            {
                 if let Some(bytes) = decode_hex(hex) {
                     return CanonicalValue::Bytes(bytes);
                 }
@@ -853,12 +858,18 @@ fn test_decoding_value(pg_type: &str, raw: &str, was_quoted: bool) -> CanonicalV
             _ => CanonicalValue::String(raw.to_string()),
         };
     }
-    if matches!(ty.as_str(), "integer" | "int" | "int2" | "int4" | "int8" | "bigint" | "smallint") {
+    if matches!(
+        ty.as_str(),
+        "integer" | "int" | "int2" | "int4" | "int8" | "bigint" | "smallint"
+    ) {
         if let Ok(v) = raw.parse::<i64>() {
             return CanonicalValue::Int64(v);
         }
     }
-    if matches!(ty.as_str(), "real" | "double precision" | "float4" | "float8") {
+    if matches!(
+        ty.as_str(),
+        "real" | "double precision" | "float4" | "float8"
+    ) {
         if let Ok(v) = raw.parse::<f64>() {
             return CanonicalValue::Float64(v);
         }

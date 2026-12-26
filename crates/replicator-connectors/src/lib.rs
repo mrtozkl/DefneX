@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod couchbase;
+mod delivery;
 pub mod iceberg;
 pub mod kafka;
 pub mod mongodb;
@@ -8,6 +9,7 @@ pub mod oracle;
 pub mod postgres;
 pub mod s3;
 pub mod synthetic;
+mod transaction;
 
 use std::sync::Arc;
 

@@ -9,7 +9,6 @@ use replicator_core::{
     SourceStream, TableMappingConfig,
 };
 use rskafka::client::partition::{OffsetAt, PartitionClient, UnknownTopicHandling};
-use rskafka::client::{ClientBuilder, Credentials, SaslConfig};
 use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -33,6 +32,17 @@ impl KafkaSourceReader {
 
 #[async_trait]
 impl CdcSourceReader for KafkaSourceReader {
+    fn snapshot_identity(&self) -> Result<String> {
+        let cfg = &self.config;
+        Ok(serde_json::to_string(&(
+            "kafka",
+            &cfg.brokers,
+            &cfg.topic,
+            &cfg.partitions,
+            &cfg.sasl_username,
+        ))?)
+    }
+
     fn engine(&self) -> EngineKind {
         EngineKind::Kafka
     }
@@ -90,6 +100,7 @@ impl KafkaSourceReader {
     ) -> Result<(SourceStream, Option<SourcePosition>)> {
         self.config.validate()?;
         let topic = self.config.topic.clone();
+        let resuming = resume.is_some();
         let mut offsets = match resume {
             Some(SourcePosition::KafkaOffset {
                 topic: saved,
@@ -114,22 +125,21 @@ impl KafkaSourceReader {
                 "Kafka partitions must be unique and non-negative",
             ));
         }
+        if resuming
+            && (offsets.len() != ids.len() || ids.iter().any(|id| !offsets.contains_key(id)))
+        {
+            return Err(ReplicatorError::checkpoint(
+                "Kafka partition assignment changed. Reconcile offsets before changing workers",
+            ));
+        }
         let prepare = async {
-            let mut builder = ClientBuilder::new(self.config.brokers.clone());
-            if let (Some(user), Some(pass)) =
-                (&self.config.sasl_username, &self.config.sasl_password)
-            {
-                if !user.trim().is_empty() {
-                    builder = builder.sasl_config(SaslConfig::Plain(Credentials::new(
-                        user.clone(),
-                        pass.clone(),
-                    )));
-                }
-            }
-            let client = builder
-                .build()
-                .await
-                .map_err(|e| ReplicatorError::transient(format!("Kafka connect failed: {e}")))?;
+            let client = super::security::connect(
+                &self.config.brokers,
+                &self.config.tls,
+                self.config.sasl_username.as_deref(),
+                self.config.sasl_password.as_deref(),
+            )
+            .await?;
             let mut parts = Vec::new();
             let mut ends = BTreeMap::new();
             for id in ids {
@@ -371,6 +381,7 @@ mod tests {
     #[ignore = "requires DEFNEX_TEST_KAFKA on a disposable broker"]
     async fn kafka_live_snapshot_and_resume() {
         use rskafka::client::partition::Compression;
+        use rskafka::client::ClientBuilder;
         use rskafka::record::Record;
         let broker = std::env::var("DEFNEX_TEST_KAFKA").unwrap();
         let topic = format!("defnex-scan-{}", chrono::Utc::now().timestamp_micros());
@@ -433,6 +444,31 @@ mod tests {
         p1.produce(vec![record(Some("two"))], Compression::NoCompression)
             .await
             .unwrap();
+        // Two independently checkpointed readers divide one topic. Reordering
+        // the configured list does not change the assignment.
+        for (index, expected) in [(0, vec![0, 2]), (1, vec![1])] {
+            let assignment = replicator_core::JobSourceOptions {
+                partitions: vec![2, 0, 1],
+                partition_workers: Some(2),
+                partition_index: Some(index),
+                ..Default::default()
+            };
+            let mut cfg = source.config.clone();
+            cfg.partitions = assignment.assigned_partitions().unwrap();
+            let mut worker = KafkaSourceReader::from_live(cfg, source._mapper.clone());
+            let (mut rows, cut) = worker
+                .open_snapshot(SnapshotMode::InitialOnly, &[], 2, token.clone())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(rows.events.recv().await.unwrap().is_ok());
+            assert!(rows.events.recv().await.is_none());
+            let Some(SourcePosition::KafkaOffset { ref offsets, .. }) = cut else {
+                panic!("missing partition boundary")
+            };
+            assert_eq!(offsets.keys().copied().collect::<Vec<_>>(), expected);
+            assert!(source.start(cut, 1, token.clone()).await.is_err());
+        }
         let (mut scan, boundary) = source
             .open_snapshot(SnapshotMode::InitialAndCdc, &[], 1, token.clone())
             .await

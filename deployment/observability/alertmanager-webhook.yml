@@ -1,0 +1,13 @@
+route:
+  receiver: operations
+  group_by: [namespace, service, alertname]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+receivers:
+  - name: operations
+    webhook_configs:
+      - url_file: /run/defnex/webhook-url
+        send_resolved: true
+        http_config:
+          follow_redirects: false

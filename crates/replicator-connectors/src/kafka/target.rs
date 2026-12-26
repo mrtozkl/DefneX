@@ -8,7 +8,7 @@ use replicator_core::{
     Result, TargetWriter,
 };
 use rskafka::client::partition::{Compression, UnknownTopicHandling};
-use rskafka::client::{Client, ClientBuilder, Credentials, SaslConfig};
+use rskafka::client::Client;
 use rskafka::record::Record;
 use serde_json::{json, Value};
 
@@ -23,19 +23,13 @@ pub struct KafkaTargetWriter {
 impl KafkaTargetWriter {
     pub async fn connect(config: KafkaTargetConfig) -> Result<Self> {
         config.validate()?;
-        let mut builder = ClientBuilder::new(config.brokers.clone());
-        if let (Some(user), Some(pass)) = (&config.sasl_username, &config.sasl_password) {
-            if !user.trim().is_empty() {
-                builder = builder.sasl_config(SaslConfig::Plain(Credentials::new(
-                    user.clone(),
-                    pass.clone(),
-                )));
-            }
-        }
-        let client = builder
-            .build()
-            .await
-            .map_err(|e| ReplicatorError::transient(format!("Kafka connect failed: {e}")))?;
+        let client = super::security::connect(
+            &config.brokers,
+            &config.tls,
+            config.sasl_username.as_deref(),
+            config.sasl_password.as_deref(),
+        )
+        .await?;
 
         Ok(Self {
             config,

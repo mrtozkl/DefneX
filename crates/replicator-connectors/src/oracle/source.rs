@@ -2,21 +2,23 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::transaction::Output;
 use async_trait::async_trait;
 use chrono::NaiveDateTime;
 use oracle_rs::{Config as OracleConfig, Connection, TlsConfig as OracleTlsConfig, Value};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, trace};
 
 use replicator_core::{
-    AckHandle, CdcSourceReader, EngineKind, ErrorKind, NoopAckHandle, OracleSourceConfig,
-    ReplicatorError, Result, SchemaMapper, SourcePosition, SourceStream,
+    CdcSourceReader, EngineKind, ErrorKind, OracleSourceConfig, ReplicatorError, Result,
+    SchemaMapper, SourcePosition, SourceStream,
 };
 
 use super::logminer::{CsfReassembler, LogMinerRow, OracleLogMinerRowStream, XidTransactionBuffer};
 
 mod snapshot;
+
+type PrimaryKeys = Vec<(Option<String>, String, Vec<String>)>;
 
 /// Oracle Redo / LogMiner CDC source reader (`V$LOGMNR_CONTENTS`).
 pub struct OracleLogMinerSource {
@@ -49,6 +51,21 @@ impl OracleLogMinerSource {
 
 #[async_trait]
 impl CdcSourceReader for OracleLogMinerSource {
+    fn snapshot_identity(&self) -> Result<String> {
+        let cfg = &self.config;
+        Ok(serde_json::to_string(&(
+            "oracle",
+            &cfg.host,
+            cfg.port,
+            &cfg.service_name,
+            &cfg.username,
+            &cfg.schemas,
+            &cfg.tables,
+            &cfg.dictionary_mode,
+            cfg.committed_data_only,
+        ))?)
+    }
+
     fn engine(&self) -> EngineKind {
         EngineKind::Oracle
     }
@@ -74,7 +91,36 @@ impl CdcSourceReader for OracleLogMinerSource {
         channel_capacity: usize,
         cancel: CancellationToken,
     ) -> Result<SourceStream> {
+        let (out, stream) = Output::rows(channel_capacity);
+        self.open_stream(resume_from, cancel, out).await?;
+        Ok(stream)
+    }
+
+    async fn start_transactions(
+        &mut self,
+        resume_from: Option<SourcePosition>,
+        config: &replicator_core::EngineConfig,
+        cancel: CancellationToken,
+    ) -> Result<SourceStream<replicator_core::SourceTransaction>> {
+        let (out, stream) = Output::commits(config.max_batch_bytes);
+        self.open_stream(resume_from, cancel, out).await?;
+        Ok(stream)
+    }
+}
+
+impl OracleLogMinerSource {
+    async fn open_stream(
+        &mut self,
+        resume_from: Option<SourcePosition>,
+        cancel: CancellationToken,
+        tx: Output,
+    ) -> Result<()> {
         let _ = &self.mapper;
+        if let Some(SourcePosition::OracleScn { rs_id, .. }) = &resume_from {
+            if rs_id != &char::MAX.to_string() && tx.strict() != rs_id.starts_with("commit:") {
+                return Err(ReplicatorError::checkpoint("Oracle row and transaction checkpoints are incompatible. Reconcile at a fresh snapshot"));
+            }
+        }
         let initial_scn = match &resume_from {
             Some(SourcePosition::OracleScn {
                 commit_scn,
@@ -96,24 +142,22 @@ impl CdcSourceReader for OracleLogMinerSource {
             None => self.config.start_scn.unwrap_or(0),
         };
 
-        let (mut stream, pk_metadata): (
-            Box<dyn OracleLogMinerRowStream>,
-            Vec<(Option<String>, String, Vec<String>)>,
-        ) = if let Some(injected) = self.injected_stream.take() {
-            (injected, Vec::new())
-        } else {
-            let mut config = self.config.clone();
-            // Committed-only mining hides open transactions from the restart floor.
-            // The transaction buffer below still emits only committed operations.
-            if resume_from.is_some() {
-                config.committed_data_only = false;
-            }
-            let live = LiveOracleLogMinerStream::connect(config).await?;
-            let pks = live.pk_metadata.clone();
-            (Box::new(live), pks)
-        };
+        let live_source = self.injected_stream.is_none();
+        let (mut stream, pk_metadata): (Box<dyn OracleLogMinerRowStream>, PrimaryKeys) =
+            if let Some(injected) = self.injected_stream.take() {
+                (injected, Vec::new())
+            } else {
+                let mut config = self.config.clone();
+                // Committed-only mining hides open transactions from the restart floor.
+                // The transaction buffer below still emits only committed operations.
+                if resume_from.is_some() || tx.strict() {
+                    config.committed_data_only = false;
+                }
+                let live = LiveOracleLogMinerStream::connect(config).await?;
+                let pks = live.pk_metadata.clone();
+                (Box::new(live), pks)
+            };
 
-        let (tx, rx) = mpsc::channel(channel_capacity.max(1));
         let poll_interval = Duration::from_millis(self.config.poll_interval_ms.max(10));
         let initial_cursor = resume_from;
 
@@ -140,6 +184,7 @@ impl CdcSourceReader for OracleLogMinerSource {
 
                 let rows_res = tokio::select! {
                     biased;
+                    _ = tx.closed() => break,
                     _ = cancel.cancelled() => {
                         debug!("OracleLogMinerSource cancelled while polling");
                         break;
@@ -168,6 +213,19 @@ impl CdcSourceReader for OracleLogMinerSource {
                                 continue;
                             };
 
+                            if tx.strict()
+                                && (row.operation_code == 34
+                                    || row.xid.is_empty()
+                                    || row.rs_id.is_empty()
+                                    || (matches!(row.operation_code, 1..=3)
+                                        && row.sql_redo.is_none()))
+                            {
+                                tx.fail(ReplicatorError::protocol(
+                                    "missing or incomplete Oracle redo",
+                                ))
+                                .await;
+                                return;
+                            }
                             if finished_xid_lookup.contains(&row.xid) {
                                 continue;
                             }
@@ -184,18 +242,28 @@ impl CdcSourceReader for OracleLogMinerSource {
                                         cursor.as_ref(),
                                         &mut seq_in_stream,
                                     ) {
-                                        let _ = tx.send(Err(e)).await;
+                                        tx.fail(e).await;
                                         return;
                                     }
                                 }
                                 7 | 36 => {
                                     let xid = row.xid.clone();
-                                    let finish_scn = row.commit_scn.unwrap_or(row.scn);
-                                    let events_res = tx_buffer.process_row(
-                                        row,
-                                        cursor.as_ref(),
-                                        &mut seq_in_stream,
-                                    );
+                                    let finish_scn =
+                                        row.commit_scn.filter(|v| *v > 0).unwrap_or(row.scn);
+                                    let events_res = if tx.strict() {
+                                        tx_buffer.committed_rows(
+                                            row,
+                                            cursor.as_ref(),
+                                            &mut seq_in_stream,
+                                            live_source,
+                                        )
+                                    } else {
+                                        tx_buffer.process_row(
+                                            row,
+                                            cursor.as_ref(),
+                                            &mut seq_in_stream,
+                                        )
+                                    };
                                     seen_open_ops.retain(|(rxid, _, _, _)| rxid != &xid);
                                     finished_xids
                                         .entry(finish_scn)
@@ -205,23 +273,13 @@ impl CdcSourceReader for OracleLogMinerSource {
 
                                     match events_res {
                                         Ok(events) => {
-                                            for ev in events {
-                                                emitted_any = true;
-                                                match &mut cursor {
-                                                    Some(c) => {
-                                                        let _ = c.merge_watermark(&ev.position);
-                                                    }
-                                                    None => {
-                                                        cursor = Some(ev.position.clone());
-                                                    }
-                                                }
-                                                if tx.send(Ok(ev)).await.is_err() {
-                                                    return;
-                                                }
+                                            emitted_any |= !events.is_empty();
+                                            if !tx.send(events, &mut cursor).await {
+                                                return;
                                             }
                                         }
                                         Err(e) => {
-                                            let _ = tx.send(Err(e)).await;
+                                            tx.fail(e).await;
                                             return;
                                         }
                                     }
@@ -254,26 +312,34 @@ impl CdcSourceReader for OracleLogMinerSource {
                         }
                     }
                     Ok(None) => {
+                        if tx.strict()
+                            && (tx_buffer.active_tx_count() > 0
+                                || csf_reassembler.pending_scn().is_some())
+                        {
+                            tx.fail(ReplicatorError::protocol(
+                                "Oracle stream ended before COMMIT",
+                            ))
+                            .await;
+                        }
                         trace!("OracleLogMinerSource stream reached EOF");
                         break;
                     }
                     Err(e) => {
-                        let _ = tx.send(Err(e)).await;
+                        tx.fail(e).await;
                         return;
                     }
                 }
             }
         });
 
-        let ack: Arc<dyn AckHandle> = Arc::new(NoopAckHandle);
-        Ok(SourceStream { events: rx, ack })
+        Ok(())
     }
 }
 
 struct LiveOracleLogMinerStream {
     config: OracleSourceConfig,
     conn: Connection,
-    pk_metadata: Vec<(Option<String>, String, Vec<String>)>,
+    pk_metadata: PrimaryKeys,
     resolved_initial_scn: Option<u64>,
 }
 
@@ -531,7 +597,7 @@ async fn load_oracle_pk_metadata(
     conn: &Connection,
     schemas: &[String],
     tables: &[String],
-) -> Result<Vec<(Option<String>, String, Vec<String>)>> {
+) -> Result<PrimaryKeys> {
     let mut where_parts = vec!["ac.CONSTRAINT_TYPE = 'P'".to_string()];
     let mut binds: Vec<Value> = Vec::new();
     if !schemas.is_empty() {

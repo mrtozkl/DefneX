@@ -98,7 +98,11 @@ impl TargetWriter for IcebergTargetWriter {
         let is_parquet = self.config.s3.format.eq_ignore_ascii_case("parquet");
         let mut grouped: BTreeMap<
             (String, String),
-            (Vec<IcebergField>, Vec<&replicator_core::MappedRecord>, Vec<String>),
+            (
+                Vec<IcebergField>,
+                Vec<&replicator_core::MappedRecord>,
+                Vec<String>,
+            ),
         > = BTreeMap::new();
         let mut upserts = 0usize;
         let mut deletes = 0usize;
@@ -264,8 +268,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use replicator_core::{
-        EntityRef, MappedRecord, MappingDirection, PolarisCatalogConfig, RecordKey,
-        S3TargetConfig, TlsConfig,
+        EntityRef, MappedRecord, MappingDirection, PolarisCatalogConfig, RecordKey, S3TargetConfig,
+        TlsConfig,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -299,10 +303,15 @@ mod tests {
                         ("200 OK", r#"{"access_token":"tok-123"}"#)
                     } else if first_line.starts_with("GET /v1/wh/namespaces/analytics") {
                         ("404 Not Found", r#"{"error":{"message":"not found"}}"#)
-                    } else if first_line.starts_with("POST /v1/wh/namespaces/analytics/tables/orders") {
+                    } else if first_line
+                        .starts_with("POST /v1/wh/namespaces/analytics/tables/orders")
+                    {
                         ("200 OK", r#"{"metadata":{"current-snapshot-id":42}}"#)
                     } else if first_line.starts_with("POST /v1/wh/namespaces/analytics/tables") {
-                        ("200 OK", r#"{"metadata":{"location":"s3://lake/analytics/orders"}}"#)
+                        (
+                            "200 OK",
+                            r#"{"metadata":{"location":"s3://lake/analytics/orders"}}"#,
+                        )
                     } else if first_line.starts_with("POST /v1/wh/namespaces") {
                         ("201 Created", r#"{"namespace":["analytics"]}"#)
                     } else if first_line.starts_with("PUT ") {
@@ -382,9 +391,17 @@ mod tests {
         assert_eq!(outcome.upserts, 1);
 
         let recorded = requests.lock().unwrap();
-        assert!(recorded.iter().any(|r| r.starts_with("POST /v1/oauth/tokens")));
-        assert!(recorded.iter().any(|r| r.starts_with("POST /v1/wh/namespaces/analytics/tables ")));
-        assert!(recorded.iter().any(|r| r.contains("/data/batch_00000000000000000007.jsonl")));
-        assert!(recorded.iter().any(|r| r.starts_with("POST /v1/wh/namespaces/analytics/tables/orders ")));
+        assert!(recorded
+            .iter()
+            .any(|r| r.starts_with("POST /v1/oauth/tokens")));
+        assert!(recorded
+            .iter()
+            .any(|r| r.starts_with("POST /v1/wh/namespaces/analytics/tables ")));
+        assert!(recorded
+            .iter()
+            .any(|r| r.contains("/data/batch_00000000000000000007.jsonl")));
+        assert!(recorded
+            .iter()
+            .any(|r| r.starts_with("POST /v1/wh/namespaces/analytics/tables/orders ")));
     }
 }

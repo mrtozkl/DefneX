@@ -61,6 +61,19 @@ impl CouchbaseDcpSource {
 
 #[async_trait]
 impl CdcSourceReader for CouchbaseDcpSource {
+    fn snapshot_identity(&self) -> Result<String> {
+        let cfg = &self.config;
+        Ok(serde_json::to_string(&(
+            "couchbase",
+            &cfg.hosts,
+            &cfg.bucket,
+            &cfg.username,
+            &cfg.scope,
+            &cfg.collections,
+            cfg.enable_collections,
+        ))?)
+    }
+
     fn engine(&self) -> EngineKind {
         EngineKind::Couchbase
     }

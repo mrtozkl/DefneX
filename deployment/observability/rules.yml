@@ -1,0 +1,90 @@
+groups:
+  - name: defnex.continuous
+    interval: 1m
+    rules:
+      - record: defnex:worker_available
+        expr: >-
+          max(defnex_pipeline_up{ namespace="local",service="defnex-worker" } and (time() - timestamp(defnex_pipeline_up{ namespace="local",service="defnex-worker" }) < 60)) or vector(0)
+        labels:
+          namespace: local
+          service: defnex-worker
+      - record: defnex:availability_ratio
+        expr: >-
+          avg_over_time(defnex:worker_available{ namespace="local",service="defnex-worker" }[30d])
+        labels:
+          namespace: local
+          service: defnex-worker
+      - record: defnex:sla_target_ratio
+        expr: >-
+          vector(0.999)
+        labels:
+          namespace: local
+          service: defnex-worker
+      - alert: DefnexAvailabilityBelowSLA
+        expr: >-
+          defnex:availability_ratio{ namespace="local",service="defnex-worker" } < 0.999 and count_over_time(defnex:worker_available{ namespace="local",service="defnex-worker" }[30d]) >= 30
+        for: 5m
+        labels:
+          severity: warning
+          namespace: local
+          service: defnex-worker
+        annotations:
+          summary: "Worker availability is below the rolling SLA target."
+      - alert: DefnexReplicationLagHigh
+        expr: >-
+          max(defnex_replication_lag_seconds{ namespace="local",service="defnex-worker" } and (time() - defnex_last_write_timestamp_seconds{ namespace="local",service="defnex-worker" } < 60)) > 30
+        for: 5m
+        labels:
+          severity: warning
+          namespace: local
+          service: defnex-worker
+        annotations:
+          summary: "Recent target writes have sustained replication lag."
+      - alert: DefnexQueueSaturated
+        expr: >-
+          max(defnex_queue_fill_ratio{ namespace="local",service="defnex-worker" }) >= 0.9
+        for: 5m
+        labels:
+          severity: warning
+          namespace: local
+          service: defnex-worker
+        annotations:
+          summary: "The source queue remains near capacity. Check target throughput."
+      - alert: DefnexWriteStalled
+        expr: >-
+          max(defnex_write_in_progress_seconds{ namespace="local",service="defnex-worker" }) > 60
+        for: 5m
+        labels:
+          severity: critical
+          namespace: local
+          service: defnex-worker
+        annotations:
+          summary: "A target write or its retries have stalled."
+      - alert: DefnexWorkerUnavailable
+        expr: >-
+          defnex:worker_available{ namespace="local",service="defnex-worker" } == 0
+        for: 5m
+        labels:
+          severity: critical
+          namespace: local
+          service: defnex-worker
+        annotations:
+          summary: "The continuous worker is missing or stopped."
+      - alert: DefnexBatchErrors
+        expr: >-
+          sum(increase(defnex_batch_errors_total{ namespace="local",service="defnex-worker" }[10m])) > 0
+        labels:
+          severity: warning
+          namespace: local
+          service: defnex-worker
+        annotations:
+          summary: "Batch delivery failed."
+      - alert: DefnexDeadLetterRecords
+        expr: >-
+          sum(increase(defnex_dlq_records_total{ namespace="local",service="defnex-worker" }[10m])) > 0
+        labels:
+          severity: critical
+          namespace: local
+          service: defnex-worker
+        annotations:
+          summary: "New dead letters need investigation."

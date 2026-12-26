@@ -2,6 +2,8 @@ pub mod config;
 pub mod error;
 pub mod mapping;
 pub mod model;
+pub mod pacing;
+pub mod protected;
 pub mod retry;
 pub mod secrets;
 pub mod traits;
@@ -16,9 +18,7 @@ pub use config::{
     S3TargetConfig, SnapshotMode, SourceConfig, TableMappingConfig, TargetConfig, TlsConfig,
 };
 pub use error::{ErrorKind, ReplicatorError, Result};
-pub use mapping::{
-    MappedBatch, MappedChangeOp, MappedRecord, MappingDirection, SchemaMapper,
-};
+pub use mapping::{MappedBatch, MappedChangeOp, MappedRecord, MappingDirection, SchemaMapper};
 pub use model::{
     format_pg_lsn, parse_pg_lsn, quote_ident, quote_mssql_ident, quote_oracle_ident,
     quote_pg_ident, quote_qualified_ident, CanonicalValue, CdcEvent, ChangeOp, DataModel,
@@ -30,8 +30,9 @@ pub use secrets::{
     format_env_file, parse_env_file, render_k8s_manifests, resolve_placeholders, MASKED_SECRET,
 };
 pub use traits::{
-    AckHandle, BatchApplyOutcome, CdcSourceReader, CheckpointRecord, CheckpointStore,
-    NoopAckHandle, SourceStream, TargetWriter, CHECKPOINT_SCHEMA_VERSION,
+    AckHandle, AtomicWrite, BatchApplyOutcome, CdcSourceReader, CheckpointRecord, CheckpointStore,
+    NoopAckHandle, SourceStream, SourceTransaction, TargetWriter, TransactionSpill,
+    CHECKPOINT_SCHEMA_VERSION,
 };
 pub use workspace::{
     DatabaseDefinition, JobDefinition, JobSourceOptions, JobTargetOptions, WorkspaceConfig,
@@ -61,11 +62,17 @@ mod tests {
         let k2 = RecordKey::from_fields(f2);
 
         let mut f3 = BTreeMap::new();
-        f3.insert("a=1&b".to_string(), CanonicalValue::String("2|c/3%4".to_string()));
+        f3.insert(
+            "a=1&b".to_string(),
+            CanonicalValue::String("2|c/3%4".to_string()),
+        );
         let k3 = RecordKey::from_fields(f3);
 
         let mut f4 = BTreeMap::new();
-        f4.insert("k".to_string(), CanonicalValue::String("a=1&b=2".to_string()));
+        f4.insert(
+            "k".to_string(),
+            CanonicalValue::String("a=1&b=2".to_string()),
+        );
         let k4 = RecordKey::from_fields(f4);
 
         let mut f5 = BTreeMap::new();
@@ -81,7 +88,11 @@ mod tests {
             k5.to_canonical_doc_id(),
         ];
         let unique: HashSet<&String> = ids.iter().collect();
-        assert_eq!(unique.len(), ids.len(), "canonical doc IDs collided: {ids:?}");
+        assert_eq!(
+            unique.len(),
+            ids.len(),
+            "canonical doc IDs collided: {ids:?}"
+        );
 
         // Single safe scalar remains human-readable
         let mut single = BTreeMap::new();
@@ -281,7 +292,10 @@ mod tests {
         key_fields.insert("cust_id".to_string(), CanonicalValue::Int64(7));
         let mut after = BTreeMap::new();
         after.insert("cust_id".to_string(), CanonicalValue::Int64(7));
-        after.insert("full_name".to_string(), CanonicalValue::String("Ada".to_string()));
+        after.insert(
+            "full_name".to_string(),
+            CanonicalValue::String("Ada".to_string()),
+        );
         after.insert(
             "meta".to_string(),
             CanonicalValue::Document(BTreeMap::from([(
@@ -307,7 +321,10 @@ mod tests {
         };
 
         let mapped = mapper.map_event(&event).unwrap();
-        assert_eq!(mapped.target_entity, EntityRef::new(Some("public"), "customers"));
+        assert_eq!(
+            mapped.target_entity,
+            EntityRef::new(Some("public"), "customers")
+        );
         assert_eq!(
             mapped.key.fields.get("customer_id"),
             Some(&CanonicalValue::Int64(7))
@@ -370,7 +387,10 @@ mod tests {
             } => {
                 assert!(is_partial_diff);
                 assert_eq!(unset_fields, vec!["legacy_flag".to_string()]);
-                assert!(matches!(after.get("profile"), Some(CanonicalValue::Document(_))));
+                assert!(matches!(
+                    after.get("profile"),
+                    Some(CanonicalValue::Document(_))
+                ));
             }
             _ => panic!("expected Update"),
         }
@@ -392,7 +412,10 @@ mod tests {
         };
         let mapped_del = mapper.map_event(&delete_event).unwrap();
         assert_eq!(mapped_del.document_id, "doc-99");
-        assert!(matches!(mapped_del.op, MappedChangeOp::Delete { before: None }));
+        assert!(matches!(
+            mapped_del.op,
+            MappedChangeOp::Delete { before: None }
+        ));
     }
 
     #[test]
@@ -445,7 +468,10 @@ mod tests {
         assert_eq!(mapped.document_id, "123");
         match mapped.op {
             MappedChangeOp::Insert { after } => {
-                assert_eq!(after.get("_id"), Some(&CanonicalValue::String("123".to_string())));
+                assert_eq!(
+                    after.get("_id"),
+                    Some(&CanonicalValue::String("123".to_string()))
+                );
                 let shipping = match after.get("shipping") {
                     Some(CanonicalValue::Document(m)) => m,
                     other => panic!("expected nested shipping document, got {other:?}"),
@@ -490,11 +516,17 @@ mod tests {
             key: RecordKey::from_document_id("u-1"),
             op: ChangeOp::Insert {
                 after: BTreeMap::from([
-                    ("name".to_string(), CanonicalValue::String("Grace".to_string())),
+                    (
+                        "name".to_string(),
+                        CanonicalValue::String("Grace".to_string()),
+                    ),
                     (
                         "addr".to_string(),
                         CanonicalValue::Document(BTreeMap::from([
-                            ("city".to_string(), CanonicalValue::String("NYC".to_string())),
+                            (
+                                "city".to_string(),
+                                CanonicalValue::String("NYC".to_string()),
+                            ),
                             (
                                 "geo".to_string(),
                                 CanonicalValue::Document(BTreeMap::from([(
@@ -611,7 +643,10 @@ mod tests {
             mapped_del.key.fields.get("doc_id"),
             Some(&CanonicalValue::String("u-1".to_string()))
         );
-        assert!(matches!(mapped_del.op, MappedChangeOp::Delete { before: None }));
+        assert!(matches!(
+            mapped_del.op,
+            MappedChangeOp::Delete { before: None }
+        ));
     }
 
     #[test]
@@ -659,7 +694,8 @@ unflatten_dot_paths = true
         let err = PipelineConfig::from_toml_str(&invalid_batch_zero).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Config);
 
-        let invalid_retry_bounds = valid_toml.replace("retry_initial_ms = 50", "retry_initial_ms = 5000");
+        let invalid_retry_bounds =
+            valid_toml.replace("retry_initial_ms = 50", "retry_initial_ms = 5000");
         let err = PipelineConfig::from_toml_str(&invalid_retry_bounds).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::Config);
 
@@ -755,7 +791,10 @@ unflatten_dot_paths = true
             rs_id: "r".to_string(),
             ssn: 1,
         };
-        assert_eq!(pg.merge_watermark(&oracle).unwrap_err().kind(), ErrorKind::Fatal);
+        assert_eq!(
+            pg.merge_watermark(&oracle).unwrap_err().kind(),
+            ErrorKind::Fatal
+        );
     }
 
     #[test]
@@ -786,7 +825,10 @@ unflatten_dot_paths = true
             approx_bytes: 0,
         };
         let mapped = mapper.map_event(&matched_ev).unwrap();
-        assert_eq!(mapped.target_entity, EntityRef::new(Some("public"), "Invoices"));
+        assert_eq!(
+            mapped.target_entity,
+            EntityRef::new(Some("public"), "Invoices")
+        );
 
         let unmatched_ev = CdcEvent {
             entity: EntityRef::new(Some("sales"), "Other"),
@@ -850,9 +892,12 @@ max_params_per_stmt = 1800
         assert_eq!(cfg2.source_engine(), EngineKind::Oracle);
         assert_eq!(cfg2.target_engine(), EngineKind::Mssql);
 
-        let bad_mssql_params = oracle_to_mssql.replace("max_params_per_stmt = 1800", "max_params_per_stmt = 2100");
+        let bad_mssql_params =
+            oracle_to_mssql.replace("max_params_per_stmt = 1800", "max_params_per_stmt = 2100");
         assert_eq!(
-            PipelineConfig::from_toml_str(&bad_mssql_params).unwrap_err().kind(),
+            PipelineConfig::from_toml_str(&bad_mssql_params)
+                .unwrap_err()
+                .kind(),
             ErrorKind::Config
         );
     }
@@ -1024,7 +1069,10 @@ max_params_per_stmt = 1800
                 unset_fields,
                 ..
             } => {
-                assert_eq!(after.get("extra"), Some(&CanonicalValue::String("kept".into())));
+                assert_eq!(
+                    after.get("extra"),
+                    Some(&CanonicalValue::String("kept".into()))
+                );
                 assert_eq!(after.get("legacy"), Some(&CanonicalValue::Null));
                 assert_eq!(unset_fields, vec!["legacy".to_string()]);
             }

@@ -1,7 +1,9 @@
 use super::*;
+use replicator_core::NoopAckHandle;
 use replicator_core::{
     CanonicalValue, CdcEvent, ChangeOp, EntityRef, RecordKey, TableMappingConfig,
 };
+use tokio::sync::mpsc;
 
 fn identifier(s: &str) -> Result<String> {
     if s.is_empty()

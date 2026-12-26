@@ -8,14 +8,21 @@ const { once } = require('node:events');
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const out = 'target/ui-check';
 fs.mkdirSync(out, { recursive: true });
-async function server(role) {
+async function server(role, env = {}) {
   const probe = createServer();
   probe.listen(0, '127.0.0.1');
   await once(probe, 'listening');
   const address = '127.0.0.1:' + probe.address().port;
   await new Promise((resolve) => probe.close(resolve));
   const work = fs.mkdtempSync(out + '/fixture-');
-  const bin = 'target/debug/defnex' + (process.platform === 'win32' ? '.exe' : '');
+  if (env.DEFNEX_LDAP_GROUP_PERMISSIONS)
+    fs.copyFileSync('crates/replicator-cli/tests/fixtures/workspace-c60018a.toml', work + '/cfg.toml');
+  if (env.DEFNEX_UI_SCOPES) {
+    const raw = fs.readFileSync('crates/replicator-cli/tests/fixtures/workspace-c60018a.toml','utf8');
+    const second = raw.slice(raw.indexOf('[[jobs]]')).replaceAll('orders','payroll').replace('source_db_id = "a"', 'source_db_id = "private"');
+    fs.writeFileSync(work + '/cfg.toml',raw+'\n[databases.private]\nengine="postgres"\ndatabase="private"\n'+second);
+  }
+  const bin = process.env.DEFNEX_TEST_BINARY || 'target/debug/defnex' + (process.platform === 'win32' ? '.exe' : '');
   const app = spawn(
     bin,
     ['ui', '--bind', address, '--config', work + '/cfg.toml', '--secrets', work + '/test.env'],
@@ -29,11 +36,46 @@ async function server(role) {
         DEFNEX_UI_PASSWORD: 'fixture-only',
         DEFNEX_UI_ROLES: role ? JSON.stringify({ 'local:tester': role }) : '',
         DEFNEX_AUDIT_PATH: work + '/audit.jsonl',
+        ...env,
       },
     },
   );
   await once(app, 'spawn');
   return { app, root: 'http://' + address, work };
+}
+async function testScope(browser) {
+  const { app,root } = await server('admin',{
+    DEFNEX_UI_SCOPES:JSON.stringify({pipelines:{orders:{organization:'acme',project:'ops'},payroll:{organization:'acme',project:'hr'}},
+      subjects:{'local:tester':[{organization:'acme',project:'ops'}]}}),
+    DEFNEX_UI_ALLOWED_NETWORKS:'127.0.0.1/32',
+    DEFNEX_LOGIN_LIMIT_USER:'2',
+    DEFNEX_LOGIN_LIMIT_IP:'3'
+  });
+  const context = await browser.newContext();
+  try {
+    for(let i=0;i<60;i++) {
+      if ((await fetch(root+'/healthz').catch(()=>null))?.ok) break;
+      await delay(100);
+    }
+    const api=context.request;
+    const login=(username,password)=>api.post(root+'/api/auth/login',{data:{username,password},headers:{'X-Forwarded-For':'192.0.2.1'}});
+    assert.equal((await login('tester','bad')).status(),401);
+    assert.equal((await login('tester','fixture-only')).status(),200);
+    const ws=await (await api.get(root+'/api/workspace')).json();
+    assert.deepEqual(ws.workspace.jobs.map(j=>j.job_id),['orders']);
+    assert.deepEqual(Object.keys(ws.workspace.databases),['a','b']);
+    assert.equal(ws.secret_keys,undefined);
+    assert.deepEqual((await (await api.get(root+'/api/status')).json()).jobs.map(j=>j.job_id),['orders']);
+    for (const path of ['/metrics','/api/jobs/payroll/checkpoint','/api/jobs/payroll/history','/api/audit','/api/auth/sessions','/api/export/k8s'])
+      assert.equal((await api.get(root+path)).status(),403,path);
+    for (const op of ['start','stop','checkpoint/reset'])
+      assert.equal((await api.post(root+'/api/jobs/payroll/'+op)).status(),403);
+    assert.equal((await api.get(root+'/api/jobs/orders/checkpoint')).status(),200);
+    const limited=await login('TESTER','bad');
+    assert.equal(limited.status(),429);
+    assert.equal(limited.headers()['retry-after'],'60');
+    assert.equal((await login('different','bad')).status(),429);
+  } finally { await context.close(); app.kill(); }
 }
 async function testAccess(browser, role) {
   const { app, root, work } = await server(role);
@@ -57,6 +99,23 @@ async function testAccess(browser, role) {
     await page.goto(root);
     await page.locator('#rows tbody tr').first().waitFor();
     assert.equal(await page.locator('#save').isVisible(), role === 'admin');
+    assert.equal(await page.locator('#manageSessions').isVisible(),role==='admin');
+    if (role==='admin') {
+      const copy = await browser.newContext();
+      try {
+        await copy.request.post(root+'/api/auth/login',{data:{username:'tester',password:'fixture-only'}});
+        await page.locator('#manageSessions').click();
+        await page.locator('#sessionList li').nth(1).waitFor();
+        await page.locator('#sessionList li').filter({hasNotText:'This session'}).getByText('Revoke',{exact:true}).click();
+        await page.locator('#yes').click();
+        await page.locator('#sessionList li').nth(1).waitFor({state:'detached'});
+        assert.equal((await copy.request.get(root+'/api/status')).status(),401);
+        await page.locator('#sessionClose').click();
+      } finally { await copy.close(); }
+    } else {
+      assert.equal((await api.get(root+'/api/auth/sessions')).status(),403);
+      assert.equal((await api.post(root+'/api/auth/sessions/revoke',{data:{provider:'local',username:'tester'}})).status(),403);
+    }
     assert.equal(await page.locator('[data-page=deploy]').count(), role === 'admin' ? 1 : 0);
     assert.equal(await page.locator('[data-action=start]').first().isVisible(), role !== 'viewer');
     if (role === 'operator') await page.screenshot({ path: out + '/operator.png' });
@@ -77,25 +136,189 @@ async function testAccess(browser, role) {
     });
     assert.equal(synthetic.status(), role === 'admin' ? 404 : 403);
     assert.equal((await api.get(root + '/api/synthetic/providers')).status(), role === 'admin' ? 200 : 403);
-    const lines = fs.readFileSync(work + '/audit.jsonl', 'utf8');
-    assert(!lines.includes('fixture-only') && !lines.includes('test-data-not-for-audit'));
-    const events = lines.trim().split('\n').map(JSON.parse);
-    assert.equal(events[0].action, 'job.stop');
-    assert.equal(events[0].job_id, id);
-    assert.equal(events[0].actor, 'tester');
-    assert.equal(events[0].outcome, role === 'viewer' ? 'denied' : 'failed');
-    assert.equal(events[1].outcome, role === 'admin' ? 'success' : 'denied');
-    assert.equal(events[2].action, 'workspace.save');
-    if (role !== 'admin') assert.equal(events[3].action, 'checkpoint.reset');
-    assert.equal(events.at(-1).action, 'synthetic.generate');
+    if (role === 'admin') {
+      const edited = { databases: { demo: { engine: 'postgres', password: 'private-db-password' } }, jobs: [] };
+      assert.equal((await api.put(root + '/api/workspace', { data: edited })).status(), 200);
+      edited.databases.demo.password = 'new-private-db-password';
+      assert.equal((await api.put(root + '/api/workspace', { data: edited })).status(), 200);
+      const profile = { name: 'text-model', protocol: 'vllm', model: 'private-model',
+        base_url: 'https://private-llm.example/v1', token: 'private-llm-token' };
+      assert.equal((await api.post(root + '/api/synthetic/providers', { data: profile })).status(), 200);
+    }
+    const log = await api.get(root + '/api/audit');
+    assert.equal(log.status(), role === 'admin' ? 200 : 403);
+    assert.equal(await page.locator('[data-page=audit]').count(), role === 'admin' ? 1 : 0);
+    if (role === 'admin') {
+      assert.equal(log.headers()['cache-control'], 'no-store');
+      const results = await log.json();
+      assert(results.some(e => e.action === 'synthetic.provider.add' && e.target.profile === 'text-model'));
+      assert(results.some(e => e.action === 'workspace.save' && e.changes[0]?.fields.includes('password')));
+      assert(!JSON.stringify(results).includes('private-'));
+      await page.locator('[data-page=audit]').click();
+      await page.locator('.audit-table').waitFor();
+      await page.screenshot({ path: out + '/audit.png' });
+      await page.fill('#search', 'tester');
+      await page.selectOption('#auditAction', 'workspace.save');
+      await page.selectOption('#filter', 'success');
+      assert.equal(await page.locator('.audit-table tbody tr').count(), 2);
+      await page.locator('[data-action=auditDetails]').first().click();
+      assert((await page.locator('.audit-details').innerText()).includes('password'));
+      await page.locator('#close').click();
+      await page.setViewportSize({ width: 390, height: 844 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
     if (role !== 'admin') {
       for (const path of ['providers','providers/test','jobs','jobs/1/pause']) {
         assert.equal((await api.post(root + '/api/synthetic/' + path,{data:{}})).status(),403);
       }
     }
+    await api.post(root + '/api/auth/logout');
+    assert.equal((await api.get(root+'/api/status',{headers:{Authorization:'Bearer '+(await res.json()).token}})).status(),401);
+    const lines = fs.readFileSync(work + '/audit.jsonl', 'utf8');
+    for (const secret of ['fixture-only', 'test-data-not-for-audit', 'private-', (await res.json()).token])
+      assert(!lines.includes(secret));
+    const events = lines.trim().split('\n').map(JSON.parse);
+    const find = (action) => events.find(e => e.action === action);
+    assert.equal(find('status.read').status, 401);
+    assert.equal(find('status.read').actor, null);
+    assert.equal(find('auth.login').actor, 'tester');
+    assert.equal(find('auth.logout').actor, 'tester');
+    assert.equal(find('job.stop').job_id, id);
+    assert.equal(find('job.stop').actor, 'tester');
+    assert.equal(find('job.stop').outcome, role === 'viewer' ? 'denied' : 'failed');
+    assert.equal(find('deployment.export').outcome, role === 'admin' ? 'success' : 'denied');
+    assert.equal(find('workspace.save').outcome, role === 'admin' ? 'failed' : 'denied');
+    assert.deepEqual(find('workspace.save').changes, []);
+    assert.equal(find('workspace.read').permission, 'console.read');
+    assert(find('workspace.read').resources.pipelines.includes(id));
+    assert.equal(find('checkpoint.read').job_id, id);
+    assert.equal(find('audit.read').outcome, role === 'admin' ? 'success' : 'denied');
+    if (role !== 'admin') assert.equal(find('checkpoint.reset').outcome, 'denied');
+    assert.equal(find('synthetic.generate').role, role);
+    if (role === 'admin') {
+      assert.equal(find('catalog.read').target.database_id, 'not-saved');
+      assert.equal(find('synthetic.generate').target.table, 'orders');
+    }
+    if (role !== 'admin') assert.equal(find('synthetic.control').target.operation, 'pause');
   } finally {
     await page.close();
     app.kill();
+  }
+}
+// Short-form BER messages for this fixture's bind and base-object search.
+async function testLdapGroups(browser) {
+  const tlv = (tag, ...parts) => {
+    const body = Buffer.concat(parts.map((p) => Buffer.from(p)));
+    assert(body.length < 128);
+    return Buffer.concat([Buffer.from([tag, body.length]), body]);
+  };
+  const result = (id, type, code) => tlv(48, [2, 1, id], tlv(type, [10, 1, code, 4, 0, 4, 0]));
+  const directory = createServer((socket) => {
+    let pending = Buffer.alloc(0), user;
+    socket.on('data', (chunk) => {
+      pending = Buffer.concat([pending, chunk]);
+      while (pending.length >= 2 && pending.length >= pending[1] + 2) {
+        const message = pending.subarray(0, pending[1] + 2);
+        pending = pending.subarray(message.length);
+        const id = message[4];
+        if (message[5] === 0x60) {
+          user = message.toString().match(/uid=(\w+),dc=test/)[1];
+          socket.write(result(id, 0x61, message.includes('fixture-password') ? 0 : 49));
+        } else if (message[5] === 0x63) {
+          const dn = 'uid=' + user + ',dc=test';
+          assert(message.includes(tlv(4, dn)) && message.includes('memberOf'));
+          const groups = user === 'ada' ? ['cn=Ops,dc=test', 'cn=QA,dc=test'] :
+            user === 'reviewer' ? ['cn=Audit,dc=test'] : ['cn=ops,dc=other'];
+          const attr = tlv(48, tlv(4, 'MEMBEROF'), tlv(49, ...groups.map((g) => tlv(4, g))));
+          const entry = tlv(48, [2, 1, id], tlv(0x64, tlv(4, dn), tlv(48, attr)));
+          socket.write(entry.subarray(0, 5));
+          socket.end(Buffer.concat([entry.subarray(5), result(id, 0x65, user === 'error' ? 50 : 0)]));
+        }
+      }
+    });
+  });
+  directory.listen(0, '127.0.0.1');
+  await once(directory, 'listening');
+  const { app, root, work } = await server('viewer', {
+    DEFNEX_LDAP_URL: 'ldap://127.0.0.1:' + directory.address().port,
+    DEFNEX_LDAP_BIND_DN_TEMPLATE: 'uid={username},dc=test',
+    DEFNEX_UI_ROLES: JSON.stringify({ 'ldap:ada': 'admin', 'ldap:other': 'operator' }),
+    DEFNEX_LDAP_GROUP_PERMISSIONS: JSON.stringify({
+      'CN=Audit,DC=test': ['audit.read'],
+      'CN=Ops,DC=test': ['job.start'],
+      'cn=qa,dc=test': ['synthetic.generate', 'synthetic.start'],
+    }),
+  });
+  const page = await browser.newPage();
+  try {
+    for (let n = 0; n < 60; n++) {
+      if ((await fetch(root + '/healthz').catch(() => null))?.ok) break;
+      await delay(100);
+    }
+    const api = page.request;
+    const login = (username, password = 'fixture-password') => api.post(root + '/api/auth/login', {
+      data: { username, password, provider: 'ldap', groups: ['cn=Ops,dc=test'], permissions: ['admin'] },
+    });
+    assert.equal((await login('ada', 'bad')).status(), 401);
+    assert.equal((await login('other')).status(), 403);
+    assert.equal((await login('error')).status(), 502);
+    const res = await login('ada');
+    assert.equal(res.status(), 200);
+    assert(!JSON.stringify(await res.json()).includes('dc=test'));
+    const session = await (await api.get(root + '/api/auth/session')).json();
+    assert.equal(session.role, 'custom');
+    assert.deepEqual(session.permissions.sort(), ['console.read', 'job.start', 'synthetic.generate', 'synthetic.start']);
+    const ws = await (await api.get(root + '/api/workspace')).json();
+    assert(!('secret_keys' in ws) && !('username' in Object.values(ws.workspace.databases)[0]));
+    assert.equal((await api.post(root + '/api/jobs/unknown/start')).status(), 400);
+    assert.equal((await api.post(root + '/api/jobs/unknown/stop')).status(), 403);
+    assert.equal((await api.get(root + '/api/jobs/unknown/checkpoint')).status(), 403);
+    assert.equal((await api.head(root + '/api/export/k8s')).status(), 403);
+    assert.equal((await api.put(root + '/api/workspace', { data: {} })).status(), 403);
+    const data = { database_id: 'missing', schema: 'public', table: 'demo', rows: 1, seed: 42 };
+    for (const path of ['/api/synthetic', '/api/synthetic/jobs']) {
+      assert.equal((await api.post(root + path, { data })).status(), 404);
+      for (const extra of [{ output_schema: 'new' }, { model: 'example' }])
+        assert.equal((await api.post(root + path, { data: { ...data, ...extra } })).status(), 403);
+    }
+    const events = fs.readFileSync(work + '/audit.jsonl', 'utf8').trim().split('\n').map(JSON.parse);
+    const loginFailure = events.find(e => e.action === 'auth.login' && e.status === 401);
+    assert.equal(loginFailure.actor, null);
+    assert.equal(loginFailure.target.attempted_user, 'ada');
+    assert(!JSON.stringify(events).includes('fixture-password'));
+    assert.deepEqual(events.find(e => e.action === 'job.start').authorization[0].groups, ['cn=ops,dc=test']);
+    assert.deepEqual(events.find(e => e.action === 'job.stop').authorization[0].groups, []);
+    const write = events.find(e => e.target.output_schema === 'new');
+    assert.deepEqual(write.authorization[1], { permission: 'synthetic.write', granted: false, groups: [] });
+    assert.deepEqual(write.authorization[0].groups, ['cn=qa,dc=test']);
+    assert(events.some((e) => e.role === 'custom' && e.action === 'job.stop' && e.outcome === 'denied'));
+    await page.goto(root);
+    await page.locator('[data-action=start]').first().waitFor();
+    assert(!await page.isVisible('#save') && !await page.isVisible('#validate'));
+    assert.equal(await page.locator('[data-action=edit],[data-page=deploy]').count(), 0);
+    await page.locator('[data-page=dbs]').click();
+    await page.locator('[data-action=synthetic]').click();
+    await page.locator('input[name=table]').waitFor();
+    assert(!await page.isVisible('[name=output_schema]') && !await page.isVisible('#addProvider'));
+    assert.equal((await api.get(root + '/api/audit')).status(), 403);
+    await api.post(root + '/api/auth/logout');
+    assert.equal((await login('reviewer')).status(), 200);
+    assert.equal((await api.put(root + '/api/workspace', { data: {} })).status(), 403);
+    assert.equal((await api.get(root + '/api/audit')).status(), 200);
+    await page.reload();
+    await page.locator('[data-page=audit]').click();
+    await page.locator('.audit-table').waitFor();
+    await page.selectOption('#auditAction', 'job.start');
+    await page.locator('[data-action=auditDetails]').first().click();
+    assert((await page.locator('.audit-details').innerText()).includes('cn=ops,dc=test'));
+    assert(!(await page.locator('.audit-details').innerText()).includes('cn=qa,dc=test'));
+    const latest = await (await api.get(root + '/api/audit')).json();
+    const read = latest.find(e => e.action === 'audit.read' && e.actor === 'reviewer');
+    assert.deepEqual(read.authorization[0].groups, ['cn=audit,dc=test']);
+  } finally {
+    await page.close();
+    app.kill();
+    directory.close();
   }
 }
 async function testWideMapping(page, n) {
@@ -265,12 +488,15 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
       console.error(e.message);
     });
     page.on('console', (m) => {
-      if (m.type() === 'error') console.error(m.text());
+      if (m.type() === 'error') console.error(m.text(), m.location().url.split('?')[0]);
     });
     await page.goto(root);
     await page.locator('#app').waitFor();
     const click = async (s) => page.locator(s).first().click();
     const shot = async (n) => page.screenshot({ path: 'target/ui-check/' + n + '.png', fullPage: true });
+    const { permissions } = await (await page.request.get(root + '/api/auth/session')).json();
+    assert.equal((await page.request.get(root + '/api/audit')).status(), 403);
+    assert(!permissions.includes('audit.read'));
     await shot('default');
     await click('#actions button');
     await page.locator('[name=identifier]').fill('test-stream');
@@ -373,6 +599,7 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
           authenticated: !login,
           username: 'Alex Morgan',
           role: 'admin',
+          permissions,
           provider: 'local',
         },
         '/api/workspace': { workspace: { databases, jobs }, saved: true },
@@ -479,8 +706,15 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.waitForFunction(() => document.querySelectorAll('.column-row').length === 5);
     assert.equal(await page.locator('[name=key]:checked').count(), 1);
     assert.equal(await page.locator('[name=mode]').inputValue(), 'cdc_only');
-    for (const source of ['finance-db', 'catalog-bucket', 'billing-erp']) {
+    assert(await page.locator('[name=targetFence]').isEnabled());
+    for (const source of ['orders-prod', 'finance-db', 'catalog-bucket', 'billing-erp']) {
       await page.selectOption('[name=source]', source);
+      const preserve = page.locator('[name=preserveTx]');
+      assert.equal(await preserve.isEnabled(), source !== 'catalog-bucket');
+      if (await preserve.isEnabled()) await preserve.check();
+      else assert.equal(await preserve.isChecked(), false);
+      assert.equal(await page.locator('[name=txReceipts]').isEnabled(), source === 'orders-prod');
+      assert.equal(await page.locator('[name=txLimit]').isEnabled(), source === 'orders-prod');
       for (const mode of ['initial_only', 'initial_and_cdc']) {
         assert(await page.locator('[name=mode] option[value=' + mode + ']').isEnabled());
         await page.selectOption('[name=mode]', mode);
@@ -575,6 +809,8 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.locator('#login').waitFor();
     await shot('login');
     for (const role of ['viewer', 'operator', 'admin']) await testAccess(browser, role);
+    await testScope(browser);
+    await testLdapGroups(browser);
     assert.deepEqual(errors, []);
     console.log('UI checks passed');
   } finally {

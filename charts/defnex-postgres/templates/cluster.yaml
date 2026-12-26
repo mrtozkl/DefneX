@@ -1,0 +1,128 @@
+{{- $name := .Release.Name }}
+{{- $archive := .Values.archive }}
+{{- $from := .Values.recovery.source }}
+{{- $time := .Values.recovery.targetTime }}
+{{- $store := printf "%s-wal" $name }}
+{{- $plugin := "barman-cloud.cloudnative-pg.io" }}
+{{- if or (gt (len $name) 40) (not (regexMatch "^[a-z][a-z0-9-]*[a-z0-9]$" $name)) }}
+{{- fail "Choose a DNS label of 2 to 40 characters, beginning with a letter" }}
+{{- end }}
+{{- if not (regexMatch "^s3://[a-z0-9.-]+/([A-Za-z0-9_-]+/)+$" $archive.destination) }}
+{{- fail "archive.destination must be s3://bucket/unique-prefix/ with a trailing slash" }}
+{{- end }}
+{{- if and $archive.endpoint (not (regexMatch "^https://[a-zA-Z0-9.-]+(:[0-9]+)?$" $archive.endpoint)) }}
+{{- fail "archive.endpoint requires a bare HTTPS origin" }}
+{{- end }}
+{{- if or (and $from (not $time)) (and $time (not $from)) }}
+{{- fail "Set both recovery.source and recovery.targetTime for a separate recovery release" }}
+{{- end }}
+{{- if and $from (or (eq $name $from) (not (regexMatch "^[a-z][a-z0-9-]*[a-z0-9]$" $from))) }}
+{{- fail "Recovery requires a different, valid source cluster name" }}
+{{- end }}
+{{- if and $from (not (regexMatch "^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?[+]00$" $time)) }}
+{{- fail "recovery.targetTime must be a UTC timestamp ending in +00" }}
+{{- end }}
+{{- if and $from .Release.IsUpgrade }}
+{{- fail "Recovery is a new install only. Never re-bootstrap an existing release" }}
+{{- end }}
+{{- if and (not $from) (ne (len (regexSplit "[[:space:]]+" (trim $archive.schedule) -1)) 6) }}
+{{- fail "archive.schedule needs six fields including seconds" }}
+{{- end }}
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: {{ $store }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  configuration:
+    destinationPath: {{ $archive.destination | quote }}
+    {{- with $archive.endpoint }}
+    endpointURL: {{ . | quote }}
+    {{- end }}
+    {{- with $archive.caSecret }}
+    endpointCA:
+      name: {{ . | quote }}
+      key: ca.crt
+    {{- end }}
+    s3Credentials:
+      accessKeyId:
+        name: {{ required "archive.existingSecret is required" $archive.existingSecret | quote }}
+        key: ACCESS_KEY_ID
+      secretAccessKey:
+        name: {{ $archive.existingSecret | quote }}
+        key: SECRET_ACCESS_KEY
+    wal:
+      compression: gzip
+    data:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $name }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  imageName: {{ .Values.image | quote }}
+  instances: 3
+  enableSuperuserAccess: false
+  failoverDelay: 10
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: {{ required "topologyKey is required" .Values.topologyKey | quote }}
+  storage:
+    size: {{ .Values.storage.size | quote }}
+    {{- with .Values.storage.storageClass }}
+    storageClass: {{ . | quote }}
+    {{- end }}
+  postgresql:
+    parameters:
+      archive_timeout: "60s"
+      synchronous_commit: "on"
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+      failoverQuorum: true
+  bootstrap:
+    {{- if $from }}
+    recovery:
+      source: {{ $from | quote }}
+      database: defnex
+      owner: defnex
+      recoveryTarget:
+        targetTime: {{ $time | quote }}
+  externalClusters:
+    - name: {{ $from | quote }}
+      plugin:
+        name: {{ $plugin }}
+        parameters:
+          barmanObjectName: {{ $store }}
+          serverName: {{ $from | quote }}
+    {{- else }}
+    initdb:
+      database: defnex
+      owner: defnex
+      dataChecksums: true
+  plugins:
+    - name: {{ $plugin }}
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: {{ $store }}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: {{ $name }}-base
+spec:
+  cluster:
+    name: {{ $name }}
+  immediate: true
+  schedule: {{ $archive.schedule | quote }}
+  method: plugin
+  pluginConfiguration:
+    name: {{ $plugin }}
+  target: prefer-standby
+    {{- end }}

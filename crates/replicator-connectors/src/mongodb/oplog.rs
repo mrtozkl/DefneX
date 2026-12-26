@@ -4,8 +4,8 @@ use std::str::FromStr;
 use async_trait::async_trait;
 use bson::{Bson, Document};
 use replicator_core::{
-    CanonicalValue, CdcEvent, ChangeOp, EngineKind, EntityRef, RecordKey, ReplicatorError,
-    Result, SourcePosition,
+    CanonicalValue, CdcEvent, ChangeOp, EngineKind, EntityRef, RecordKey, ReplicatorError, Result,
+    SourcePosition,
 };
 
 /// Stream abstraction over MongoDB oplog BSON documents (live tailable cursor or deterministic harness).
@@ -96,9 +96,9 @@ fn decode_entry_recursive(
     }
 
     if op == "c" {
-        let o_doc = doc
-            .get_document("o")
-            .map_err(|e| ReplicatorError::protocol(format!("mongodb 'c' oplog missing 'o': {e}")))?;
+        let o_doc = doc.get_document("o").map_err(|e| {
+            ReplicatorError::protocol(format!("mongodb 'c' oplog missing 'o': {e}"))
+        })?;
         if let Ok(apply_ops) = o_doc.get_array("applyOps") {
             for inner in apply_ops {
                 if let Bson::Document(inner_doc) = inner {
@@ -120,9 +120,9 @@ fn decode_entry_recursive(
         return Ok(());
     }
 
-    let ns = doc
-        .get_str("ns")
-        .map_err(|e| ReplicatorError::protocol(format!("mongodb '{op}' oplog missing 'ns': {e}")))?;
+    let ns = doc.get_str("ns").map_err(|e| {
+        ReplicatorError::protocol(format!("mongodb '{op}' oplog missing 'ns': {e}"))
+    })?;
 
     let op_index = *next_op_index;
     *next_op_index = next_op_index.saturating_add(1);
@@ -219,10 +219,7 @@ fn namespace_matches(
         return false;
     }
 
-    if coll.starts_with("system.")
-        && !filter_collections
-            .iter()
-            .any(|c| c == coll || c == full_ns)
+    if coll.starts_with("system.") && !filter_collections.iter().any(|c| c == coll || c == full_ns)
     {
         return false;
     }
@@ -231,9 +228,7 @@ fn namespace_matches(
         return true;
     }
 
-    filter_collections
-        .iter()
-        .any(|c| c == coll || c == full_ns)
+    filter_collections.iter().any(|c| c == coll || c == full_ns)
 }
 
 fn decode_update_doc(o_doc: &Document) -> Result<ChangeOp> {
@@ -371,11 +366,7 @@ fn merge_nested_map(
     }
 }
 
-fn insert_dot_path(
-    root: &mut BTreeMap<String, CanonicalValue>,
-    path: &str,
-    value: CanonicalValue,
-) {
+fn insert_dot_path(root: &mut BTreeMap<String, CanonicalValue>, path: &str, value: CanonicalValue) {
     let parts: Vec<&str> = path.split('.').filter(|p| !p.is_empty()).collect();
     if parts.len() <= 1 {
         root.insert(path.to_string(), value);
@@ -404,9 +395,7 @@ pub(crate) fn record_key_from_bson_id(id: &Bson) -> RecordKey {
         CanonicalValue::String(s) => s.clone(),
         CanonicalValue::Int64(i) => i.to_string(),
         CanonicalValue::UInt64(u) => u.to_string(),
-        CanonicalValue::Document(map) => {
-            RecordKey::from_fields(map.clone()).to_canonical_doc_id()
-        }
+        CanonicalValue::Document(map) => RecordKey::from_fields(map.clone()).to_canonical_doc_id(),
         other => other.to_scalar_string(),
     };
     let mut fields = BTreeMap::new();

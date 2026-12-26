@@ -139,11 +139,7 @@ pub fn quote_ident(dialect: SqlDialect, ident: &str) -> String {
 }
 
 /// Quote an optionally schema-qualified table identifier (`"schema"."table"` or `[schema].[table]`).
-pub fn quote_qualified_ident(
-    dialect: SqlDialect,
-    namespace: Option<&str>,
-    name: &str,
-) -> String {
+pub fn quote_qualified_ident(dialect: SqlDialect, namespace: Option<&str>, name: &str) -> String {
     match namespace.map(str::trim).filter(|ns| !ns.is_empty()) {
         Some(ns) => format!(
             "{}.{}",
@@ -866,12 +862,16 @@ pub fn format_pg_lsn(lsn: u64) -> String {
 pub fn parse_pg_lsn(s: &str) -> Result<u64> {
     let trimmed = s.trim();
     let (hi_str, lo_str) = trimmed.split_once('/').ok_or_else(|| {
-        ReplicatorError::protocol(format!("invalid PostgreSQL LSN '{trimmed}', expected X/YYYYYYYY"))
+        ReplicatorError::protocol(format!(
+            "invalid PostgreSQL LSN '{trimmed}', expected X/YYYYYYYY"
+        ))
     })?;
-    let hi = u64::from_str_radix(hi_str, 16)
-        .map_err(|e| ReplicatorError::protocol(format!("invalid PostgreSQL LSN high part '{hi_str}': {e}")))?;
-    let lo = u64::from_str_radix(lo_str, 16)
-        .map_err(|e| ReplicatorError::protocol(format!("invalid PostgreSQL LSN low part '{lo_str}': {e}")))?;
+    let hi = u64::from_str_radix(hi_str, 16).map_err(|e| {
+        ReplicatorError::protocol(format!("invalid PostgreSQL LSN high part '{hi_str}': {e}"))
+    })?;
+    let lo = u64::from_str_radix(lo_str, 16).map_err(|e| {
+        ReplicatorError::protocol(format!("invalid PostgreSQL LSN low part '{lo_str}': {e}"))
+    })?;
     if lo > u32::MAX as u64 || hi > u32::MAX as u64 {
         return Err(ReplicatorError::protocol(format!(
             "PostgreSQL LSN component out of 32-bit range: '{trimmed}'"
@@ -895,10 +895,14 @@ pub struct CdcEvent {
 
 impl CdcEvent {
     pub fn compute_approx_bytes(&self) -> usize {
-        96 + self.entity.namespace.as_ref().map_or(0, String::len)
-            + self.entity.name.len()
-            + self.key.approx_bytes()
-            + self.op.approx_bytes()
+        Self::estimate_size(&self.entity, &self.key, &self.op)
+    }
+
+    pub fn estimate_size(entity: &EntityRef, key: &RecordKey, op: &ChangeOp) -> usize {
+        96 + entity.namespace.as_ref().map_or(0, String::len)
+            + entity.name.len()
+            + key.approx_bytes()
+            + op.approx_bytes()
     }
 
     pub fn with_computed_size(mut self) -> Self {
@@ -919,8 +923,8 @@ pub struct ReplicationBatch {
 fn percent_encode_key_part(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.as_bytes() {
-        let is_unreserved = byte.is_ascii_alphanumeric()
-            || matches!(byte, b'-' | b'_' | b':' | b'.');
+        let is_unreserved =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.');
         if is_unreserved {
             out.push(*byte as char);
         } else {
@@ -945,8 +949,16 @@ fn encode_hex(bytes: &[u8]) -> String {
     for &b in bytes {
         let hi = b >> 4;
         let lo = b & 0x0F;
-        out.push(if hi < 10 { (b'0' + hi) as char } else { (b'a' + hi - 10) as char });
-        out.push(if lo < 10 { (b'0' + lo) as char } else { (b'a' + lo - 10) as char });
+        out.push(if hi < 10 {
+            (b'0' + hi) as char
+        } else {
+            (b'a' + hi - 10) as char
+        });
+        out.push(if lo < 10 {
+            (b'0' + lo) as char
+        } else {
+            (b'a' + lo - 10) as char
+        });
     }
     out
 }
