@@ -2,6 +2,23 @@
 
 A connector can read a source or write to a target. Start with the source's position and retention requirements, then choose a target write strategy. A driver version alone does not establish compatibility with your schema, authentication policy or recovery requirements.
 
+## Add a connection in the console
+
+In **Connections → New connection**, enter a stable **Identifier** and choose **Engine**. The form changes with the engine. Fill the connection fields, choose **Apply changes**, then **Validate → Save changes** in the header. Repeat for the destination. In **Pipelines → New pipeline**, select the saved IDs under **Source** and **Target**. Source-specific fields appear below them.
+
+| Engine | On Connections | On Pipelines for a source |
+| --- | --- | --- |
+| PostgreSQL | Host, Port, Database, Username, Password | **Replication slot** and **Publication** for pgoutput. See the [worked example](console-quickstart.md#2-create-the-pipeline). |
+| Oracle | Host, Port, **Service name**, Username, Password | Keep **Use mapped schemas and tables** selected to derive filters from the mappings. |
+| SQL Server | Host, Port, Database, Username, Password | Enter **Capture instances** for CDC-enabled tables. |
+| MongoDB | **MongoDB URI** and Database | Select **Use mapped collections** or specify your collection filters. |
+| Couchbase | Hosts or Connection string, Bucket, Username, Password | Check **Scope** and **Collections** against your source. |
+| Apache Kafka | **Brokers** separated by commas, Topic and credentials as needed | Set **Partitions** and optional [worker assignments](pipeline-operations.md#kafka-workers). |
+| Amazon S3 or MinIO | **S3 bucket**, Key prefix, Region, credentials and custom Endpoint when needed | Check the object prefix on the connection. Use **Path-style access** when required by the endpoint. |
+| Iceberg | **Catalog URI**, Warehouse, Client ID, Client secret and S3 settings | Enter **Schemas** and **Tables** to select the catalog objects. |
+
+Use [Mappings](console.md#visual-column-mapping) to check names and keys. Database permissions, CDC setup, bucket access and broker policies are configured on the corresponding service. A pipeline's S3 connection is independent of the [log archive destination](metadata-operations.md#copy-archives-to-s3-or-minio).
+
 ## Source positions and data models
 
 | Engine | Source mechanism | Data Model |

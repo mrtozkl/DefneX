@@ -6,24 +6,26 @@
 
 DefneX is a Rust **change data capture (CDC)** engine for copying existing data and streaming changes between databases, Apache Kafka, object storage and Apache Iceberg. Run it as a standalone worker or manage pipelines in the built-in web console.
 
-[Documentation site](https://mrtozkl.github.io/DefneX/) · [Guide index](docs/index.md) · [PostgreSQL quickstart](docs/quickstart.md) · [Connectors](docs/connectors.md) · [CLI reference](docs/cli.md) · [Contributing](CONTRIBUTING.md)
+[Documentation site](https://mrtozkl.github.io/DefneX/) · [Web console quickstart](docs/console-quickstart.md) · [CLI quickstart](docs/quickstart.md) · [Guide index](docs/index.md) · [Connectors](docs/connectors.md) · [Contributing](CONTRIBUTING.md)
 
 ## Quick start
 
-From the repository root, use stable Rust and a native build toolchain. Launch the console on the local machine.
+**Already have a console?** Follow the [illustrated PostgreSQL walkthrough](docs/console-quickstart.md). Use **Connections → New connection** and **Pipelines → New pipeline** to map two tables, then start the pipeline and inspect its checkpoint.
+
+For a local console, use stable Rust and a native build toolchain. Run these commands from the repository root.
 
 ```sh
 cargo build --release --locked --bin defnex
 ./target/release/defnex ui --config defnex.toml --secrets secrets.env --bind 127.0.0.1:8080
 ```
 
-Open [localhost:8080](http://127.0.0.1:8080). Add connections, map tables, then validate and save the workspace before starting a job. Keep the unauthenticated console local. [Configure access controls](docs/console-security.md) before sharing it.
+Open [localhost:8080](http://127.0.0.1:8080). Keep the unauthenticated console local. [Configure access controls](docs/console-security.md) before sharing it.
 
-For a reproducible first run, follow the [PostgreSQL CDC tutorial](docs/quickstart.md). It uses one Docker container and verifies that a worker resumes after a restart.
+For a terminal walkthrough of the same order and restart, use the [Docker and CLI tutorial](docs/quickstart.md) and [CLI reference](docs/cli.md).
 
 ![DefneX web console with a replication pipeline map and worker status](docs/ui-preview.png)
 
-[Console walkthrough](docs/console.md) · [Dark theme](docs/ui-dark.png) · [Mobile layout](docs/ui-mobile.png)
+[Console guide](docs/console.md) · [Managed console operations](docs/console.md#manage-a-shared-workspace) · [Dark theme](docs/ui-dark.png) · [Mobile layout](docs/ui-mobile.png)
 
 ## Supported engines
 
@@ -45,6 +47,7 @@ A worker reads changes, applies mappings and masks, writes a batch, saves its ch
 
 | I want to… | Guide |
 | --- | --- |
+| Connect a database and run my first pipeline in the UI | [Web console quickstart](docs/console-quickstart.md) |
 | Map columns or mask fields | [Visual column mapping](docs/console.md#visual-column-mapping) |
 | Copy existing tables and stream changes | [Initial copy and recovery](docs/recovery.md#initial-copy-and-recovery) |
 | Schedule jobs or distribute Kafka partitions | [Pipeline operations](docs/pipeline-operations.md) |

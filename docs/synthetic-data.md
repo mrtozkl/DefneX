@@ -1,8 +1,16 @@
 # Synthetic PostgreSQL and Oracle datasets
 
-In **Connections → Synthetic data**, select a saved PostgreSQL or Oracle connection, schema and table. Choose the number of rows for that table. The generator follows its outgoing foreign keys recursively, including across schemas. For example, selecting orders can generate both customers and their regions. Tables that only reference orders are outside this selection.
+## Preview rows in the console
 
-Start with **Statistics only** and leave the destination blank. The preview shows up to five rows per table. Inspect the [quality scores and protected columns](#quality-sensitive-fields-and-business-rules) before sharing a full export. To generate text labels with a model you already serve, [add an external LLM connection](#external-llm-connections-and-privacy).
+1. Open **Connections → Synthetic data** and choose a saved PostgreSQL or Oracle **Database connection**. Pick **Schema** and **Source table**. For a small test use **Rows to generate** `100` and **Seed** `42`.
+2. Open **Sampling, privacy and business rules** to mark any additional sensitive columns. Leave **External LLM connection** on **Statistics only** and **Destination** blank for a read-only run.
+3. Choose **Generate**. Check for **Read-only preview** and inspect up to five rows per table. Expand **Quality** and check [protected columns](#quality-sensitive-fields-and-business-rules) before choosing **Download JSON**. The download includes the full generated dataset.
+
+![Synthetic data form for a saved connection, source table and generation options](ui-synthetic.png)
+
+The generator follows outgoing foreign keys recursively, including across schemas. Selecting orders can generate both customers and their regions. Tables that only reference orders are outside this selection. To generate text labels with a model you already serve, [add an external LLM connection](#external-llm-connections-and-privacy).
+
+## Choose an output
 
 | Goal | Console destination | CLI options | Result |
 | --- | --- | --- | --- |
@@ -19,8 +27,6 @@ defnex synthetic --database orders-db --table orders --rows 50000 --llm inferenc
 defnex synthetic --database orders-db --table orders --rows 50000 --sample-rows 20000 --sensitive buyer_phone --rule "amount >= 0" --rule "ordered < delivered" > checked.json
 defnex synthetic --database oracle-sandbox --schema SALES --table ORDERS --rows 50000 --output-schema SYNTH --summary-only > oracle-summary.json
 ```
-
-[Preview the synthetic data drawer](ui-synthetic.png)
 
 ## Generation and integrity
 

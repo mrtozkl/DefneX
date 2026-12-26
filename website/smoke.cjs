@@ -80,10 +80,32 @@ async function run() {
     }
     const paths = await page.locator('#nav a').evaluateAll((links) => links.map((link) => link.href))
     assert.equal(new Set(paths).size, paths.length)
+    await page.getByRole('link', { name: 'Start in the web console' }).click()
+    await page.waitForURL(home + 'console-quickstart/')
+    await page.getByRole('link', { name: '3. Map the tables', exact: true }).click()
+    await page.waitForURL(home + 'console-quickstart/#3-map-the-tables')
+    const mapping = page.locator('img[src$="ui-orders-mapping.png"]')
+    await mapping.evaluate((img) => img.decode())
+    await snap('console-mapping')
+    await page.goto(home)
+    await page.getByRole('link', { name: 'Use the CLI', exact: true }).click()
+    await page.waitForURL(home + 'quickstart/')
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 860 })
       for (const url of paths) {
         await page.goto(url)
+        // Exercise even the lazy screenshots below the fold.
+        const validImages = await page.locator('article img').evaluateAll(async (images) => {
+          for (const img of images) img.loading = 'eager'
+          await Promise.all(images.map((img) => img.decode()))
+          return images.every(
+            (img) =>
+              img.alt &&
+              img.naturalWidth === Number(img.getAttribute('width')) &&
+              img.naturalHeight === Number(img.getAttribute('height')),
+          )
+        })
+        assert.ok(validImages, url)
         const check = await page.evaluate(() => ({
           title: document.querySelectorAll('h1').length,
           width: document.documentElement.scrollWidth,
@@ -103,6 +125,15 @@ async function run() {
     }
     await page.goto(home)
     await snap('mobile')
+    await page.getByRole('link', { name: 'Start in the web console' }).click()
+    await page.waitForURL(home + 'console-quickstart/')
+    await mapping.scrollIntoViewIfNeeded()
+    await mapping.evaluate((img) => img.decode())
+    await snap('mobile-mapping')
+    await mapping.click()
+    await page.waitForURL(home + 'assets/ui-orders-mapping.png')
+    await page.goBack()
+    await page.waitForURL(home + 'console-quickstart/')
     await page.click('#menu')
     await page.click('#nav a[href$="/quickstart/"]')
     await page.waitForURL(home + 'quickstart/')

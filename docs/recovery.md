@@ -30,7 +30,17 @@ When PostgreSQL `pgoutput` sends a `TRUNCATE`, DefneX stops before emitting that
 
 ## Initial copy and recovery
 
-Use the [Start mode selector](ui-initial-copy.png) on a stopped or new pipeline. Keep `cdc_only` for existing CDC jobs. For a new copy use a fresh checkpoint and an empty or reconciled target that can safely replay writes by key. Changing the mode with an existing checkpoint resumes that checkpoint. Keep mappings and source schemas stable through the handoff.
+In **Pipelines**, choose **New pipeline** or the pencil on a stopped job. Under **Replication settings → Start mode**, select the behavior for a fresh checkpoint.
+
+| Start mode | When to use it | Expected result |
+| --- | --- | --- |
+| **CDC only** | Capture changes from the source position | Streams new changes without scanning older rows |
+| **Initial copy + CDC** | Load existing rows and follow later writes | Copies the starting dataset and continues streaming |
+| **Initial copy only** | Run a one-time load | Stops after the copy completes |
+
+Review the [start mode screen](ui-initial-copy.png), [map the tables and keys](console.md#visual-column-mapping), then choose **Apply changes → Validate → Save changes**. Use **Start pipeline** and open the job name to inspect the checkpoint. For an initial copy, verify an existing row at the destination. For continuous replication, also verify a change made after the copy.
+
+For a new copy use a fresh checkpoint and an empty or reconciled target that can safely replay writes by key. Changing the mode with an existing checkpoint resumes that checkpoint. Keep mappings and source schemas stable through the handoff.
 
 **Oracle** reads all mapped tables in primary key order at one flashback SCN. Use ordinary unquoted names and supply a source schema per mapping or one entry in `schemas`. Match the CDC schema and table filters to the mappings. Grant access to table data, primary key metadata, flashback queries, `V$DATABASE`, [GV$TRANSACTION](https://docs.oracle.com/en/database/oracle/oracle-database/19/refrn/V-TRANSACTION.html) and LogMiner. Enable supplemental logging. Retain undo for the scan and redo from the oldest open transaction through restart. Resumed mining buffers open transactions and emits committed changes only. Verify capacity for long-running transactions. An unavailable SCN or a reported gap stops replication.
 

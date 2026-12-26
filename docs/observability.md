@@ -2,6 +2,17 @@
 
 Use the [local Compose stack](../deployment/observability/compose.yaml) for a single continuous worker, or use the [Helm options](#kubernetes) with an existing monitoring installation. The two paths share the same Grafana dashboards. Nothing sends notifications outside the local stack by default.
 
+## Read the Metrics screen
+
+1. Open **Overview** and select a pipeline on the **Replication map**. Confirm the expected source, destination and status. Open **Metrics** in the sidebar.
+2. Under **Worker activity**, search for the pipeline by name. Compare **Events**, **Batches** and **Last batch** before and after a known source commit. **Last batch** is a duration in milliseconds. The chart shows event throughput while the page is visible. An idle source can show zero.
+3. If **Errors** or **DLQ** rises, select the pipeline name for its last error, mapping and checkpoint. On a managed installation, [find the same run in Worker logs](metadata-operations.md#operate-a-worker) before retrying.
+4. To inspect the raw counters, choose **Refresh** under **Prometheus exposition**. The table shows the latest run per pipeline. Prometheus counters span runs since this process started. Separately deployed workers expose their own metrics endpoints.
+
+![Worker activity for demo_orders with one applied event, one batch and no errors](ui-metrics.png)
+
+In the [console walkthrough](console-quickstart.md#5-stop-change-an-order-and-resume), the second run applies a single update. The checkpoint includes the insert from the first run as well. For history across restarts, lag alerts and notifications, connect the monitoring stack below.
+
 ## Run the local stack
 
 Start a continuous job using `defnex run --workspace defnex.toml --job orders-sync --secrets secrets.env --metrics-bind <private-ip>:9090`. Replace `<private-ip>` with a private interface reachable from Docker and choose the correct job ID. The Collector connects to `host.docker.internal:9090` by default. The unauthenticated worker endpoint should only be reachable from trusted collectors. Test connectivity to `/metrics` from the collector network, particularly on Linux where host loopback is separate from the bridge.

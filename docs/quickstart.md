@@ -1,6 +1,6 @@
-# Replicate your first PostgreSQL changes
+# Replicate PostgreSQL changes with the CLI
 
-Use DefneX to copy an insert and an update between two tables. You will stop the worker between changes and check that it resumes from a saved checkpoint. This walkthrough uses one disposable PostgreSQL 16 instance, one publication and a local checkpoint file.
+This command-line walkthrough uses one disposable PostgreSQL 16 instance, one publication and a local checkpoint file. To set up the same pipeline with forms and verify its restart in the browser, follow the [web console quickstart](console-quickstart.md).
 
 ## Build DefneX
 
@@ -44,6 +44,8 @@ SELECT pg_create_logical_replication_slot('demo_slot', 'pgoutput');
 INSERT INTO orders VALUES (42, 'received');
 SQL
 ```
+
+To continue in the browser, switch to the [web console walkthrough](console-quickstart.md#before-you-start) now. Use the port Docker printed, the `postgres` database and user, and the temporary password from this shell. The tables and slot are ready. Run only one worker against `demo_slot` and return here for [Docker cleanup](#clean-up).
 
 ## Map the tables
 

@@ -79,6 +79,14 @@ const md = new MarkdownIt({
 const esc = md.utils.escapeHtml
 md.renderer.rules.table_open = () => '<div class="table-scroll" tabindex="0"><table>'
 md.renderer.rules.table_close = () => '</table></div>'
+const renderImage = md.renderer.rules.image
+md.renderer.rules.image = (tokens, i, options, env, renderer) => {
+  const img = renderImage(tokens, i, options, env, renderer)
+  const src = tokens[i].attrGet('src')
+  // Only link standalone screenshots. Preserve links authored in Markdown.
+  if (tokens.length !== 1 || !src.startsWith(root + 'assets/ui-')) return img
+  return `<a class="screenshot" href="${esc(src)}" title="Open full-size screenshot">${img}</a>`
+}
 const plain = (token) =>
   token.children
     .filter((t) => ['text', 'code_inline', 'softbreak', 'image'].includes(t.type))
@@ -104,7 +112,14 @@ function rewrite(file, token) {
   } else if (/^docs\/ui-[a-z-]+\.png$/.test(target)) {
     assetPaths.add(target)
     token.attrSet(key, root + 'assets/' + path.basename(target))
-    if (key === 'src') token.attrSet('loading', 'lazy')
+    if (key === 'src') {
+      // Reserve the PNG's aspect ratio before lazy loading, including on fragment navigation.
+      const png = readFileSync(target)
+      assert.equal(png.toString('ascii', 12, 16), 'IHDR', target)
+      token.attrSet('width', String(png.readUInt32BE(16)))
+      token.attrSet('height', String(png.readUInt32BE(20)))
+      token.attrSet('loading', 'lazy')
+    }
   } else {
     const type = statSync(target).isDirectory() ? 'tree' : 'blob'
     token.attrSet(key, `${repo}/${type}/${ref}/${target}${hash ? '#' + hash : ''}`)

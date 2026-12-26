@@ -44,7 +44,7 @@ function home(page, { root, esc }) {
     .slice(page.body.indexOf('<h2'))
     .replaceAll('</a> — ', '</a> ')
     .replace(/<li><a href="([^"]+)">/g, (tag, url) => {
-      const symbol = { quickstart: 'terminal', architecture: 'graph', console: 'screen' }[
+      const symbol = { 'console-quickstart': 'screen', quickstart: 'terminal', architecture: 'graph' }[
         url.split('/').at(-2)
       ]
       return symbol ? tag + icon(symbol) : tag
@@ -53,8 +53,8 @@ function home(page, { root, esc }) {
     <div><div class="eyebrow">Change data capture</div>
     <h1>${esc(page.title)}</h1>
     ${page.body.match(/<p>.*?<\/p>/s)[0]}
-    <div class="actions"><a href="${root}quickstart/">Run the quickstart ${icon('arrow')}</a>
-    <a href="${root}connectors/">Explore connectors</a></div></div>
+    <div class="actions"><a href="${root}console-quickstart/">Start in the web console ${icon('arrow')}</a>
+    <a href="${root}quickstart/">Use the CLI</a></div></div>
     <img width="320" height="208" src="${root}assets/flow.svg" alt="Changes from multiple sources flow through one replication worker to separate targets.">
   </div><div class="catalog">${sections}</div>`
 }
