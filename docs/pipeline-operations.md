@@ -4,9 +4,12 @@
 
 Use the authenticated console connected to [management PostgreSQL](metadata-deployment.md). Upgrade the schema to v11 with `defnex metadata init` after stopping older workers and consoles and taking a verified backup. Schedules and schema baselines remain in the database across console restarts. File-only installations keep manual starts.
 
-1. Save an enabled pipeline and open **Schedules**. The editor requires unscoped `workspace.save` and `job.start` access.
-2. Select a pipeline and a future local date and time. Use 0 for a single start or a fixed interval of 1–525600 minutes. Confirm the time. PostgreSQL stores an absolute timestamp. A 1440-minute interval can change local time across daylight saving transitions.
-3. Review the last attempt and **Run history**. **Pause** prevents future claims. Use **Workers** to stop a running job. Each new workspace version suspends existing schedules until an administrator reviews and saves them for the new version.
+1. Under **Pipelines → Edit pipeline**, check **Enable for automatic start** and save the workspace. Open **Schedules** with unscoped `workspace.save` and `job.start` access.
+2. Select **Pipeline** and set **Next start** to a future local date and time. In **Repeat every (min)** enter `0` for a single start or a fixed interval of 1–525600 minutes. Use `30` for the example below. A 1440-minute interval can change local time across daylight saving transitions.
+3. Choose **Save schedule**, review the time and confirm **Schedule**. Check **Next start** and **Status** in the saved schedules table. After the due time, compare **Last attempt** with **Run history**.
+4. Use **Pause** to prevent future starts. To stop the current run, use [Workers](metadata-operations.md#operate-a-worker). A workspace change suspends the schedule. If you see **Review required**, review and save it for the new version.
+
+![Schedules form and saved schedule for a sales pipeline every 30 minutes](ui-managed-schedule.png)
 
 A running console polls about every ten seconds. Competing consoles use a locked PostgreSQL row to claim one due start at a time. A missed series of intervals produces one attempt and retains the original cadence. A worker already running, inaccessible credentials or a conflicting launch can cause a skipped attempt. If the console dies between claiming and reporting a start, check the run history before manually retrying. A claim is consumed once. A start is independent of subsequent job success.
 
@@ -30,7 +33,9 @@ ON defnex_control.snapshot_plans, defnex_control.snapshot_parts TO orders_worker
 
 Supply a dedicated, random 32-byte key as 64 hexadecimal characters in the process environment variable `DEFNEX_SNAPSHOT_KEY`. Helm accepts the Secret name in `snapshotKeySecret` with a key of the same name as the environment variable. The console needs the key for scheduled and manual starts. Protect and back up this key separately. Retain it until the copy finishes.
 
-Configure a saved pipeline in the editor or merge the following into its workspace TOML. Use `[engine]` for an individual pipeline file.
+In **Pipelines → Edit pipeline → Replication settings**, select **Initial copy + CDC** for a supported source and PostgreSQL target. Enter `5000` in **Rows per resumable part** to enable **Parallel writers** and **Staging limit (bytes)**. In this example choose `3` writers and `8589934592` bytes. Use one writer for Kafka or Couchbase. Set **Events per second** to `20000`. Check the mappings and target prerequisites before **Apply changes → Validate → Save changes**.
+
+For a workspace file, the equivalent settings follow. Use `[engine]` for an individual pipeline file.
 
 ```toml
 [jobs.engine]
@@ -62,7 +67,9 @@ GROUP BY p.pipeline_id, p.created_at;
 
 ## Kafka workers
 
-For a saved workspace, give each worker its own job ID, checkpoint and index. Each job uses the same explicit set of partition IDs, broker connection and worker count. For two workers use the settings below on the first job, and index 1 on the second.
+In **Connections**, save the Kafka brokers and topic. Create two pipelines with that source, separate identifiers and separate checkpoints. Under **Source options**, enter `0, 1, 2, 3` in **Partitions** and `2` in **Worker count** on both. Set **Worker index** to `0` on the first pipeline and `1` on the second. Check both [partition assignments in the editor](ui-partitions.png), then validate and save.
+
+For a workspace file, use the settings below on the first job and index 1 on the second.
 
 ```toml
 [jobs.source_options]

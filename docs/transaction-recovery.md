@@ -2,7 +2,11 @@
 
 ## PostgreSQL to PostgreSQL
 
-Use a dedicated publication, slot and pipeline ID. Start at a verified transaction boundary. The settings below apply to pgoutput CDC. Initial copies still use snapshot batches. Put the same fields under `[jobs.engine]` for a workspace.
+Use a dedicated publication, slot and pipeline ID. Start at a verified transaction boundary. The settings below apply to pgoutput CDC. Initial copies still use snapshot batches.
+
+In **Pipelines → Edit pipeline → Replication settings**, select **Keep source transactions together**. For a PostgreSQL pair this reveals **Transaction spill limit** and **Verify target transaction receipts**. Keep the dead letter queue off. Provision the receipt tables described below before enabling verification. Choose **Apply changes → Validate → Save changes**, then test a multi-row commit in an isolated destination.
+
+The following example uses a 256 MiB spill limit. Put the same fields under `[jobs.engine]` for a workspace.
 
 ```toml
 [engine]
@@ -36,6 +40,8 @@ Receipts cover the commit-to-checkpoint gap for this CDC path. They cannot estab
 PostgreSQL publishes [relation and row messages](https://www.postgresql.org/docs/16/protocol-logicalrep-message-formats.html). These checks run when changes become visible through pgoutput. DDL that leaves the published layout unchanged may go undetected. They do not propagate DDL. Before an intentional change, stop writers, compare schemas, migrate the destination and reconcile the affected data. Preserve existing receipts. For a new baseline use a new pipeline identity, dedicated slot and consistent snapshot after review.
 
 ## Encrypted dead letter queue
+
+After provisioning the key and directory below, open **Pipelines → Edit pipeline → Replication settings**. Choose **Enable dead letter queue**, enter the worker's **Encrypted DLQ directory** and save the workspace. Check **Metrics → Worker activity → DLQ** for rejected records. Use the [offline recovery commands](#inspect-and-replay-one-batch) for inspection and replay.
 
 Use this mode for jobs that can tolerate skipping a failed batch. Successful later writes can overtake a quarantined change. Verify destination ordering and conflicts before replay. Transaction preservation rejects DLQ mode.
 

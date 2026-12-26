@@ -1,17 +1,18 @@
 # DefneX documentation
 
-Replicate database changes with a Rust worker. Learn how to capture the first row, map data across systems and resume a pipeline after an interruption.
+Replicate your first PostgreSQL change in the web console or from the command line. Map two tables, follow an order to its destination and resume after a restart.
 
-[Run the quickstart](quickstart.md) · [Explore connectors](connectors.md)
+[Start in the web console](console-quickstart.md) · [Use the CLI](quickstart.md) · [Explore connectors](connectors.md)
 
 ## Get started
 
-- [PostgreSQL quickstart](quickstart.md) — Capture an insert and an update, restart a worker and inspect its checkpoint in a disposable Docker environment.
+- [Web console quickstart](console-quickstart.md) — Follow screenshots to connect PostgreSQL, map orders, start a pipeline and verify a change after a restart.
+- [PostgreSQL CLI quickstart](quickstart.md) — Capture an insert and an update, restart a worker and inspect its checkpoint with the CLI and Docker.
 - [Architecture](architecture.md) — Follow a change from the source log to the destination and learn where DefneX saves progress.
-- [Web console](console.md) — Start the built-in UI, map columns, run a job and export Kubernetes manifests.
 
 ## Build pipelines
 
+- [Web console guide](console.md) — Find the right screen for connections, masking, worker history, retention, backups and Kubernetes export.
 - [Connectors](connectors.md) — Compare PostgreSQL, Oracle, SQL Server, MongoDB, Couchbase, Apache Kafka, S3, MinIO and Apache Iceberg.
 - [Pipeline operations](pipeline-operations.md) — Schedule jobs, set rate limits, resume a snapshot, assign Kafka partitions and compare rows.
 - [Synthetic data](synthetic-data.md) — Generate related PostgreSQL and Oracle tables with constraints, masking rules and privacy controls.

@@ -40,7 +40,7 @@ defnex metadata versions
 | Command | Purpose | Guide |
 | --- | --- | --- |
 | `ui` | Edit a workspace and monitor workers in the web console | [Console](console.md) |
-| `export-k8s` | Export manifests including a Secret. Protect the output | [Deployment](console.md#4-export-kubernetes-manifests) |
+| `export-k8s` | Export manifests including a Secret. Protect the output | [Deployment](console.md#export-kubernetes-manifests) |
 | `kafka-pool` | Distribute managed partition jobs | [Kafka workers](pipeline-operations.md#kafka-workers) |
 | `synthetic` | Generate related rows from a PostgreSQL or Oracle connection | [Synthetic data](synthetic-data.md) |
 | `upgrade-check` | Check settings and checkpoints before an upgrade | [Upgrades](upgrades.md) |

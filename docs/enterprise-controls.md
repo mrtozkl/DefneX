@@ -2,6 +2,20 @@
 
 All four controls are opt-in. Use an isolated staging environment with the same database versions, connector settings and identity provider as production before enabling them. Change worker settings with the job stopped and keep all workers on the same version.
 
+## Find delivery controls in the console
+
+Open **Pipelines → Edit pipeline → Replication settings** on a stopped job. Select the source, target and start mode first. These choices determine which controls are available. Check the linked prerequisites before enabling each option.
+
+| Control in the editor | Use it for |
+| --- | --- |
+| **Keep source transactions together** | [Relational transactions](#relational-transactions) across supported engines |
+| **Commit receipts with data** | [Native receipts](#native-destination-receipts) on supported destinations for PostgreSQL CDC |
+| **Block automatic retries after ambiguous CDC writes** | [Managed delivery review](#guard-cdc-deliveries) after an uncertain write |
+| **Verify both catalogs before each CDC batch** | [Schema checks](#guard-schema-changes) for fixed relational tables |
+| **Fence stale workers** | [Write fencing](#fence-worker-writes) during a takeover |
+
+Choose **Apply changes → Validate → Save changes**. Test a known change and inspect the checkpoint. **Schema changes → Compare** reviews table definitions on demand. Use the CLI procedures below for content reconciliation and resolution of uncertain deliveries.
+
 ## Relational transactions
 
 Set `preserve_transactions = true` under `[engine]` or `[jobs.engine]`. The UI calls this **Keep source transactions together**. Each side can be PostgreSQL, SQL Server or Oracle. The setting applies to CDC. Initial copies retain snapshot batch boundaries. Disable the DLQ, provision the destination schema and verify the mapped primary keys. Each source commit is applied in one destination transaction. The destination writer may combine operations by key. Triggers and intermediate row order can differ from source statement execution.

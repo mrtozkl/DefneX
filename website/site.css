@@ -479,6 +479,19 @@ article img {
   border: 1px solid var(--line);
   border-radius: 9px;
 }
+.screenshot {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  cursor: zoom-in;
+}
+.screenshot img {
+  display: block;
+}
+.screenshot:hover img,
+.screenshot:focus-visible img {
+  border-color: var(--link);
+}
 article hr {
   border: 0;
   border-top: 1px solid var(--line);

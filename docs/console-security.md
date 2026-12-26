@@ -11,6 +11,10 @@
 
 Open **Active sessions** in the console sidebar. A global administrator or a principal with `session.manage` can inspect the latest 500 active sessions, revoke an individual session, or sign out every session for a specific provider and user. The latter action includes sessions outside the displayed list. Treat this permission as installation-wide administrative access.
 
+1. Match the username, provider and start time. **This session** marks your own browser.
+2. Choose **Revoke** for one session or **Revoke all for user** for the selected provider and username. Check the confirmation and choose **Revoke**.
+3. Choose **Refresh** and check that the session is gone. Revocation applies on the next request. Revoking your own session reloads the console and requires a new sign-in.
+
 | Request | Effect |
 | --- | --- |
 | `GET /api/auth/sessions` | Lists provider, username, session ID, creation and expiry times in Unix seconds. The response marks the current session ID. |

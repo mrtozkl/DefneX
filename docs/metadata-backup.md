@@ -4,6 +4,18 @@ The optional backup job writes a compressed PostgreSQL custom dump of the `defne
 
 Keep separate copies of roles and grants, local secrets and configuration, DLQ files, external log objects and source and destination data. A schema dump captures a recovery point. See the [physical backup and failover guide](metadata-resilience.md) for continuous WAL archiving and point-in-time recovery.
 
+## Back up and verify in the browser
+
+If the [backup agent and permissions](#backups-in-the-console) are configured, use **Operations → Backups**. The example shows a test recovery database.
+
+1. Check **Management PostgreSQL**. Wait for **Ready**. If you see **Agent offline**, the history is still available. Ask the operator to check the dedicated agent.
+2. Choose **Back up now** and note the queued operation number. Under **Backup and recovery history**, select **Backups** and wait for that operation to show **Succeeded**. Check **Latest backup** and **Compressed size**.
+3. Choose **Verify** beside the successful backup. Select **Verification** in the history filter and check the new operation for **Succeeded**. Verification checks the stored dump. Test an isolated restore separately.
+4. For a planned [restore drill](#restore-into-an-isolated-database), check **Recovery database** against the approved empty, isolated destination. Return to **Backups** in the filter, choose **Restore** on the verified backup and enter the displayed database name exactly. Select **Review restore**. Only confirm **Restore backup** after checking the destination again.
+5. Select **Restores** and inspect the result. If it says **Interrupted**, check the destination before retrying. Keep recovered workers disconnected until the [post-restore checks](#restore-into-an-isolated-database) are complete.
+
+![Ready backup agent with a successful backup and actions to verify or restore it](ui-managed-backups.png)
+
 ## Configure the backup job
 
 1. Initialize the management database through the [normal deployment](metadata-deployment.md). Supply the same `DEFNEX_METADATA_*` connection settings to the backup process. Use one TCP endpoint and a direct session. A run checks the existing schema without applying migrations. The bundled deployment uses PostgreSQL 16. For a binary installation, put matching PostgreSQL 16 or newer client tools on PATH or set `DEFNEX_PG_BIN` to their absolute directory. Use clients compatible with the server and the dump.

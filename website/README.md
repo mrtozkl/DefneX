@@ -24,7 +24,7 @@ The [Documentation workflow](../.github/workflows/docs.yml) builds and checks pu
 1. Under **Settings → Pages**, choose **GitHub Actions** as the source. Limit the `github-pages` deployment environment to the intended branch.
 2. Set the repository Actions variable `DOCS_PUBLISH` to `true` when ready to publish.
 3. Run **Actions → Documentation → Run workflow** against `main` or merge a documentation change. The deployment job receives Pages and OIDC permissions. The build job has read access only.
-4. Verify the canonical root, `quickstart/`, `sitemap.xml`, `404.html`, keyboard search and the GitHub source links. Update the repository website only after the live root is reachable.
+4. Verify the canonical root, `console-quickstart/`, `quickstart/`, `sitemap.xml`, `404.html`, keyboard search and the GitHub source links. Open a screenshot at full size from a phone. Update the repository website only after the live root is reachable.
 
 For a one-time branch-based preview, publish **only the contents** of the generated `DefneX/` directory from a dedicated Pages branch, with `.nojekyll` included. Never publish the preview parent, working tree or credentials. Switch to the Actions source before enabling automatic deployment.
 

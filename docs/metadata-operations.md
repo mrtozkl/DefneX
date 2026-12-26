@@ -1,5 +1,7 @@
 # Manage workspaces, workers and logs in PostgreSQL
 
+If your managed console is already running, go to [Versions](#save-or-restore-a-revision), [Workers and Run history](#operate-a-worker), [Log retention](#configure-log-retention), [External archive](#copy-archives-to-s3-or-minio) or [Backups](metadata-backup.md#backups-in-the-console). The screenshots use sample records.
+
 Use the [deployment guide](metadata-deployment.md) to configure one management database per installation. The UI and every worker need the same management settings and a session that stays on one PostgreSQL backend. Leave all `DEFNEX_METADATA_*` settings unset for file mode.
 
 The managed console requires authentication before it can migrate the database or start a job. Set `DEFNEX_AUTH_ENABLED=true` or pass `--auth-enabled`. Configure a local account using `DEFNEX_UI_USER` and `DEFNEX_UI_PASSWORD`, or supply `DEFNEX_LDAP_URL` and `DEFNEX_LDAP_BIND_DN_TEMPLATE`. The CLI worker only needs database and connector credentials.
@@ -23,6 +25,11 @@ The first UI or `run --workspace defnex.toml --job orders` can also import an ex
 Provision the secret bindings on each relevant machine or pod. Prefer explicit `${NAME}` or `${file:/protected/path}` references before importing. New literal credentials and masking salts are moved into the publishing process's protected secrets file. Deploy those new bindings separately to each process that needs them. A read-only mount cannot accept new literals. Keep old bindings through the rollback window. A failed publication can leave an unused binding. Restrict access to backups, environment files and database views. Connection names, hosts, mappings and reference names remain visible.
 
 ## Save or restore a revision
+
+1. Stop affected pipelines. In **Versions**, find the row marked **Loaded** and check its user, time and pipeline count. For a normal edit, use **Connections** or **Pipelines**, then **Apply changes → Validate → Save changes**. Return to **Versions** to check the new number.
+2. If another administrator saved first, note any unsaved work before choosing **Reload workspace**. **Discard and reload** replaces your local edits. Compare the latest saved configuration with the changes you intended to make.
+3. To undo a saved change, open **Versions** with a clean workspace. Select **Restore** beside the earlier revision, verify the version number and confirm **Restore**. Check **Restored from** on the new **Loaded** row.
+4. Review connections, secret bindings and checkpoint compatibility before restarting. Revisit [Schedules](pipeline-operations.md#scheduled-starts) after a save or restore. Restoring configuration leaves source positions and destination rows unchanged.
 
 Each save appends a row to `defnex.workspace_versions`. The latest version supplies the `current_workspace`, `connections`, `workspace_jobs` and `mappings` views in schema `defnex`. The console's **Versions** page lists up to 100 revisions with the author and timestamp. CLI imports use actor `cli` and initial file loading uses `bootstrap`.
 
@@ -62,6 +69,15 @@ For a managed save or rollback at version 2 use `If-Match: "2"`. A missing preco
 
 ## Operate a worker
 
+1. Open **Workers**. Filter by **Active** or search for the pipeline. Check the run number, workspace version and **Last heartbeat**. Select the pipeline name to open **Run history**.
+2. Match the run number and compare **Events**, **Batches**, **Errors** and **DLQ**. An interrupted run can have a successor marked **Took over from**. Check the successor before restarting anything.
+3. Open **Worker logs** and search for the pipeline. Match the **Run** column and filter by **Warning** or **Error**. Switch **Live** to **Archive** for older records. Change the same selector in **Run history** to see the archived counters.
+4. If a stop is necessary, return to **Workers** and select **Stop this run**. Verify the run number before confirming **Stop**. Refresh until it finishes. **Start pipeline** launches the saved job from the console. Check your external supervisor before starting a replacement.
+
+![Run history filtered to the sales pipeline with an interrupted run and one error](ui-managed-history.png)
+
+The corresponding CLI queries use the pipeline ID.
+
 ```sh
 defnex metadata workers
 defnex metadata history --job orders
@@ -88,7 +104,14 @@ PostgreSQL must remain available. By default a target operation already in fligh
 
 ## Configure log retention
 
-Open **Operations → Log retention** with an administrator account, or grant both `audit.read` and `retention.manage` to a trusted group. An auditor with only `audit.read` can inspect the policy. Change the live windows, select **Preview**, review the eligible counts and confirm **Save policy**. To move a single batch using the saved settings, preview again and choose **Archive one batch**. A stale version or busy operation returns HTTP 409. Refresh before retrying.
+Open **Operations → Log retention** with an administrator account, or grant both `audit.read` and `retention.manage` to a trusted group. An auditor with only `audit.read` can inspect the policy.
+
+1. Under **Retention policy**, set **Keep audit events live (days)** and **Keep finished runs live (days)**. Set the batch limit and interval. Leave **Automatic archiving** off to start manually.
+2. Choose **Preview**. Check **Eligible now** against the intended windows. After a change, choose **Save policy** and confirm. Previewing alone leaves the saved policy and records unchanged.
+3. For a manual test, select **Preview** again with the saved values. If records are eligible, choose **Archive one batch → Archive batch**. Check **Log storage → Last batch**, then open **Run history** or **Audit log** and switch to **Archive**.
+4. To schedule future batches, select **Automatic archiving**, preview and save the policy. Check **Next scheduled run**. If you see a version conflict or a busy operation, refresh before retrying.
+
+![Manual retention policy with a preview of eligible audit events and finished runs](ui-managed-retention.png)
 
 | Setting | Initial value | Allowed range |
 | --- | --- | --- |
@@ -119,8 +142,11 @@ In a worker-only deployment, schedule `defnex metadata retention tick` through y
 
 1. Provision an isolated bucket or prefix and configure the [server environment or Helm Secret](metadata-deployment.md#optional-s3-or-minio-log-export) on each console and any CLI scheduler. Use the same destination on every replica. The service must accept conditional PUT with `If-None-Match: *` and allow GET for verification. Use HTTPS and restrict the credential to the chosen prefix. Configure encryption and retention on the storage service. Gzip only compresses data.
 2. Open **Operations → Log retention**. The external section reports pending audit events and runs, verified objects and compressed bytes. It also shows the last verification, errors and scheduled retries. An existing enabled policy starts exporting as soon as the destination is configured. To inspect the backlog first, turn off automatic archiving before configuring the destination.
-3. Choose **Export one batch** to copy records already in the PostgreSQL archive. **Archive one batch** only moves eligible live records into the PostgreSQL archive. Both manual actions work with scheduling off. Fresh records must first meet the live retention window.
-4. Enable automatic archiving to export on the saved interval. The CLI scheduler uses the same `retention tick` command. PostgreSQL coordinates concurrent exporters. An upload does not hold a database transaction open. A failed transfer leaves its compressed bytes in PostgreSQL for the next attempt. Automatic retries wait one minute initially and back off to one hour. A failure in one category does not block the other category.
+3. Under **External archive**, check **Pending audit events** and **Pending runs**. With pending records and no unsaved policy edits, choose **Export one batch → Export batch**. If the section says **Not configured**, check the console server settings in step 1. If both pending counts are zero, check [when live records enter the PostgreSQL archive](#configure-log-retention).
+4. Check **Verified objects**, **Verified records**, **Compressed size** and **Last verification**. Export keeps the PostgreSQL archive copies. Both manual actions work with scheduling off.
+5. Enable automatic archiving to export on the saved interval. The CLI scheduler uses the same `retention tick` command. PostgreSQL coordinates concurrent exporters. An upload does not hold a database transaction open. A failed transfer leaves its compressed bytes in PostgreSQL for the next attempt. Automatic retries wait one minute initially and back off to one hour. A failure in one category does not block the other category.
+
+![External archive with pending records, two verified objects and the manual export action](ui-managed-export.png)
 
 For a manual CLI check, supply the same environment as the console. Replace `2` with the policy version from `status` and `17` with a verified batch ID from `objects`.
 

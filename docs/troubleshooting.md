@@ -2,7 +2,20 @@
 
 Start with the job ID, times in UTC, worker status, last successful checkpoint and the first error. Keep the previous configuration and evidence before restarting. Treat identifiers, exported manifests and logs as sensitive.
 
+## The console will not start a pipeline
+
+| What you see | What to check in the browser |
+| --- | --- |
+| No **New pipeline** or pencil | Check your [role and scope](permissions.md#console-roles-and-audit). Operators can start and stop saved jobs. Editing requires workspace access. |
+| **Sample workspace** or **Unsaved changes** | Finish the connection and mapping edits. Choose **Apply changes** in the editor, then **Validate → Save changes** in the header. |
+| **The saved workspace changed** | Note your edits and check **Versions** before **Reload workspace**. Reloading discards your draft. Reapply the edits to the latest revision. |
+| **Managed by another worker** | Open **Workers**, select the pipeline and find its latest run. Check ownership before requesting a stop. |
+| **Stopping** or **Status unavailable** | Use **Refresh status**. Wait for the current owner to exit or reconnect before retrying. |
+| **Error** after starting | Select the pipeline name for the error and checkpoint. On a managed console, compare **Run history** and **Worker logs** for that run. |
+
 ## The worker starts but no rows arrive
+
+In **Pipelines**, select the job name. Check the source and target under **Mappings**, then record the **Checkpoint** position. Commit a known source change and [check Metrics](observability.md#read-the-metrics-screen). Reopen the details panel to read the latest checkpoint. Keep the saved position intact while investigating.
 
 Check the selected database, publication or topic, mappings and key columns. In CDC-only mode, a quiet source may have no changes after the saved position. Check whether you needed an [initial copy](recovery.md#initial-copy-and-recovery). For Kafka, confirm the correct partition assignment. Omitting partitions selects partition zero.
 
