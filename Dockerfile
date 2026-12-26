@@ -11,7 +11,7 @@ RUN cargo build --release --locked --bin defnex
 
 # Build this target separately for the optional logical backup job. Keep the
 # PostgreSQL tools out of the normal console and replication worker image.
-FROM postgres:16-bookworm AS backup
+FROM postgres:19-bookworm AS backup
 COPY --from=builder /app/target/release/defnex /usr/local/bin/defnex
 RUN groupadd --gid 10001 defnex && useradd --uid 10001 --gid defnex --create-home defnex
 USER 10001:10001
