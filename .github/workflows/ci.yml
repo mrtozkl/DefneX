@@ -252,7 +252,7 @@ jobs:
         run: |
           set -euo pipefail
           cd target/security
-          tar -czf defnex-linux-amd64.tar.gz defnex
+          tar -czf defnex-linux-amd64.tar.gz defnex -C "$GITHUB_WORKSPACE" LICENSE-MIT LICENSE-APACHE
           gzip -n image.tar
           sha256sum defnex-linux-amd64.tar.gz image.tar.gz cargo.cdx.json image.cdx.json > SHA256SUMS
       - name: Transfer artifacts to the isolated signing job

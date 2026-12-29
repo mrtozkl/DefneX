@@ -1,5 +1,11 @@
 # Upgrading DefneX
 
+## PostgreSQL version compatibility
+
+DefneX 0.1.0 uses PostgreSQL 16 for its bundled management database, backup tools, recovery tests and Helm defaults. Keep those components on the same major version. A newer server image cannot upgrade an existing PostgreSQL 16 data directory by itself.
+
+Plan a major upgrade separately. Review the [official container volume layout](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata) and [PostgreSQL upgrade procedures](https://www.postgresql.org/docs/current/upgrading.html). Rehearse on a copy with matching backup tools and a fresh destination volume. Verify a restore, checkpoints, worker ownership, archived logs and rollback before switching any writers. Retain the original volume until the migration is accepted.
+
 When using [management PostgreSQL](management.md), back up the dedicated database separately with all writers stopped. Verify each central cursor with `defnex metadata checkpoint --job JOB_ID`. The offline check below covers local files only and may see stale pre-migration files. Follow the [checkpoint migration and rollback procedure](management.md#migrate-file-checkpoints) when switching storage backends.
 
 A replacement binary can only reuse files that survive the replacement. Keep the service working directory, configuration path, job IDs, checkpoint paths, environment and mounts stable. Keep the old binary or image digest until the new version has passed the checks below.
