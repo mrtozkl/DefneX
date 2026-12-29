@@ -20,8 +20,8 @@ Extract the artifact to a clean directory. Set the expected tag and repository f
 
 ```bash
 set -euo pipefail
-repo=OWNER/REPOSITORY
-tag=v1.2.3
+repo=mrtozkl/DefneX
+tag=v0.1.0
 cosign verify-blob \
   --certificate-identity "https://github.com/$repo/.github/workflows/ci.yml@refs/tags/$tag" \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \

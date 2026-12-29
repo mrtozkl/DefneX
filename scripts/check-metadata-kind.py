@@ -243,8 +243,24 @@ key_columns=["id"]
             time.sleep(1)
         raise RuntimeError("Timed out waiting for " + label)
 
+    def watcher():
+        return sql(
+            "SELECT pid FROM pg_stat_activity WHERE datname=current_database() "
+            "AND state='idle' AND query LIKE 'SELECT r.run_id, s.effective_state,%' "
+            "AND query LIKE '%FROM defnex.pipeline_runs r JOIN defnex.run_status s%'"
+        )
+
+    def disconnect_watch(pod):
+        wait_until(lambda: "standby waiting" in kubectl("logs", pod), "standby registration")
+        wait_until(lambda: watcher().isdigit(), "idle watch session")
+        pid = watcher()
+        assert pid.isdigit()
+        assert sql(f"SELECT pg_terminate_backend({pid},5000)") == "t"
+        return pid
+
     primary = "test-primary"
     fallback = "test-standby"
+    replacement = "test-stop-during-reconnect"
     try:
         start(primary)
         wait_until(
@@ -254,7 +270,13 @@ key_columns=["id"]
         run_id = sql("SELECT run_id FROM defnex.pipeline_runs WHERE pipeline_id='kind_job'")
         assert run_id.isdigit()
         start(fallback, True)
-        wait_until(lambda: "standby waiting" in kubectl("logs", fallback), "standby registration")
+        # Drop just the read-only watch in this disposable database. The same Pod
+        # must re-register without starting another run while the owner is alive.
+        watch_pid = disconnect_watch(fallback)
+        wait_until(
+            lambda: (pid := watcher()).isdigit() and pid != watch_pid,
+            "standby reconnection",
+        )
         assert sql("SELECT count(*) FROM defnex.pipeline_runs WHERE pipeline_id='kind_job'") == "1"
         # Target the selected Pod's container in the newly created kind node only.
         pod = json.loads(kubectl("get", "pod", primary, "-o", "json"))
@@ -292,12 +314,25 @@ key_columns=["id"]
             == "1"
         )
         assert sql(f"SELECT state FROM defnex.pipeline_runs WHERE run_id={run_id}") == "interrupted"
+        # A stop recorded while a new standby is disconnected must still win.
+        start(replacement, True)
+        disconnect_watch(replacement)
+        assert sql(
+            "UPDATE defnex.pipeline_runs SET stop_requested=true "
+            "WHERE pipeline_id='kind_job' AND finished_at IS NULL RETURNING run_id"
+        ).isdigit()
+        wait_until(
+            lambda: "standby disarmed" in kubectl("logs", replacement),
+            "standby respecting the stop after reconnect",
+        )
+        assert sql("SELECT count(*) FROM defnex.pipeline_runs WHERE pipeline_id='kind_job'") == "2"
+        assert sql("SELECT count(*) FROM stream.writes") == "2"
         print(
-            "Kubernetes worker SIGKILL, standby takeover, new target epoch and single application passed",
+            "Standby reconnect, worker SIGKILL, takeover, single application and planned stop passed",
             flush=True,
         )
     except Exception:
-        for pod in (primary, fallback):
+        for pod in (primary, fallback, replacement):
             try:
                 print(kubectl("logs", pod, "--tail=10").replace(db_password, "***"))
             except subprocess.SubprocessError:

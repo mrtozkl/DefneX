@@ -94,6 +94,10 @@ defnex run --job orders --standby --secrets secrets.env
 
 The standby stays unready while waiting. It polls every two seconds. If the primary loses its PostgreSQL session, the standby must acquire the job lock and recheck the run, version, stop flag and checkpoint. A deliberate stop, terminal error, missing checkpoint or replacement owner prevents takeover. Re-arm the standby after changes or takeover. This is opt-in worker failover. Helm does not start a standby automatically.
 
+After 0.1.0, a standby already watching a run can reconnect to the management writer endpoint for up to three minutes after a connection loss or polling timeout. It keeps the original run ID and workspace version. The retry applies only to the read-only watch. An active worker, a failed lock acquisition or an uncertain target write still needs the normal recovery checks. In 0.1.0 a lost watch connection can end the standby process.
+
+After a database failover, isolate the previous primary and confirm that the writer service points only to the promoted instance. In **Workers**, check the previous run, its replacement and the latest checkpoint. If the standby exited, check for a deliberate stop, configuration changes and unresolved writes before re-arming it. Never start another writer to work around an unresolved delivery.
+
 PostgreSQL must remain available. By default a target operation already in flight can still commit after ownership is lost. Allow for replay and use idempotent writes. Enable [target fencing](enterprise-controls.md#fence-worker-writes) on a pre-provisioned PostgreSQL target to reject stale writes after takeover. Database failover is configured separately.
 
 ## Read audit and worker logs

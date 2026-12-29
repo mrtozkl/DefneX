@@ -10,6 +10,8 @@ DefneX is a Rust **change data capture (CDC)** engine for copying existing data 
 
 ## Quick start
 
+For Linux AMD64, download the [signed release](https://github.com/mrtozkl/DefneX/releases/latest) and [verify the executable or Docker image](docs/release-security.md#signed-artifacts) before use.
+
 **Already have a console?** Follow the [illustrated PostgreSQL walkthrough](docs/console-quickstart.md). Use **Connections → New connection** and **Pipelines → New pipeline** to map two tables, then start the pipeline and inspect its checkpoint.
 
 For a local console, use stable Rust and a native build toolchain. Run these commands from the repository root.

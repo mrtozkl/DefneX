@@ -97,4 +97,18 @@ The recovery template omits the scheduled backup and WAL writer for the source r
 
 Record the time of the simulated failure, the newest recovered committed marker, first readable data and first successful application write. Use these to measure actual data loss and service restoration time. Check job positions against source slots and destination data, confirm audit history and retention holds, and resolve any later changes before re-enabling writers. Preserve the original database and independent recovery evidence.
 
+### Losing a database and worker together
+
+Use a disposable Kubernetes cluster with three worker nodes, one PostgreSQL 16 instance on each and one required synchronous replica. Keep the operator, source, target and standby off the node hosting the management primary. Use the management writer Service for all workers.
+
+1. Start a managed PostgreSQL pipeline with target fencing and transaction receipts. In **Workers**, record the active run. Wait for the first committed row and checkpoint, then start the [standby](metadata-operations.md). Verify that both replicas are streaming and that a known marker commits in management PostgreSQL.
+2. Stop the disposable node hosting both the active worker and the primary. Record the time. Insert a second source row while that node remains offline.
+3. Check that CloudNativePG elects a new primary and the writer Service has exactly one ready endpoint. Confirm the old node is isolated. Read the marker and check that the checkpoint has not regressed on the new primary, then commit a fresh marker with the remaining synchronous replica.
+4. In **Workers**, confirm the previous run was interrupted and the new run points back to it. Verify a newer target epoch, the second checkpoint and one application of each row. A unique audit table populated by an insert and update trigger can detect replay that an upsert would hide.
+5. Record whether the standby Pod restarted or needed intervention. Test a planned stop during reconnection separately. A stop must leave the job without a replacement writer.
+
+In a local four-node kind drill with CloudNativePG 1.28.4, the 0.1.0 standby exited and needed to be re-armed. With the reconnect change, the new writer endpoint was observed after 66 seconds and delivery was verified by 75 seconds. The standby Pod had zero restarts. Both rows triggered exactly one write and the target epoch advanced. A stop during a separate disconnect prevented takeover.
+
+These observations cover a single Docker host. Test independent failure domains, storage fencing, network partitions and the production CA separately.
+
 [The PITR fixture](../scripts/check-pitr.py) verifies a local repository and, with `--s3`, a private TLS SeaweedFS endpoint. [The PostgreSQL failover fixture](../scripts/check-postgres-ha.py) uses three processes with scripted promotion. [The chart check](../scripts/check-postgres-chart.py) validates rendered resources. Operator election, storage-provider behavior and end-to-end service recovery need a staging drill on the intended infrastructure.

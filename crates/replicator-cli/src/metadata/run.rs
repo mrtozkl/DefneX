@@ -30,6 +30,59 @@ fn counters(metrics: &PipelineMetrics) -> [u64; 4] {
     ]
 }
 
+// Only retry the read-only watch. An ownership change or a write with an unknown
+// outcome must never be retried by reconnecting to a different PostgreSQL session.
+async fn poll_standby(client: &Client, job: &str) -> Result<tokio_postgres::Row> {
+    let params: &[&(dyn tokio_postgres::types::ToSql + Sync)] = &[&job];
+    let query = client.query_opt(
+        "SELECT r.run_id, s.effective_state, r.stop_requested, r.workspace_version
+         FROM defnex.pipeline_runs r JOIN defnex.run_status s USING (run_id)
+         WHERE r.pipeline_id=$1 ORDER BY r.run_id DESC LIMIT 1",
+        params,
+    );
+    match tokio::time::timeout(TIMEOUT, query).await {
+        Ok(Ok(Some(row))) => Ok(row),
+        Ok(Ok(None)) => Err(ReplicatorError::config(
+            "start a primary worker before its standby",
+        )),
+        Ok(Err(err))
+            if !err.is_closed()
+                && !matches!(
+                    err.code().map(|c| c.code()),
+                    Some("57P01" | "57P02" | "57P03" | "08000" | "08003" | "08006")
+                ) =>
+        {
+            Err(ReplicatorError::checkpoint("standby metadata query failed"))
+        }
+        _ => Err(ReplicatorError::transient(
+            "standby metadata connection lost",
+        )),
+    }
+}
+
+async fn reconnect_standby(
+    db: &MetadataConfig,
+    job: &str,
+) -> Result<(Client, tokio_postgres::Row)> {
+    tracing::warn!("standby lost metadata connection, retrying the same run");
+    tokio::time::timeout(Duration::from_secs(180), async {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let attempt = async {
+                let client = db.connect().await?;
+                let row = poll_standby(&client, job).await?;
+                Ok::<_, ReplicatorError>((client, row))
+            };
+            match attempt.await {
+                Err(err) if err.is_transient() => continue,
+                result => return result,
+            }
+        }
+    })
+    .await
+    .map_err(|_| ReplicatorError::checkpoint("standby disarmed: metadata reconnect timed out"))?
+}
+
 impl Run {
     pub(crate) fn bind_rotation(&self, plan: &crate::rotation::Plan) {
         if let Some(guard) = self.owner.as_ref().and_then(|o| o.store.catalog.as_ref()) {
@@ -60,17 +113,17 @@ impl Run {
                 "standby requires continuous replication",
             ));
         }
-        let client = db.connect().await?;
+        let mut client = db.connect().await?;
         let mut watching = None;
         loop {
-            let row = sql(client.query_opt(
-                "SELECT r.run_id, s.effective_state, r.stop_requested, r.workspace_version
-                 FROM defnex.pipeline_runs r JOIN defnex.run_status s USING (run_id)
-                 WHERE r.pipeline_id=$1 ORDER BY run_id DESC LIMIT 1",
-                &[&cfg.pipeline_id],
-            ))
-            .await?
-            .ok_or_else(|| ReplicatorError::config("start a primary worker before its standby"))?;
+            let row = match poll_standby(&client, &cfg.pipeline_id).await {
+                Err(err) if watching.is_some() && err.is_transient() => {
+                    let (next, row) = reconnect_standby(db, &cfg.pipeline_id).await?;
+                    client = next;
+                    row
+                }
+                result => result?,
+            };
             let id: i64 = row.get(0);
             if watching.is_some_and(|prev| prev != id)
                 || row.get::<_, bool>(2)
