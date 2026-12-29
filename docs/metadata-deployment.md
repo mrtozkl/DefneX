@@ -36,6 +36,24 @@ Every UI installation requires a login and an explicit role policy. Create a ded
 
 Keep passwords and credential-bearing URIs out of workspace ConfigMaps. Use connection placeholders backed by Secret keys. Helm and the console export give each worker individual Secret key references. With `workspace.rawToml`, set `secretKeys` on each job, including an empty list when none are needed. Use separate per-job `credentialSecret`, `snapshotKeySecret` and `dlqKeySecret` values where required. Restrict access to the UI service, which can manage all connections. Recreate existing pods and inspect the rendered environment before enabling traffic.
 
+### Control plane network access
+
+The chart creates a NetworkPolicy with no inbound peers by default. For local administration, use `kubectl port-forward` with a dedicated account and the [console sign-in policy](console-security.md). For ingress, identify the actual controller pods before upgrading. The example grants TCP port 8080 only to pods matching both selectors in the same rule.
+
+```yaml
+controlPlane:
+  networkPolicy:
+    enabled: true
+    allowedClients:
+      - namespace: gateway
+        podLabels:
+          app: ingress
+```
+
+Configure TLS at the gateway. With the policy enabled, Helm rejects an ingress without an allowed client. Check that the CNI enforces NetworkPolicy and review other policies selecting the UI, since grants are additive. From an unrelated pod, verify that the connection fails. Through the gateway, check that an anonymous visitor sees only sign-in and that an authenticated account without a role cannot open the panel.
+
+Before upgrading, move each structured password, URI, connection string, access key and Polaris client secret into the workspace Secret. Use a whole-field reference such as `password: "${DEFNEX_DB_SRC_PASSWORD}"`. The UI receives individual connection keys instead of importing the whole Secret. For `workspace.rawToml`, inspect the rendered ConfigMap for embedded credentials and list the required UI keys in `workspace.secretKeys`. Specify each worker's keys separately in the job's `secretKeys` list.
+
 ### Bundled instance
 
 Provision a dedicated Kubernetes Secret named `defnex-management` in the release namespace through your secret manager. It needs two distinct keys, `postgres-password` for bootstrap and `app-password` for DefneX. Keep this Secret separate from the workspace Secret. Merge the following into the release values.

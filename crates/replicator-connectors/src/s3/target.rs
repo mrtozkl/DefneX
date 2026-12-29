@@ -22,6 +22,8 @@ impl S3TargetWriter {
     pub async fn connect(config: S3TargetConfig) -> Result<Self> {
         config.validate()?;
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .danger_accept_invalid_certs(config.tls.danger_accept_invalid_certs)
             .build()
             .map_err(|e| ReplicatorError::fatal(format!("failed to build S3 HTTP client: {e}")))?;
@@ -75,7 +77,7 @@ impl S3TargetWriter {
         }
     }
 
-    /// Upload raw bytes to `s3://<bucket>/<key>` using AWS SigV4 `PutObject`.
+    /// Create an immutable object or verify a byte-identical replay at `s3://<bucket>/<key>` using AWS SigV4 `PutObject`.
     pub async fn put_object(&self, key: &str, body: Vec<u8>, content_type: &str) -> Result<String> {
         let (url, host, canonical_uri) = self.build_object_url(key);
         let now = Utc::now();
@@ -100,6 +102,7 @@ impl S3TargetWriter {
         let mut req = self
             .client
             .put(&url)
+            .header("If-None-Match", "*")
             .header("Host", &host)
             .header("Content-Type", content_type)
             .header("x-amz-date", &amz_date)
@@ -110,21 +113,30 @@ impl S3TargetWriter {
             req = req.header("x-amz-security-token", tok);
         }
 
+        let length = body.len();
         let resp =
             req.body(body).send().await.map_err(|e| {
                 ReplicatorError::transient(format!("S3 PutObject request failed: {e}"))
             })?;
 
         let status = resp.status();
-        if !status.is_success() {
-            let err_body = resp.text().await.unwrap_or_default();
-            if status.is_server_error() || status.as_u16() == 429 {
+        if status == reqwest::StatusCode::PRECONDITION_FAILED {
+            // A PUT may have committed before the client lost its response. Never
+            // accept a collision on the key alone, or rely on a provider's ETag.
+            self.verify_existing(key, length, &payload_hash).await?;
+        } else if !matches!(status.as_u16(), 200 | 201 | 204) {
+            if status.is_success() {
+                return Err(ReplicatorError::checkpoint(format!(
+                    "S3 conditional PUT HTTP {status} did not confirm a complete write. Verify the object before resuming",
+                )));
+            }
+            if status.is_server_error() || matches!(status.as_u16(), 409 | 429) {
                 return Err(ReplicatorError::transient(format!(
-                    "S3 PutObject transient HTTP {status}: {err_body}"
+                    "S3 conditional PUT HTTP {status}"
                 )));
             }
             return Err(ReplicatorError::fatal(format!(
-                "S3 PutObject failed HTTP {status}: {err_body}"
+                "S3 conditional PUT HTTP {status}"
             )));
         }
 
@@ -135,8 +147,43 @@ impl S3TargetWriter {
         ))
     }
 
+    async fn verify_existing(&self, key: &str, length: usize, digest: &str) -> Result<()> {
+        let conflict = || {
+            ReplicatorError::checkpoint(
+            "S3 batch key already exists and its contents could not be verified. Check the destination prefix and checkpoint before resuming",
+        )
+        };
+        let mut response = self.get_response(key).await.map_err(|_| conflict())?;
+        if response.status() != reqwest::StatusCode::OK
+            || response
+                .content_length()
+                .is_some_and(|size| size != length as u64)
+        {
+            return Err(conflict());
+        }
+        let mut remaining = length;
+        let mut hash = Sha256::new();
+        while let Some(bytes) = response.chunk().await.map_err(|_| conflict())? {
+            remaining = remaining.checked_sub(bytes.len()).ok_or_else(conflict)?;
+            hash.update(&bytes);
+        }
+        if remaining != 0 || hex::encode(hash.finalize()) != digest {
+            return Err(conflict());
+        }
+        Ok(())
+    }
+
     /// Download raw bytes from `s3://<bucket>/<key>` using AWS SigV4 `GetObject`.
     pub async fn get_object(&self, key: &str) -> Result<Vec<u8>> {
+        self.get_response(key)
+            .await?
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| ReplicatorError::transient(format!("S3 GetObject body read failed: {e}")))
+    }
+
+    async fn get_response(&self, key: &str) -> Result<reqwest::Response> {
         let (url, host, canonical_uri) = self.build_object_url(key);
         let now = Utc::now();
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
@@ -181,10 +228,7 @@ impl S3TargetWriter {
                 ReplicatorError::fatal(format!("S3 GetObject HTTP {status}: {err_body}"))
             });
         }
-        resp.bytes()
-            .await
-            .map(|b| b.to_vec())
-            .map_err(|e| ReplicatorError::transient(format!("S3 GetObject body read failed: {e}")))
+        Ok(resp)
     }
 
     /// List object keys in the bucket using AWS SigV4 `ListObjectsV2`.
@@ -573,5 +617,72 @@ mod tests {
         assert!(auth.ends_with(
             "Signature=96bbffab223001c3d910bbb4cb61afe6105e952a436d7889619569fcb5818694"
         ));
+    }
+    #[tokio::test]
+    async fn conditional_put_checks_stored_bytes_after_a_lost_response() {
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let config = serde_json::from_value(serde_json::json!({
+            "bucket":"test", "endpoint":format!("http://{}",listener.local_addr().unwrap()),
+            "access_key_id":"fixture", "secret_access_key":"fixture", "format":"jsonl"
+        }))
+        .unwrap();
+        let writer = S3TargetWriter::connect(config).await.unwrap();
+        let server = tokio::spawn(async move {
+            for (i, (method, status, body)) in [
+                ("PUT", 0, ""),
+                ("PUT", 412, ""),
+                ("GET", 200, "original"),
+                ("PUT", 412, ""),
+                ("GET", 200, "original"),
+                ("PUT", 412, ""),
+                ("GET", 403, ""),
+                ("PUT", 412, ""),
+                ("GET", 206, "original"),
+                ("PUT", 412, ""),
+                ("GET", 200, "original-large"),
+                ("PUT", 202, ""),
+                ("PUT", 206, ""),
+                ("PUT", 409, ""),
+                ("PUT", 200, ""),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let (sock, _) = listener.accept().await.unwrap();
+                let mut sock = BufReader::new(sock);
+                let mut header = String::new();
+                while !header.ends_with("\r\n\r\n") {
+                    assert_ne!(sock.read_line(&mut header).await.unwrap(), 0);
+                }
+                let header = header.to_ascii_lowercase();
+                assert!(header.starts_with(&format!("{} /test/part ", method.to_lowercase())));
+                if method == "PUT" {
+                    assert!(header.contains("\r\nif-none-match: *\r\n"));
+                    let mut payload = [0; 8];
+                    sock.read_exact(&mut payload).await.unwrap();
+                    assert_eq!(&payload, if i == 3 { b"modified" } else { b"original" });
+                }
+                if status == 0 {
+                    continue;
+                }
+                let reply=format!("HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",body.len());
+                sock.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        use replicator_core::ErrorKind;
+        let put = || writer.put_object("part", b"original".to_vec(), "application/octet-stream");
+        assert_eq!(put().await.unwrap_err().kind(), ErrorKind::Transient);
+        assert_eq!(put().await.unwrap(), "s3://test/part");
+        let changed = writer
+            .put_object("part", b"modified".to_vec(), "application/octet-stream")
+            .await;
+        assert_eq!(changed.unwrap_err().kind(), ErrorKind::Checkpoint);
+        for _ in 0..5 {
+            assert_eq!(put().await.unwrap_err().kind(), ErrorKind::Checkpoint);
+        }
+        assert_eq!(put().await.unwrap_err().kind(), ErrorKind::Transient);
+        assert!(put().await.is_ok());
+        server.await.unwrap();
     }
 }

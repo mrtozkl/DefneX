@@ -5,10 +5,10 @@
 ## Kalan çalışmaların sırası
 
 1. **P0 erişim ve süreklilik.** Önce [panel girişini ve yetkileri](docs/console-security.md) doğrula. Kurumsal hazırlık ortamında UI ve worker sürümlerini birlikte yükselt. Gerçek CA, ağ sınırları, depolama ve iş başına Secret erişimini kontrol et.
-2. **P0 kurtarma ve veri bütünlüğü.** Kurumun S3 veya MinIO hedefinde yetki, saklama, kilitleme ve tesis dışı kurtarma ölçümlerini yap. Bağlayıcıların kısmi yazma ve yeniden başlatma davranışlarını doğrula.
+2. **P0 kurtarma ve veri bütünlüğü.** Kurumun S3 veya MinIO hedefinde yetki, saklama, kilitleme ve tesis dışı kurtarma ölçümlerini yap. Kurumun kullandığı bağlayıcılarla kısmi yazma ve yeniden başlatma testlerini tekrarla.
 3. **P1 işletim.** Yedi günlük testi kesintisiz tamamlayıp son yeniden başlatmayı doğrula. Kurumsal SSO, Vault, SIEM, alarm kanalları ve üretim bağlantı çiftleri için gerçek ortam sonuçlarını kaydet.
 
-Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da başlayan uzun testin başlangıç sürümü `40eb559`. Yeni panel kontrolleri ayrı test edilir.
+Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da başlayan uzun testin başlangıç sürümü `40eb559`. Yeni panel kontrolleri ayrı test edilir. Yayımlanmış `v0.1.0` paketi zorunlu panel yetkilendirmesini içermez. Yeni kurulumlarda bu paketin panelini erişime açmayın.
 
 ## P0.1 • DefneX yönetim PostgreSQL'i
 
@@ -50,7 +50,7 @@ Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da b
 - [x] PostgreSQL hedefindeki işlem kaydıyla commit sonrası checkpoint hatasında tekrar yazımı engelle. Tetikleyici sayısıyla ve değişen eşlemeyle kontrol et.
 - [x] [Yazım öncesi kalıcı kayıt](docs/enterprise-controls.md#guard-cdc-deliveries) ile sonucu belirsiz CDC işlemlerinin otomatik tekrarını durdur. PostgreSQL ve MongoDB hedeflerinde checkpoint hatası, operatör kararı ve yeniden başlatmayı doğrula.
 - [x] [MongoDB, SQL Server ve Oracle hedeflerinde işlem kaydı](docs/enterprise-controls.md#native-destination-receipts) tut. Checkpoint kaybolduğunda aynı yazımı atla, hedefteki daha yeni değeri koru ve sonraki işlemden devam et.
-- [ ] Kafka, Couchbase, S3 ve Iceberg hedeflerinde sürücüye özgü tekrar denemelerini, kısmi yazımları ve otomatik tekilleştirme seçeneklerini doğrula. Bu hedeflerde belirsiz yazımlar operatör kararı gerektiriyor.
+- [x] [Hedefe özgü tekrar ve kısmi yazım davranışlarını](docs/enterprise-controls.md#recover-a-partial-destination-write) yerel Kafka, Couchbase, S3 uyumlu SeaweedFS ve örnek Polaris yanıtlarıyla doğrula. S3 yalnızca aynı anahtar ve aynı içerikteki tekrarı kabul eder. Belirsiz yazımları otomatik onaylama.
 - [x] PostgreSQL işlem modunda anahtar değişimi, pgoutput ilişki şeması, satır genişliği ve desteklenmeyen OID için güvenli durma kontrolleri ekle. Hedefte tutulan şema özetini yeniden başlatma sonrasında doğrula.
 - [x] [Kaynak ve hedef kataloglarını](docs/enterprise-controls.md#guard-schema-changes) PostgreSQL, SQL Server ve Oracle için CDC yazımı öncesinde karşılaştır. PostgreSQL üzerinde sütun, kısıt, tetikleyici ve eski onay reddini doğrula.
 - [x] SQL Server ve Oracle hedeflerinde sütun uzunluğu değişikliğini, durdurmayı ve incelenen katalogla yeniden başlatmayı doğrula.
@@ -65,10 +65,10 @@ Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da b
 ## P0.3 • Güvenlik ve servis sürekliliği
 
 - [x] Kafka kaynak ve hedefte TLS, özel CA ve istemci sertifikası ayarlarını uygula. TLS olmadan SASL/PLAIN kullanımını reddet.
-- [x] Yerel Kafka 3.9.1 üzerinde TLS, mTLS ve SASL/PLAIN ile yazmayı, sertifikasız ve hatalı parolalı bağlantıların reddini ve istemci sertifikası değişiminden sonra yeniden başlatmayı [temiz kurulumda doğrula](docs/clean-install.md).
+- [x] İki yerel Kafka 3.9.1 broker'ında mTLS ve SASL/PLAIN ile yazmayı, sertifikasız ve hatalı parolalı bağlantıların reddini, lider değişimini ve sunucu ile istemci sertifikaları yenilendikten sonra yeni bağlantıyla teslimatı [temiz kurulumda doğrula](docs/clean-install.md).
 - [ ] Kurumun çok broker'lı Kafka kümesinde yetkileri ve sunucu sertifikası değişimi sırasında yeniden bağlantıyı doğrula.
 - [x] Dosya ve yönetim PostgreSQL modlarında panel için kimlik doğrulamayı ve açık yetki atamasını zorunlu kıl. Oturumsuz erişimi, yetkisiz hesapları ve iptal edilen oturumları test et.
-- [x] Varsayılan panel adresini 127.0.0.1 ile sınırla. Helm ve Kubernetes dışa aktarımında worker sırlarını bağlantı bazında seç.
+- [x] Varsayılan panel adresini 127.0.0.1 ile sınırla. Helm ve Kubernetes dışa aktarımında worker sırlarını bağlantı bazında seç. Helm panelinde [gelen ağ trafiğini](docs/metadata-deployment.md#control-plane-network-access) varsayılan olarak kapat ve Secret anahtarlarını tek tek bağla.
 - [ ] Kurumun dağıtımında panel için ağ sınırlarını ve her worker'ın yalnızca gerekli sırlara eriştiğini doğrula.
 - [x] Worker readiness kontrolünü açık kaynak akışına, UI readiness kontrolünü yapılandırılmış yönetim veritabanına bağla.
 - [x] [Linux üzerinde yük altında SIGTERM](docs/clean-install.md) gönder. Açık hedef işleminin atomik kaldığını, düzgün kapanışı ve yeniden başlatmayı doğrula.
@@ -79,12 +79,12 @@ Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da b
 - [x] [Geçici Kubernetes kümesinde](scripts/check-metadata-kind.py) birincil worker'ı SIGKILL ile sonlandır. Yedek Pod'un yeni sahiplik numarası ve mevcut checkpoint ile devralmasını, iki kaydın birer kez yazılmasını doğrula.
 - [x] MongoDB, SQL Server ve Oracle hedeflerinde yeni sahiplik numarasına geçildikten sonra önceki worker'ın yazımını reddet.
 - [x] Dört düğümlü kind kümesinde aktif worker ile yönetim PostgreSQL birincilinin aynı anda kaybını sına. 0.1.0'da yedek yeniden başlatıldı. Düzeltmeyle yedek Pod yeniden başlamadan devraldı, iki kayıt birer kez yazıldı. Kopma sırasında istenen durdurma da uygulandı.
-- [ ] Kontrollü geri yükleme ve felaket kurtarma prosedürlerini canlı veritabanlarında doğrula.
+- [x] [Yönetim PostgreSQL sunucusu kaybını](docs/metadata-backup.md#rehearse-loss-of-the-management-server) iki ayrı Docker veritabanıyla sına. S3 uyumlu depodaki yedekten checkpoint ve yönetişim kurallarını geri getir. Yedek sonrası kaybı ve ilk doğrulanmış yazmaya kadar geçen süreyi ölç.
 
 ## P1 • Operasyon ve yönetişim
 
 - [x] [Artımlı ve zamanlanmış mutabakat, raporlama ve onaylı veri onarımı](docs/pipeline-operations.md#incremental-reconciliation) ekle. Durdurulmuş PostgreSQL işinde eksik ve değişen kayıtları, işlem geri almayı, eski ve tekrarlanmış onayları test et. Hedefe özgü satırları koru.
-- [x] [OIDC/SSO ve sağlayıcıda zorunlu MFA](docs/enterprise-controls.md#oidc-sign-in-with-mandatory-mfa) desteği ekle. İmzalı örnek belirteçlerle rol, MFA, imza ve tek kullanımlık giriş kontrollerini doğrula.
+- [x] [OIDC/SSO ve sağlayıcıda zorunlu MFA](docs/enterprise-controls.md#oidc-sign-in-with-mandatory-mfa) desteği ekle. Yerel HTTPS sağlayıcısıyla özel CA, rol, MFA, imza, tarayıcıya bağlı tek kullanımlık giriş ve çıkış kontrollerini gerçek panelde doğrula.
 - [ ] Kurumsal kimlik sağlayıcıyla uçtan uca giriş testi yap.
 - [x] [Merkezi oturum iptalini](docs/console-security.md#session-revocation) ekle. Oturum ve kullanıcı bazlı iptali, çıkıştan sonra kopyalanmış belirtecin reddini ve geri yüklenen yedeklerde oturumların kapalı kalmasını doğrula.
 - [x] [Giriş denemesi sınırlarını, IP ve ağ politikalarını](docs/console-security.md#login-and-network-policies) uygula. Kullanıcı ve IP sayaçlarını PostgreSQL üzerinde paylaş. Güvenilir proxy zincirlerini doğrula.
@@ -109,7 +109,7 @@ Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da b
 - [x] [Temiz kurulum](docs/clean-install.md), checkpoint diskinin dolması, ağ kesintisi ve ani kapanmadan sonra veri bütünlüğünü doğrula.
 - [x] PostgreSQL yük testinin 72 saatlik eşiğini doğrula. 25 Aralık 2026'da başlayan yerel testte 72 saatte 5.184.100 güncelleme doğrulandı.
 - [ ] [Kesintisiz 7 günlük testi](docs/clean-install.md#extended-postgresql-run) ve son yeniden başlatma kontrolünü tamamla. İlk denemenin son ilerleme kaydı 6.783.100 güncellemeydi. Docker Desktop kapanınca test kesildi. Önceki süreyi yeni denemeye ekleme.
-- [ ] Üretimde kullanılan diğer kaynak ve hedef çiftlerinin canlı test matrisini tamamla.
+- [ ] Üretimde kullanılan diğer kaynak ve hedef çiftlerinin canlı test matrisini tamamla. Iceberg kullanılıyorsa gerçek Polaris kataloğunda kısmi teslimatı ve mutabakatı sına.
 - [x] [Bağımlılık ve imaj taraması, CycloneDX SBOM ve Cosign ile imzalı sürüm paketlerini](docs/release-security.md) CI'a ekle.
 - [x] [v0.1.0](https://github.com/mrtozkl/DefneX/releases/tag/v0.1.0) için [GitHub OIDC imzasını](https://github.com/mrtozkl/DefneX/actions/runs/52576596764) bağımsız Cosign doğrulamasıyla kontrol et. İmzalı dört özeti, yayımlanan altı dosyayı ve Docker imajının sürümünü doğrula.
 

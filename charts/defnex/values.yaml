@@ -72,6 +72,10 @@ controlPlane:
   enabled: true
   replicaCount: 1
   autoStart: false
+  networkPolicy:
+    enabled: true
+    # Empty denies pod ingress. Each client must match BOTH namespace and pod labels.
+    allowedClients: []
   credentialSecret: ""  # Managed workspace bindings for this UI only
   auth:
     enabled: true
@@ -85,6 +89,7 @@ controlPlane:
     trustedProxies: []
     rolesSecret: ""  # DEFNEX_UI_ROLES. Defaults to passwordSecret for local login
     passwordSecret: ""  # defaults to <release fullname>-ui-login for local auth
+    oidcCaSecret: ""  # Optional private trust bundle, key ca.crt, UI only
     oidcSecret: ""  # UI-only OIDC settings and subject roles, see docs/enterprise-controls.md
     ldapUrl: ""
     ldapBindDnTemplate: ""
@@ -153,6 +158,8 @@ secrets:
 # Each enabled job in workspace.jobs runs in its own independent Pod!
 workspace:
   rawToml: ""
+  # UI-only extra connection references, including credentials used by rawToml.
+  secretKeys: []
   databases:
     oracle-prod:
       engine: oracle

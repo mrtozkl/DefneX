@@ -23,7 +23,13 @@ The history test installs pg_walinspect only in the disposable cluster. It accep
 
 Use any combination of the following flags. Test services publish loopback ports only. Some Kafka and MongoDB fixtures allow unauthenticated access. MongoDB tests also create a temporary user and exercise a URI with rotating credentials. Use a trusted test machine.
 
-The Kafka checks require OpenSSL 1.1.1 or newer on the host. Set `DEFNEX_TEST_OPENSSL` to the executable if needed. The runner also checks the default Git for Windows installation. A separate broker requires both a client certificate and SASL/PLAIN. The test generates a disposable CA, checks rejection of a missing certificate and an incorrect password, then restarts the client with a replacement certificate and verifies delivery of both records.
+The Kafka checks require OpenSSL 1.1.1 or newer on the host. Set `DEFNEX_TEST_OPENSSL` to the executable if needed. The runner also checks the default Git for Windows installation. Two brokers require both a client certificate and SASL/PLAIN. The test rejects a missing certificate and an incorrect password, changes partition leaders and rotates server and client certificates. It verifies three records across new client processes. Test long-lived reconnections separately in your cluster.
+
+The Linux CI job also runs the following checks from the repository root with the debug binary built.
+
+- `node scripts/check-oidc.cjs target/debug/defnex` uses a temporary HTTPS issuer, a proxy and the real console. It checks issuer trust, MFA, assigned roles, single-use callbacks and logout.
+- `DEFNEX_TEST_COUCHBASE=1 python3 -B scripts/check-couchbase-target.py` creates a temporary Couchbase node on loopback port 11210 and checks that a partial write stops delivery.
+- With a disposable Compose S3 service on loopback port 19000, the `postgres:16-alpine` image and PostgreSQL 16 tools installed, run `DEFNEX_TEST_METADATA=1 DEFNEX_TEST_S3_ENDPOINT=127.0.0.1:19000 python3 -B scripts/check-disaster-recovery.py target/debug/defnex`. The [recovery drill](metadata-backup.md#rehearse-loss-of-the-management-server) uses its own database containers and bucket. Discard the temporary S3 volume after testing.
 
 | Flag | Coverage |
 | --- | --- |

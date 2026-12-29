@@ -95,7 +95,11 @@ impl Provider {
             "DEFNEX_OIDC_CLIENT_SECRET",
             "DEFNEX_OIDC_REDIRECT_URI",
         ];
-        if !keys.iter().any(|k| std::env::var_os(k).is_some()) && !access.has_oidc_roles() {
+        let ca_file = std::env::var_os("DEFNEX_OIDC_CA_FILE");
+        if ca_file.is_none()
+            && !keys.iter().any(|k| std::env::var_os(k).is_some())
+            && !access.has_oidc_roles()
+        {
             return Ok(None);
         }
         let [issuer, id, secret, redirect] = keys.map(|k| std::env::var(k).unwrap_or_default());
@@ -110,12 +114,23 @@ impl Provider {
             return Err(ReplicatorError::config("OIDC requires authentication, explicit oidc:subject roles, HTTPS issuer, client ID and secret, and an HTTPS /api/auth/oidc/callback URI"));
         }
         let unavailable = || ReplicatorError::config("cannot verify OIDC discovery settings");
-        let client = reqwest::Client::builder()
+        let mut builder = reqwest::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(10))
-            .build()
-            .map_err(|_| unavailable())?;
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(10));
+        if let Some(path) = ca_file {
+            let invalid = || {
+                ReplicatorError::config("DEFNEX_OIDC_CA_FILE must contain trusted PEM certificates")
+            };
+            let bytes = std::fs::read(path).map_err(|_| invalid())?;
+            let certs = reqwest::Certificate::from_pem_bundle(&bytes).map_err(|_| invalid())?;
+            if certs.is_empty() {
+                return Err(invalid());
+            }
+            builder = builder.tls_certs_only(certs);
+        }
+        let client = builder.build().map_err(|_| unavailable())?;
         let config: Discovery = fetch(client.get(format!(
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')

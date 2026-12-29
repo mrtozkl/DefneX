@@ -7,6 +7,7 @@ import re
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess as sp
 import sys
 import tempfile
@@ -63,12 +64,14 @@ def certificates(path):
         "/CN=fixture-ca",
         "-addext",
         "basicConstraints=critical,CA:TRUE",
+        "-addext",
+        "keyUsage=critical,keyCertSign,cRLSign",
         "-keyout",
         "ca.key",
         "-out",
         "ca.crt",
     )
-    for name in ["server", "first", "second"]:
+    for name in ["server", "renewed", "first", "second"]:
         create(
             "req",
             "-new",
@@ -82,7 +85,7 @@ def certificates(path):
             "-out",
             name + ".csr",
         )
-        role = "serverAuth\nsubjectAltName=IP:127.0.0.1" if name == "server" else "clientAuth"
+        role = "serverAuth\nsubjectAltName=IP:127.0.0.1" if name in ("server", "renewed") else "clientAuth"
         (path / "extensions").write_text("basicConstraints=CA:FALSE\nextendedKeyUsage=" + role + "\n")
         create(
             "x509",
@@ -101,26 +104,39 @@ def certificates(path):
             "-out",
             name + ".crt",
         )
-    (path / "server.pem").write_bytes(
-        (path / "server.key").read_bytes() + (path / "server.crt").read_bytes()
-    )
+    for name in ("server", "renewed"):
+        (path / (name + ".pem")).write_bytes(
+            (path / (name + ".key")).read_bytes() + (path / (name + ".crt")).read_bytes()
+        )
 
 
 def exercise(tmp):
     certificates(tmp)
     endpoint = docker("port", pg, "5432/tcp")
     assert re.fullmatch(r"127\.0\.0\.1:[0-9]+", endpoint)
-    with socket.socket() as port:
-        port.bind(("127.0.0.1", 0))
-        address = f"127.0.0.1:{port.getsockname()[1]}"
-    props = f"""node.id=1
-process.roles=broker,controller
-listeners=AUTH://:9092,CONTROLLER://localhost:9093,INTERNAL://localhost:9094
-advertised.listeners=AUTH://{address},INTERNAL://localhost:9094
+    image = "apache/kafka:3.9.1"
+    cluster = docker("run", "--rm", "--network", "none", "--entrypoint",
+                     "/opt/kafka/bin/kafka-storage.sh", image, "random-uuid").splitlines()[-1]
+    assert re.fullmatch("[a-zA-Z0-9_-]{22}", cluster)
+    network = "defnex-auth-" + secrets.token_hex(8)
+    addresses, nodes = [], []
+
+    def broker(node):
+        with socket.socket() as port:
+            port.bind(("127.0.0.1", 0))
+            address = f"127.0.0.1:{port.getsockname()[1]}"
+        addresses.append(address)
+        roles = "broker,controller" if node == 1 else "broker"
+        control = ",CONTROLLER://:9093" if node == 1 else ""
+        props = f"""node.id={node}
+process.roles={roles}
+listeners=AUTH://:9092,INTERNAL://:9094{control}
+advertised.listeners=AUTH://{address},INTERNAL://broker-{node}:9094
 listener.security.protocol.map=AUTH:SASL_SSL,CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT
 controller.listener.names=CONTROLLER
 inter.broker.listener.name=INTERNAL
-controller.quorum.voters=1@localhost:9093
+controller.quorum.voters=1@broker-1:9093
+auto.create.topics.enable=false
 log.dirs=/tmp/fixture-kraft
 offsets.topic.replication.factor=1
 ssl.keystore.type=PEM
@@ -131,38 +147,59 @@ listener.name.auth.ssl.client.auth=required
 sasl.enabled.mechanisms=PLAIN
 listener.name.auth.plain.sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required user_worker="{password}";
 """
-    (tmp / "fixture.properties").write_text(props)
-    container = docker(
-        "create",
-        "-p",
-        address + ":9092",
-        "--entrypoint",
-        "/bin/bash",
-        "apache/kafka:3.9.1",
-        "-ec",
-        "cd /opt/kafka/bin && ./kafka-storage.sh format -t $(./kafka-storage.sh random-uuid) -c /tmp/fixture.properties && exec ./kafka-server-start.sh /tmp/fixture.properties",
-    )
-    try:
+        (tmp / "fixture.properties").write_text(props)
+        cid = docker("create", "--network", network, "--network-alias", f"broker-{node}",
+                     "-p", address + ":9092", "-e", "KAFKA_HEAP_OPTS=-Xms192m -Xmx384m",
+                     "--entrypoint", "/bin/bash", image, "-ec",
+                     "cd /opt/kafka/bin && { test -f /tmp/fixture-kraft/meta.properties || "
+                     f"./kafka-storage.sh format -t {cluster} -c /tmp/fixture.properties; "
+                     "} && exec ./kafka-server-start.sh /tmp/fixture.properties")
+        assert re.fullmatch("[0-9a-f]{64}", cid)
+        nodes.append(cid)
         for filename in ["server.pem", "ca.crt", "fixture.properties"]:
-            docker("cp", str(tmp / filename), container + ":/tmp/" + filename)
-        docker("start", container)
-        for _ in range(90):
-            logs = docker("logs", container)
-            if "Kafka Server started" in logs:
-                break
-            if docker("inspect", "-f", "{{.State.Running}}", container) != "true":
-                raise RuntimeError(logs[-800:].replace(password, "***"))
+            docker("cp", str(tmp / filename), cid + ":/tmp/" + filename)
+        docker("start", cid)
+        return cid
+
+    def wait_tls(node, cert):
+        context = ssl.create_default_context(cafile=str(tmp / "ca.crt"))
+        context.load_cert_chain(str(tmp / "first.crt"), str(tmp / "first.key"))
+        expected = ssl.PEM_cert_to_DER_cert((tmp / (cert + ".crt")).read_text())
+        for _ in range(60):
+            if docker("inspect", "-f", "{{.State.Running}}", nodes[node]) != "true":
+                raise RuntimeError(docker("logs", nodes[node])[-600:].replace(password, "***"))
+            try:
+                with socket.create_connection(("127.0.0.1", int(addresses[node].split(":")[1])), 3) as raw:
+                    with context.wrap_socket(raw, server_hostname="127.0.0.1") as stream:
+                        assert stream.getpeercert(binary_form=True) == expected
+                        return
+            except ssl.SSLCertVerificationError:
+                raise
+            except OSError as exc:
+                last = str(exc)
+                time.sleep(1)
+        tail = docker("logs", "--tail", "8", nodes[node]).replace(password, "***")
+        raise TimeoutError(f"Broker {node+1} TLS listener unavailable ({last}): {tail[-700:]}")
+
+    def wait_leader(leader, both=True):
+        for _ in range(12):
+            info = docker(*tools, "--describe", "--topic", "secure")
+            match = re.search(r"Leader:\s*(\d+)\s+Replicas:\s*2,1\s+Isr:\s*([\d,]+)", info)
+            if match and (not leader or match[1] == str(leader)):
+                if not both or set(match[2].split(",")) == {"1", "2"}:
+                    return
             time.sleep(1)
-        else:
-            raise TimeoutError("Kafka broker did not start")
-        tools = [
-            "exec",
-            container,
-            "/opt/kafka/bin/kafka-topics.sh",
-            "--bootstrap-server",
-            "localhost:9094",
-        ]
-        docker(*tools, "--create", "--topic", "secure", "--replication-factor", "1", "--partitions", "1")
+        raise AssertionError("Unexpected partition state: " + info[-350:])
+
+    docker("network", "create", network)
+    try:
+        container = broker(1)
+        alternate = broker(2)
+        wait_tls(0, "server")
+        wait_tls(1, "server")
+        tools = ["exec", container, "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9094"]
+        docker(*tools, "--create", "--topic", "secure", "--replica-assignment", "2:1")
+        wait_leader(2)
         sql(
             """CREATE TABLE secure_in(id int PRIMARY KEY);
 CREATE PUBLICATION secure_pub FOR TABLE secure_in;
@@ -190,7 +227,7 @@ publication_name="secure_pub"
 slot_name="secure_slot"
 [target]
 engine="kafka"
-brokers=["{address}"]
+brokers={json.dumps(addresses)}
 topic="secure"
 sasl_username="worker"
 sasl_password="${{BROKER_PASSWORD}}"
@@ -225,13 +262,30 @@ key_columns=["id"]
             if not expected:
                 assert b"Kafka connect" in result.stderr + result.stdout
                 reason = "Invalid username or password" if name else "SSL handshake failed"
-                assert reason in docker("logs", container), f"Expected broker to reject login ({reason})"
+                assert any(reason in docker("logs", cid) for cid in nodes), f"Expected broker to reject login ({reason})"
 
         deliver("first", password, True)
         sql("INSERT INTO secure_in VALUES(2)")
         deliver("", password, False)
         deliver("first", secrets.token_hex(24), False)
+        # Stop only the preferred leader. Deliver with the other broker,
+        # then force a real reconnect using a new leaf under the same CA.
+        docker("stop", "-t", "20", alternate)
+        wait_leader(1, both=False)
         deliver("second", password, True)
+        docker("cp", str(tmp / "renewed.pem"), alternate + ":/tmp/server.pem")
+        docker("start", alternate)
+        wait_tls(1, "renewed")
+        wait_leader(None)
+        docker("exec", container, "/opt/kafka/bin/kafka-leader-election.sh",
+               "--bootstrap-server", "localhost:9094", "--election-type", "preferred",
+               "--topic", "secure", "--partition", "0")
+        wait_leader(2)
+        sql("INSERT INTO secure_in VALUES(3)")
+        deliver("second", password, True)
+        offsets = docker("exec", container, "/opt/kafka/bin/kafka-get-offsets.sh",
+                         "--bootstrap-server", "localhost:9094", "--topic", "secure")
+        assert "secure:0:3" in offsets.splitlines(), offsets
         records = docker(
             "exec",
             container,
@@ -242,16 +296,18 @@ key_columns=["id"]
             "secure",
             "--from-beginning",
             "--max-messages",
-            "2",
+            "3",
             "--timeout-ms",
             "15000",
         )
-        assert [int(json.loads(line)["id"]) for line in records.splitlines()] == [1, 2]
+        assert [int(json.loads(line)["id"]) for line in records.splitlines()] == [1, 2, 3]
         print(
-            "Kafka TLS, mTLS, SASL/PLAIN, failed authentication and client certificate replacement passed"
+            "Two Kafka brokers, mTLS, SASL/PLAIN, failed authentication, leader change and certificate rotation passed"
         )
     finally:
-        docker("rm", "-fv", container)
+        if nodes:
+            docker("rm", "-fv", *reversed(nodes))
+        docker("network", "rm", network)
 
 
 with tempfile.TemporaryDirectory() as directory:

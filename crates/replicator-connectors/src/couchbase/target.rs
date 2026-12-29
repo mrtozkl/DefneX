@@ -290,7 +290,16 @@ impl TargetWriter for CouchbaseTargetWriter {
         }
 
         while let Some(res) = in_flight.next().await {
-            let (u, d, count) = res?;
+            let (u, d, count) = match res {
+                Ok(result) => result,
+                Err(err) => {
+                    // Stop scheduling chains. Let already dispatched writes settle
+                    // before releasing the worker's ownership of the checkpoint.
+                    let partial = outcome.applied_events != 0 || !in_flight.is_empty();
+                    while in_flight.next().await.is_some() {}
+                    return Err(write_error(err, partial));
+                }
+            };
             outcome.upserts += u;
             outcome.deletes += d;
             outcome.applied_events += count;
@@ -310,7 +319,17 @@ impl CouchbaseTargetWriter {
         let mut dels = 0usize;
         let mut count = 0usize;
         for rec in chain {
-            let (u, d) = self.apply_single_record(rec).await?;
+            let multiple = matches!(
+                &rec.op,
+                MappedChangeOp::Update {
+                    is_partial_diff: true,
+                    ..
+                }
+            );
+            let (u, d) = self
+                .apply_single_record(rec)
+                .await
+                .map_err(|err| write_error(err, count != 0 || multiple))?;
             ups += u;
             dels += d;
             count += 1;
@@ -363,18 +382,41 @@ fn collect_subdoc_upserts(
     }
 }
 
-fn map_cb_error(context: &str, err: CbError) -> ReplicatorError {
-    let is_transient = matches!(
-        err.kind(),
-        CbErrorKind::TemporaryFailure
-            | CbErrorKind::ServerTimeout
+fn write_error(err: ReplicatorError, partial: bool) -> ReplicatorError {
+    if partial && err.kind() != replicator_core::ErrorKind::Checkpoint {
+        ReplicatorError::checkpoint(
+            "Couchbase batch may be partially applied. Verify documents before resuming",
+        )
+        .with_source(err)
+    } else {
+        err
+    }
+}
+
+fn ambiguous(kind: &CbErrorKind) -> bool {
+    matches!(
+        kind,
+        CbErrorKind::ServerTimeout
             | CbErrorKind::DurabilityWriteInProgress
             | CbErrorKind::DurableWriteRecommitInProgress
             | CbErrorKind::DurabilityAmbiguous
-            | CbErrorKind::RateLimitedFailure
             | CbErrorKind::RequestCanceled
-            | CbErrorKind::DocumentLocked
             | CbErrorKind::OtherFailure(_)
+    )
+}
+
+fn map_cb_error(context: &str, err: CbError) -> ReplicatorError {
+    if ambiguous(err.kind()) {
+        return ReplicatorError::checkpoint(format!(
+            "Couchbase {context} outcome unknown. Verify the destination before resuming"
+        ))
+        .with_source(err);
+    }
+    let is_transient = matches!(
+        err.kind(),
+        CbErrorKind::TemporaryFailure
+            | CbErrorKind::RateLimitedFailure
+            | CbErrorKind::DocumentLocked
     );
     if is_transient {
         ReplicatorError::transient(format!("couchbase {context}: {err}")).with_source(err)
@@ -390,6 +432,26 @@ mod tests {
     use couchbase::subdoc::mutate_in_specs::MutateInOpType;
 
     use super::*;
+
+    #[test]
+    fn a_partially_written_chain_or_ambiguous_mutation_must_not_be_replayed() {
+        use replicator_core::ErrorKind;
+        for kind in [
+            CbErrorKind::DurabilityAmbiguous,
+            CbErrorKind::RequestCanceled,
+            CbErrorKind::ServerTimeout,
+        ] {
+            assert!(ambiguous(&kind));
+        }
+        assert!(!ambiguous(&CbErrorKind::RateLimitedFailure));
+        let busy = || ReplicatorError::transient("busy");
+        assert_eq!(write_error(busy(), false).kind(), ErrorKind::Transient);
+        assert_eq!(write_error(busy(), true).kind(), ErrorKind::Checkpoint);
+        assert_eq!(
+            write_error(ReplicatorError::fatal("invalid"), true).kind(),
+            ErrorKind::Checkpoint
+        );
+    }
 
     #[test]
     fn partial_update_specs_separate_upserts_and_removes() {
@@ -421,5 +483,72 @@ mod tests {
         assert!(removes.iter().all(|s| s.op == MutateInOpType::Remove));
         assert_eq!(removes[0].path, "legacy");
         assert_eq!(removes[1].path, "profile.old_zip");
+    }
+    #[tokio::test]
+    #[ignore = "requires the disposable Couchbase bucket on loopback"]
+    async fn live_couchbase_partial_chain() {
+        use replicator_core::{EntityRef, MappingDirection, RecordKey, SourcePosition};
+        let password = std::env::var("DEFNEX_TEST_CB_PASSWORD").unwrap();
+        let writer = CouchbaseTargetWriter::connect(CouchbaseTargetConfig {
+            connection_string: "couchbase://127.0.0.1".into(),
+            bucket: "items".into(),
+            username: "Administrator".into(),
+            password,
+            scope: Some("_default".into()),
+            collection: Some("_default".into()),
+            max_concurrency: 2,
+            tls: Default::default(),
+        })
+        .await
+        .unwrap();
+        let position = SourcePosition::PostgresLsn {
+            commit_lsn: 10,
+            op_seq_in_tx: 0,
+            slot: "test".into(),
+        };
+        let document_id = format!("partial-{}", chrono::Utc::now().timestamp_micros());
+        let insert = MappedRecord {
+            direction: MappingDirection::R2D,
+            target_entity: EntityRef::new(Some("_default"), "_default"),
+            key: RecordKey::from_fields(BTreeMap::from([("id".into(), CanonicalValue::Int64(10))])),
+            key_columns: vec!["id".into()],
+            document_id: document_id.clone(),
+            op: MappedChangeOp::Insert {
+                after: BTreeMap::from([("owner".into(), CanonicalValue::String("first".into()))]),
+            },
+            position: position.clone(),
+            event_time_micros: None,
+        };
+        let mut update = insert.clone();
+        // A nested field cannot be created below the scalar already committed by insert.
+        update.op = MappedChangeOp::Update {
+            before: None,
+            after: BTreeMap::from([(
+                "owner".into(),
+                CanonicalValue::Document(BTreeMap::from([(
+                    "child".into(),
+                    CanonicalValue::Int64(1),
+                )])),
+            )]),
+            unset_fields: vec![],
+            is_partial_diff: true,
+        };
+        let batch = MappedBatch {
+            batch_seq: 1,
+            records: vec![insert, update],
+            high_watermark: position,
+            byte_size_estimate: 32,
+        };
+        let result = writer.apply_batch(&batch).await.unwrap_err();
+        assert_eq!(result.kind(), replicator_core::ErrorKind::Checkpoint);
+        let coll = writer.bucket.scope("_default").collection("_default");
+        let doc = coll
+            .get(&document_id, None)
+            .await
+            .unwrap()
+            .content_as::<serde_json::Value>()
+            .unwrap();
+        assert_eq!(doc, serde_json::json!({"owner":"first"}));
+        coll.remove(&document_id, None).await.unwrap();
     }
 }

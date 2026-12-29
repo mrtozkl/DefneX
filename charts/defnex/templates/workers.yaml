@@ -84,34 +84,10 @@ spec:
             - "--metrics-bind"
             - "0.0.0.0:{{ $root.Values.prometheus.metricsPort }}"
           env:
-            {{- $keys := dict }}
-            {{- if $root.Values.workspace.rawToml }}
-            {{- if not (hasKey $job "secretKeys") }}
+            {{- if and $root.Values.workspace.rawToml (not (hasKey $job "secretKeys")) }}
             {{- fail "workspace.rawToml requires an explicit secretKeys list per worker (use [] if none)" }}
             {{- end }}
-            {{- else }}
-            {{- range $id := list $job.source_db_id $job.target_db_id }}
-            {{- $db := get $root.Values.workspace.databases ($id | default "") | default dict }}
-            {{- range $field := list "password" "uri" "connection_string" "access_key_id" "secret_access_key" "polaris_client_id" "polaris_client_secret" }}
-            {{- range $ref := regexFindAll `\$\{[a-zA-Z_][a-zA-Z0-9_]*\}` (get $db $field | default "") -1 }}
-            {{- $_ := set $keys (trimSuffix "}" (trimPrefix "${" $ref)) true }}
-            {{- end }}
-            {{- end }}
-            {{- end }}
-            {{- end }}
-            {{- range $key := $job.secretKeys }}
-            {{- $_ := set $keys $key true }}
-            {{- end }}
-            {{- range $key := keys $keys | sortAlpha }}
-            {{- if or (not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" $key)) (and (hasPrefix "DEFNEX_" $key) (not (hasPrefix "DEFNEX_DB_" $key))) }}
-            {{- fail "Worker secretKeys must be connection credentials, not control plane settings" }}
-            {{- end }}
-            - name: {{ $key | quote }}
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "defnex.secretName" $root | quote }}
-                  key: {{ $key | quote }}
-            {{- end }}
+            {{- include "defnex.connectionEnv" (dict "root" $root "ids" (list $job.source_db_id $job.target_db_id) "extra" $job.secretKeys) | nindent 12 }}
             {{- include "defnex.pgRefreshEnv" $root | nindent 12 }}
             {{- if $creds }}
             {{- include "defnex.credentialEnv" (dict "root" $root "name" $creds) | nindent 12 }}

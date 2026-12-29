@@ -93,6 +93,7 @@ jobs:
             -- --ignored --exact --color never | tee "$RUNNER_TEMP/metadata.log"
           grep -Fx 'test metadata::tests::live_metadata_postgres ... ok' "$RUNNER_TEMP/metadata.log"
           cargo build --locked -p replicator-cli --bin defnex
+          node scripts/check-oidc.cjs target/debug/defnex
           python3 -B scripts/check-metadata-tls.py target/debug/defnex
           python3 -B scripts/check-pg-transactions.py "$pg" target/debug/defnex
           python3 -B scripts/check-snapshot-copy.py "$pg" target/debug/defnex
@@ -110,6 +111,11 @@ jobs:
           fi
           DEFNEX_PG_BIN=/usr/lib/postgresql/16/bin DEFNEX_TEST_S3_ENDPOINT=127.0.0.1:19000 \
             python3 -B scripts/check-metadata-backup.py "$pg" target/debug/defnex
+          DEFNEX_PG_BIN=/usr/lib/postgresql/16/bin DEFNEX_TEST_S3_ENDPOINT=127.0.0.1:19000 \
+            python3 -B scripts/check-disaster-recovery.py target/debug/defnex
+      - name: Check Couchbase partial delivery
+        if: runner.os == 'Linux'
+        run: DEFNEX_TEST_COUCHBASE=1 python3 -B scripts/check-couchbase-target.py
       - name: Verify Kafka partition assignment and resume
         if: runner.os == 'Linux'
         shell: bash
@@ -123,7 +129,7 @@ jobs:
             -e KAFKA_ADVERTISED_LISTENERS=PLAINTEXT://127.0.0.1:19092 \
             -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
             -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT \
-            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+            -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 -e KAFKA_AUTO_CREATE_TOPICS_ENABLE=false \
             apache/kafka@sha256:4ceccc577f03f51f6af8dbfda55194d0d892f4fa7913ffbded567ce3895622ed)
           trap 'docker stop -t 5 "$broker" >/dev/null' EXIT
           for i in {1..60}; do
@@ -133,6 +139,9 @@ jobs:
           cargo test -p replicator-connectors --locked --lib kafka::source::tests::kafka_live_snapshot_and_resume \
             -- --exact --ignored --color never | tee "$RUNNER_TEMP/kafka.log"
           grep -Fx 'test kafka::source::tests::kafka_live_snapshot_and_resume ... ok' "$RUNNER_TEMP/kafka.log"
+          cargo test -p replicator-connectors --locked --lib kafka::target::tests::kafka_live_producer_checks_topics_before_sending \
+            -- --exact --ignored --color never | tee "$RUNNER_TEMP/producer.log"
+          grep -Fx 'test kafka::target::tests::kafka_live_producer_checks_topics_before_sending ... ok' "$RUNNER_TEMP/producer.log"
       - name: Verify Parquet restart against disposable S3 storage
         if: runner.os == 'Linux'
         shell: bash
@@ -191,6 +200,8 @@ jobs:
         shell: bash
         run: |
           helm template defnex charts/defnex --set ingress.enabled=true \
+            --set 'controlPlane.networkPolicy.allowedClients[0].namespace=gateway' \
+            --set 'controlPlane.networkPolicy.allowedClients[0].podLabels.app=ingress' \
             --set controlPlane.service.port=8088 --set existingSecret=example \
             --set prometheus.serviceMonitor.enabled=true --show-only templates/ingress.yaml > ingress.yaml
           grep -F 'name: defnex-ui' ingress.yaml

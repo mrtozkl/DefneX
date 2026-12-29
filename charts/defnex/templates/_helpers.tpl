@@ -99,3 +99,37 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 - name: DEFNEX_AWS_AGENT_TOKEN_FILE
   value: /etc/defnex/providers/aws-agent-token
 {{- end -}}
+
+{{/* Share the connection key selection between UI and worker pods.
+     Do not let unrelated keys in an external Secret configure the process. */}}
+{{- define "defnex.connectionEnv" -}}
+{{- $root := .root -}}
+{{- $keys := dict -}}
+{{- if not $root.Values.workspace.rawToml -}}
+{{- range $id := .ids -}}
+{{- $db := get $root.Values.workspace.databases ($id | default "") | default dict -}}
+{{- range $field := list "password" "uri" "connection_string" "access_key_id" "secret_access_key" "polaris_client_id" "polaris_client_secret" -}}
+{{- $value := get $db $field | default "" -}}
+{{- if and $value (has $field (list "password" "access_key_id" "secret_access_key" "polaris_client_secret" "uri" "connection_string")) (not (regexMatch `^\$\{[a-zA-Z_][a-zA-Z0-9_]*\}$` $value)) -}}
+{{- fail (printf "Store %s.%s in a Secret and use a whole-field credential reference" $id $field) -}}
+{{- end -}}
+{{- range $ref := regexFindAll `\$\{[a-zA-Z_][a-zA-Z0-9_]*\}` $value -1 -}}
+{{- $_ := set $keys (trimSuffix "}" (trimPrefix "${" $ref)) true -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- range $key := .extra -}}
+{{- $_ := set $keys $key true -}}
+{{- end -}}
+{{- range $key := keys $keys | sortAlpha }}
+{{- if or (not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" $key)) (and (hasPrefix "DEFNEX_" $key) (not (hasPrefix "DEFNEX_DB_" $key))) (hasPrefix "LD_" $key) (has $key (list "PATH" "HOME" "HTTP_PROXY" "HTTPS_PROXY" "ALL_PROXY" "SSL_CERT_FILE" "SSL_CERT_DIR")) }}
+{{- fail "Only connection credentials are allowed in workspace secretKeys" }}
+{{- end }}
+- name: {{ $key | quote }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "defnex.secretName" $root | quote }}
+      key: {{ $key | quote }}
+{{- end -}}
+{{- end -}}

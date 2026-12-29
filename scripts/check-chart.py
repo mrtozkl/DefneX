@@ -20,6 +20,21 @@ def config(manifests):
 alerts = "prometheus.alerts.enabled=true"
 sla = "prometheus.alerts.sla.enabled=true"
 installed = render()
+assert "kind: NetworkPolicy" in installed and "ingress: []" in installed
+assert "kind: NetworkPolicy" not in render("controlPlane.enabled=false")
+clients = "controlPlane.networkPolicy.allowedClients[0]"
+exposed = render("ingress.enabled=true", clients+".namespace=gateway", clients+".podLabels.app=proxy",
+                 "controlPlane.service.port=8088", "workspace.secretKeys[0]=UI_DATABASE_PASSWORD")
+policy = exposed.split("kind: NetworkPolicy", 1)[1].split("---", 1)[0]
+assert "component: control-plane" in policy and "port: 8080" in policy
+assert 'kubernetes.io/metadata.name: "gateway"' in policy and 'app: proxy' in policy
+assert policy.count("- namespaceSelector:") == 1 and "\n          podSelector:" in policy
+assert "envFrom:" not in exposed
+for doc in exposed.split("\n---"):
+    if "kind: Deployment" in doc:
+        assert ("UI_DATABASE_PASSWORD" in doc) == ("name: defnex-ui\n" in doc)
+        assert "DEFNEX_DB_ORACLE_PROD_PASSWORD" in doc
+
 guarded = config(render("workspace.jobs[0].job_id=guarded", "workspace.jobs[0].source_db_id=pg-source",
                         "workspace.jobs[0].target_db_id=analytics", "workspace.jobs[0].checkpoint_path=guard.json",
                         "workspace.jobs[0].engine.delivery_guard=true", "workspace.jobs[0].engine.catalog_guard=true",
@@ -49,7 +64,10 @@ assert copy_engine["snapshot_chunk_rows"] == 1000 and copy_engine["snapshot_para
 assert copy_engine["snapshot_max_bytes"] == 8589934592 and copy_engine["max_events_per_second"] == 250
 assert config(atomic)["jobs"][0]["engine"]["transaction_receipts"]
 assert config(atomic)["jobs"][0]["engine"]["target_fencing"]
-oidc = render("controlPlane.auth.enabled=true", "controlPlane.auth.oidcSecret=console-oidc")
+oidc = render("controlPlane.auth.enabled=true", "controlPlane.auth.oidcSecret=console-oidc",
+              "controlPlane.auth.oidcCaSecret=identity-trust")
+assert oidc.count('name: DEFNEX_OIDC_CA_FILE') == 1 and oidc.count('secretName: "identity-trust"') == 1
+assert not any("identity-trust" in d and "component: worker" in d for d in oidc.split("\n---"))
 assert oidc.count("name: DEFNEX_OIDC_CLIENT_SECRET") == 1
 assert oidc.count('name: "console-oidc"') == 5 and "DEFNEX_OIDC_" not in installed
 assert atomic.count("name: DEFNEX_DLQ_KEY") == 2 and "DEFNEX_DLQ_KEY" not in installed
@@ -197,6 +215,14 @@ for doc in secured.split("\n---"):
     assert ("ui-bindings" in doc) == ui and ("job-bindings" in doc) == worker
     assert ("mountPath: /etc/defnex/providers" in doc) == (ui or worker)
 for values, reason in [
+    (["controlPlane.auth.oidcCaSecret=trust"], "oidcCaSecret requires oidcSecret"),
+    (["ingress.enabled=true"], "networkPolicy.allowedClients"),
+    ([clients+".namespace=gateway"], "nonempty podLabels"),
+    ([clients+".podLabels.app=gateway"], "requires a namespace"),
+    (["workspace.secretKeys[0]=DEFNEX_UI_ROLES"], "Only connection credentials"),
+    (["workspace.databases.oracle-prod.password=plaintext"], "whole-field credential reference"),
+    (["workspace.databases.oracle-prod.connection_string=inline"], "whole-field credential reference"),
+
     ([sla], "SLA rules require prometheus.alerts.enabled"),
     ([alerts, sla, "prometheus.alerts.sla.targetRatio=1.01"], "SLA ratios must be"),
     ([alerts, sla, "prometheus.alerts.sla.queueFillRatio=0"], "SLA ratios must be"),
