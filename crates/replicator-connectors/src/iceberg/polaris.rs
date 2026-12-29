@@ -391,14 +391,14 @@ pub fn build_commit_table_request(
     added_records: usize,
     timestamp_ms: i64,
 ) -> Value {
-    let mut requirements = Vec::new();
-    if let Some(parent_id) = parent_snapshot_id {
-        requirements.push(json!({
-            "type": "assert-ref-snapshot-id",
-            "ref": "main",
-            "snapshot-id": parent_id,
-        }));
-    }
+    // Polaris reports -1 for an empty table. Require that the branch is
+    // still absent on the first commit, so a concurrent creator cannot be lost.
+    let parent_snapshot_id = parent_snapshot_id.filter(|id| *id != -1);
+    let requirements = [json!({
+        "type": "assert-ref-snapshot-id",
+        "ref": "main",
+        "snapshot-id": parent_snapshot_id,
+    })];
 
     let mut snapshot = json!({
         "snapshot-id": snapshot_id,
@@ -440,7 +440,8 @@ fn extract_table_info(body: &Value) -> IcebergTableInfo {
     let current_snapshot_id = body
         .get("metadata")
         .and_then(|m| m.get("current-snapshot-id"))
-        .and_then(|v| v.as_i64());
+        .and_then(|v| v.as_i64())
+        .filter(|id| *id != -1);
     IcebergTableInfo {
         location,
         current_snapshot_id,
@@ -450,6 +451,22 @@ fn extract_table_info(body: &Value) -> IcebergTableInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn first_snapshot_requires_an_absent_main_reference() {
+        for initial in [json!(-1), Value::Null] {
+            let info = extract_table_info(&json!({"metadata":{"current-snapshot-id": initial}}));
+            assert_eq!(info.current_snapshot_id, None);
+            let commit = build_commit_table_request(12, info.current_snapshot_id, "s3://b/m", 1, 1);
+            assert_eq!(
+                commit["requirements"],
+                json!([{"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":null}])
+            );
+            assert!(commit["updates"][0]["snapshot"]
+                .get("parent-snapshot-id")
+                .is_none());
+        }
+    }
 
     #[test]
     fn polaris_create_and_commit_payloads_follow_iceberg_rest_spec() {

@@ -26,6 +26,17 @@ base.update(DEFNEX_BACKUP_S3_ENDPOINT="http://" + s3, DEFNEX_BACKUP_S3_ALLOW_HTT
             DEFNEX_BACKUP_S3_SECRET_ACCESS_KEY=secrets.token_hex(24))
 
 
+minio = os.getenv("DEFNEX_TEST_MINIO") == "1"
+if minio:
+    bucket = os.environ["DEFNEX_TEST_BUCKET"]
+    assert re.fullmatch(r"dr-[a-f0-9]{24}", bucket)
+    base.pop("DEFNEX_BACKUP_S3_ALLOW_HTTP")
+    base.update(DEFNEX_BACKUP_S3_ENDPOINT="https://" + s3, DEFNEX_BACKUP_S3_BUCKET=bucket,
+                DEFNEX_BACKUP_S3_CA_FILE=os.environ["DEFNEX_TEST_CA"],
+                DEFNEX_BACKUP_S3_ACCESS_KEY_ID=os.environ["DEFNEX_TEST_WRITER"],
+                DEFNEX_BACKUP_S3_SECRET_ACCESS_KEY=os.environ["DEFNEX_TEST_WRITER_SECRET"])
+
+
 def docker(*args, env=None, data=None):
     return subprocess.check_output(["docker", *args], env=env, input=data,
                                    text=True, timeout=60).strip()
@@ -78,12 +89,13 @@ def read_holds(env):
     return cleanup["version"], sorted(row["case_ref"] for row in cleanup["holds"])
 
 
-conn = http.client.HTTPConnection(s3, timeout=15)
-try:
-    conn.request("PUT", "/" + bucket, body=b"")
-    assert conn.getresponse().status in (200, 201, 204)
-finally:
-    conn.close()
+if not minio:
+    conn = http.client.HTTPConnection(s3, timeout=15)
+    try:
+        conn.request("PUT", "/" + bucket, body=b"")
+        assert conn.getresponse().status in (200, 201, 204)
+    finally:
+        conn.close()
 
 cursor = Path("crates/replicator-cli/tests/fixtures/orders-v1.json").read_text().strip()
 with server() as (primary, writer):
@@ -94,6 +106,14 @@ with server() as (primary, writer):
         UPDATE defnex.governance_policy SET dual_approval=true,required_masks=ARRAY['email'];
         INSERT INTO defnex.pending_approvals(operation,resource,revision,requested_by)
         VALUES ('reset','orders','old','local:reviewer');""")
+    if minio:
+        sql(primary, """INSERT INTO defnex.audit_events(payload)
+            SELECT json_build_object('type','defnex.audit','action','dr-canary','item',n,
+              'sample',gen_random_uuid())::text FROM generate_series(1,25000) n""")
+        canaries = """SELECT count(*),md5(string_agg(payload, ',' ORDER BY payload))
+                       FROM defnex.audit_events WHERE payload LIKE '%dr-canary%'"""
+        expected = sql(primary, canaries)
+        assert expected.startswith("25000|")
     # Conservative upper bound includes the first marker's round trip.
     last_point = time.monotonic()
     hold(writer, 1, "DR-001")
@@ -105,6 +125,9 @@ with server() as (primary, writer):
     # Exiting this context destroys only the test's source instance and volume.
 
 with server() as (replacement, recovery):
+    if minio:
+        recovery.update(DEFNEX_BACKUP_S3_ACCESS_KEY_ID=os.environ["DEFNEX_TEST_READER"],
+                        DEFNEX_BACKUP_S3_SECRET_ACCESS_KEY=os.environ["DEFNEX_TEST_READER_SECRET"])
     assert replacement != primary
     assert sql(replacement, "SELECT to_regnamespace('defnex') IS NULL") == "t"
     assert cli(recovery, "backup", "verify", "--id", receipt["id"]) == receipt
@@ -117,6 +140,9 @@ with server() as (replacement, recovery):
     assert sql(replacement, "SELECT dual_approval,required_masks[1] FROM defnex.governance_policy") == "t|email"
     for table in ("ui_sessions", "login_windows", "pending_approvals"):
         assert sql(replacement, f"SELECT count(*) FROM defnex.{table}") == "0"
+    if minio:
+        assert sql(replacement, canaries) == expected
+        print("Recovered and compared all 25,000 synthetic audit records")
     hold(recovery, version, "DR-003")
     assert read_holds(recovery)[1] == ["DR-001", "DR-003"]
     resumed = time.monotonic()

@@ -1,8 +1,20 @@
 # Upgrading DefneX
 
+## Upgrade to 0.2.0
+
+This version makes console authentication and explicit role grants mandatory, including for local installations. Keep v0.1.0 consoles isolated while you prepare the upgrade.
+
+1. Stop writers and preserve the workspace, Secrets, checkpoints and volumes as described below. Verify a separate management database backup before migrating from schema 11 to 12. Keep job IDs and checkpoint locations stable.
+2. Configure a [login provider and role policy](console-security.md#mandatory-sign-in). For a local administrator, set `DEFNEX_UI_PASSWORD` and `DEFNEX_UI_ROLES='{"local:admin":"admin"}'` with the default username. Remove any explicit `DEFNEX_AUTH_ENABLED=false`. The default listener is `127.0.0.1`. Console metrics require a session.
+3. For Helm, prepare [the ingress allowlist and per-job Secret keys](metadata-deployment.md#control-plane-network-access). Use a whole-field reference for each connection credential. Verify that S3 destinations permit conditional writes and reads under a dedicated prefix.
+4. [Verify the signed files](release-security.md#signed-artifacts) before loading `image.tar.gz`. Docker loads the scanned image under its commit tag. Tag that exact image as `defnex:0.2.0` or override the repository and tag with your approved deployment image. The backup image is built separately.
+5. With old writers stopped, run `defnex metadata init` against the managed database if enabled. Verify the reported schema and checkpoints. Start the new console without automatic job startup. Check anonymous access, a mapped account, a denied operation and logout. Review pending deliveries before restarting workers. Check the first committed batch against the target.
+
+Keep the verified backup for rollback. Never start an older writer on the migrated database without checking compatibility. Reconcile destination writes and missing holds before restoring older metadata.
+
 ## PostgreSQL version compatibility
 
-DefneX 0.1.0 uses PostgreSQL 16 for its bundled management database, backup tools, recovery tests and Helm defaults. Keep those components on the same major version. A newer server image cannot upgrade an existing PostgreSQL 16 data directory by itself.
+DefneX 0.2.0 uses PostgreSQL 16 for its bundled management database, backup tools, recovery tests and Helm defaults. Keep those components on the same major version. A newer server image cannot upgrade an existing PostgreSQL 16 data directory by itself.
 
 Plan a major upgrade separately. Review the [official container volume layout](https://github.com/docker-library/docs/blob/master/postgres/README.md#pgdata) and [PostgreSQL upgrade procedures](https://www.postgresql.org/docs/current/upgrading.html). Rehearse on a copy with matching backup tools and a fresh destination volume. Verify a restore, checkpoints, worker ownership, archived logs and rollback before switching any writers. Retain the original volume until the migration is accepted.
 

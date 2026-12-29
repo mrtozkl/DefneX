@@ -1,7 +1,7 @@
 image:
   repository: defnex
   pullPolicy: IfNotPresent
-  tag: "0.1.0"
+  tag: "0.2.0"
 
 # Dedicated Secret with DEFNEX_DLQ_KEY for encrypted quarantine on worker storage.
 dlqKeySecret: ""
@@ -54,7 +54,7 @@ siem:
 metadataBackup:
   enabled: false
   schedule: "0 2 * * *"
-  image: ""  # e.g. registry.internal/defnex-backup:0.1.0
+  image: ""  # e.g. registry.internal/defnex-backup:0.2.0
   existingSecret: ""
   caSecret: ""
   agent:

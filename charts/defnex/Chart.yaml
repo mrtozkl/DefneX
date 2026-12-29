@@ -2,8 +2,8 @@ apiVersion: v2
 name: defnex
 description: Defnex — High-performance checkpointed mini-batch CDC replicator for Oracle, MSSQL, Couchbase, MongoDB, and PostgreSQL
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 keywords:
   - cdc
   - replication

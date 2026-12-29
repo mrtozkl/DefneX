@@ -1799,7 +1799,7 @@ mod tests {
             cfg_path.clone(),
             sec_path.clone(),
             "defnex".to_string(),
-            "defnex:0.1.0".to_string(),
+            crate::DEFAULT_K8S_IMAGE.to_string(),
             9090,
         ));
 

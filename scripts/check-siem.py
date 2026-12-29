@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import re
 import secrets
+import sqlite3
 import ssl
+from contextlib import closing
 import subprocess
 import sys
 import tempfile
@@ -47,13 +49,23 @@ class Receiver(BaseHTTPRequestHandler):
         body = self.rfile.read(int(self.headers["Content-Length"]))
         assert self.path == "/events"
         assert self.headers["Authorization"] == "Bearer " + token
-        assert self.headers["X-Defnex-Signature"] == "sha256=" + hmac.digest(key, body, "sha256").hex()
+        expected = "sha256=" + hmac.digest(key, body, "sha256").hex()
+        if not hmac.compare_digest(self.headers.get("X-Defnex-Signature", ""), expected):
+            self.send_error(401)
+            return
         envelope = json.loads(body)
         assert envelope["type"] == "defnex.siem.v1"
         assert self.headers["Idempotency-Key"] == f'{envelope["stream_id"]}:{envelope["sequence"]}'
         assert all(s.encode() not in body for s in (key.hex(), token, private, env["DEFNEX_METADATA_PASSWORD"]))
         received.append((envelope, body))
         status = reply
+        if status == 204:
+            ident = envelope["stream_id"], envelope["sequence"]
+            with closing(sqlite3.connect(ledger)) as sink, sink:
+                sink.execute("INSERT OR IGNORE INTO records VALUES (?,?,?)", (*ident, body))
+                if sink.execute("SELECT body FROM records WHERE stream=? AND seq=?",
+                                ident).fetchone()[0] != body:
+                    status = 409
         if status == 429:
             waiting.set()
             assert release.wait(timeout=15)
@@ -81,6 +93,9 @@ def siem(*args, **options):
 
 with tempfile.TemporaryDirectory() as temp:
     root = Path(temp).absolute()
+    ledger = root / "receiver.sqlite"
+    with closing(sqlite3.connect(ledger)) as sink, sink:
+        sink.execute("CREATE TABLE records(stream text, seq integer, body blob, PRIMARY KEY(stream,seq))")
     cert, tls_key = root / "cert.pem", root / "key.pem"
     subprocess.run([os.getenv("DEFNEX_TEST_OPENSSL", "openssl"), "req", "-x509", "-newkey", "rsa:2048",
                     "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
@@ -186,6 +201,38 @@ with tempfile.TemporaryDirectory() as temp:
         agent.terminate()
         logs = b"".join(agent.communicate(timeout=15))
         assert b"HTTP 429" in logs and token.encode() not in logs and key.hex().encode() not in logs
+    # Restore a queue captured just before delivery. The HTTPS receiver has
+    # its own durable ledger that is never rolled back with the source.
+    sql(insert)
+    dump = subprocess.check_output(["docker", "exec", container, "pg_dump", "-U", "postgres",
+                                    "-d", db, "-Fc"], timeout=60)
+    fake = root / "wrong-key"
+    fake.write_text(secrets.token_hex(32) + "\n")
+    siem("send", override={"DEFNEX_SIEM_HMAC_KEY_FILE": str(fake)}, fail=True)
+    assert siem("status")["pending"] == 1
+    assert siem("send")["sent"] == 1
+    original = siem("status")
+    assert original["pending"] == 0
+    archived = received[-1]
+    restored = db + "_restore"
+    subprocess.run(["docker", "exec", container, "createdb", "-U", "postgres", "-O", "defnex",
+                    restored], check=True, timeout=30)
+    subprocess.run(["docker", "exec", "-i", container, "pg_restore", "--exit-on-error", "-U", "postgres",
+                    "-d", restored], input=dump, check=True, timeout=60)
+    isolated = {"DEFNEX_METADATA_DATABASE": restored}
+    assert siem("status", override=isolated)["pending"] == 1
+    offset = len(received)
+    assert siem("send", override=isolated)["sent"] == 1
+    assert len(received) == offset + 1 and received[-1] == archived
+    final = siem("status", override=isolated)
+    assert final["pending"] == 0 and siem("verify", override=isolated)["verified"]
+    assert final["delivered_sha256"] == original["delivered_sha256"]
+    with closing(sqlite3.connect(ledger)) as sink:
+        copies = sink.execute("SELECT seq,body FROM records WHERE stream=? ORDER BY seq",
+                              (final["stream_id"],)).fetchall()
+        assert [seq for seq, _ in copies] == list(range(1, final["delivered"] + 1))
+        assert copies[-1][1] == archived[1]
+    print("SIEM restore, independent receipt ledger and identical redelivery passed", len(copies))
     # Simulate storage damage with fixture owner privileges. No corrupt event may leave.
     sql(insert + """ALTER TABLE defnex.siem_outbox DISABLE TRIGGER protect_siem_rows;
         UPDATE defnex.siem_outbox SET payload=replace(payload,'demo','changed');
