@@ -289,7 +289,8 @@ impl PolarisCatalogClient {
                 )
             })?;
 
-        if !resp.status().is_success() {
+        // An accepted request alone does not confirm the snapshot was committed.
+        if resp.status() != reqwest::StatusCode::OK {
             return Err(ReplicatorError::checkpoint(format!(
                 "Polaris commit HTTP {}. Review the table snapshot before resuming",
                 resp.status()

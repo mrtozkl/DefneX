@@ -323,6 +323,10 @@ mod tests {
                     {
                         return; // Commit request received, response lost.
                     } else if first_line
+                        .starts_with("POST /v1/wh/namespaces/analytics/tables/pending ")
+                    {
+                        ("202 Accepted", "{}")
+                    } else if first_line
                         .starts_with("GET /v1/wh/namespaces/analytics/tables/unavailable ")
                     {
                         ("503 Service Unavailable", "{}")
@@ -422,6 +426,12 @@ mod tests {
         let partial = writer.apply_batch(&multi).await.unwrap_err();
         assert_eq!(partial.kind(), replicator_core::ErrorKind::Checkpoint);
         assert!(partial.message.contains("partially committed"));
+        let mut pending = batch.clone();
+        pending.records[0].target_entity.name = "pending".to_string();
+        let accepted = writer.apply_batch(&pending).await.unwrap_err();
+        assert_eq!(accepted.kind(), replicator_core::ErrorKind::Checkpoint);
+        assert!(accepted.message.contains("HTTP 202"));
+
         let mut lost = batch.clone();
         lost.records[0].target_entity.name = "unconfirmed".to_string();
         let unknown = writer.apply_batch(&lost).await.unwrap_err();

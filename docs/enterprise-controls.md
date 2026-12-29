@@ -111,7 +111,7 @@ First isolate the old worker and its connections, then inspect all effects betwe
 
 ### Recover a partial destination write
 
-Enable `delivery_guard` before a managed CDC run to keep an unresolved delivery blocked across restarts. A checkpoint error stops the worker. Without a durable guard, inspect the destination before a manual restart. Record the batch identity, keys and source positions with the decision.
+Enable `delivery_guard` before a managed CDC run to keep an unresolved delivery blocked across restarts. A checkpoint error stops the worker. Without a durable guard, inspect the destination before a manual restart. Record the batch identity, keys and source positions with the decision. HTTP 202 from S3 or Polaris leaves the write unconfirmed and stops checkpoint advancement.
 
 | Target | Failure handling | Evidence to check before resuming |
 | --- | --- | --- |

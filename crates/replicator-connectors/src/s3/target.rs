@@ -124,7 +124,12 @@ impl S3TargetWriter {
             // A PUT may have committed before the client lost its response. Never
             // accept a collision on the key alone, or rely on a provider's ETag.
             self.verify_existing(key, length, &payload_hash).await?;
-        } else if !status.is_success() {
+        } else if !matches!(status.as_u16(), 200 | 201 | 204) {
+            if status.is_success() {
+                return Err(ReplicatorError::checkpoint(format!(
+                    "S3 conditional PUT HTTP {status} did not confirm a complete write. Verify the object before resuming",
+                )));
+            }
             if status.is_server_error() || matches!(status.as_u16(), 409 | 429) {
                 return Err(ReplicatorError::transient(format!(
                     "S3 conditional PUT HTTP {status}"
@@ -636,6 +641,8 @@ mod tests {
                 ("GET", 206, "original"),
                 ("PUT", 412, ""),
                 ("GET", 200, "original-large"),
+                ("PUT", 202, ""),
+                ("PUT", 206, ""),
                 ("PUT", 409, ""),
                 ("PUT", 200, ""),
             ]
@@ -671,7 +678,7 @@ mod tests {
             .put_object("part", b"modified".to_vec(), "application/octet-stream")
             .await;
         assert_eq!(changed.unwrap_err().kind(), ErrorKind::Checkpoint);
-        for _ in 0..3 {
+        for _ in 0..5 {
             assert_eq!(put().await.unwrap_err().kind(), ErrorKind::Checkpoint);
         }
         assert_eq!(put().await.unwrap_err().kind(), ErrorKind::Transient);
