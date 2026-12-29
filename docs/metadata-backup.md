@@ -52,13 +52,13 @@ Choose one scheduler per database. An advisory lock rejects overlapping runs. Fo
 
 - **Binary** — Run `defnex metadata backup watch --interval-minutes 1440` under a supervisor. It starts immediately, then sleeps for the interval after each success. The range is 1 to 10,080 minutes. It exits on failure so the supervisor can report and restart it. An existing external scheduler can call `backup run` instead.
 - **Compose** — Supply the backup credentials in the protected Compose environment. Start the initialized installation with `docker compose -f compose.metadata.yaml --profile backup up -d --build`. The dedicated service defaults to 1,440 minutes. Override `DEFNEX_BACKUP_INTERVAL_MINUTES` as needed. Inspect `docker compose -f compose.metadata.yaml --profile backup logs backup`. For a private CA, mount the PEM file read-only in the backup service and set the container path.
-- **Helm** — Build the separate client image with `docker build --target backup -t registry.internal/defnex-backup:0.1.0 .` and make it available to the cluster. Create a dedicated Secret with the S3 variable names above as keys. Set a separate `caSecret` containing `ca.crt` if needed. Merge the following values with a bundled or external management database. The CronJob uses UTC and forbids overlapping jobs. Adjust scratch capacity to the expected dump size.
+- **Helm** — Build the separate client image with `docker build --target backup -t registry.internal/defnex-backup:0.2.0 .` and make it available to the cluster. Create a dedicated Secret with the S3 variable names above as keys. Set a separate `caSecret` containing `ca.crt` if needed. Merge the following values with a bundled or external management database. The CronJob uses UTC and forbids overlapping jobs. Adjust scratch capacity to the expected dump size.
 
 ```yaml
 metadataBackup:
   enabled: true
   schedule: "0 2 * * *"
-  image: registry.internal/defnex-backup:0.1.0
+  image: registry.internal/defnex-backup:0.2.0
   existingSecret: defnex-backup-s3
   scratchSize: 10Gi
 ```

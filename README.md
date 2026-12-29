@@ -24,7 +24,7 @@ export DEFNEX_UI_ROLES='{"local:admin":"admin"}'
 ./target/release/defnex ui --auth-enabled --config defnex.toml --secrets secrets.env --bind 127.0.0.1:8080
 ```
 
-Open [localhost:8080](http://127.0.0.1:8080). Choose **Local account** and sign in as **admin** with the password you just entered. Current source requires both a login and an explicit [role assignment](docs/permissions.md), including on loopback. On v0.1.0 keep the explicit `--auth-enabled` flag and restrict network access until you upgrade.
+Open [localhost:8080](http://127.0.0.1:8080). Choose **Local account** and sign in as **admin** with the password you just entered. DefneX 0.2.0 requires both a login and an explicit [role assignment](docs/permissions.md), including on loopback. For a v0.1.0 installation, follow the [0.2.0 upgrade steps](docs/upgrades.md#upgrade-to-020) before switching the UI and workers.
 
 For a terminal walkthrough of the same order and restart, use the [Docker and CLI tutorial](docs/quickstart.md) and [CLI reference](docs/cli.md).
 

@@ -20,6 +20,10 @@ def config(manifests):
 alerts = "prometheus.alerts.enabled=true"
 sla = "prometheus.alerts.sla.enabled=true"
 installed = render()
+version = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
+chart = Path("charts/defnex/Chart.yaml").read_text(encoding="utf-8").splitlines()
+assert f"version: {version}" in chart and f'appVersion: "{version}"' in chart
+assert f'image: "defnex:{version}"' in installed
 assert "kind: NetworkPolicy" in installed and "ingress: []" in installed
 assert "kind: NetworkPolicy" not in render("controlPlane.enabled=false")
 clients = "controlPlane.networkPolicy.allowedClients[0]"

@@ -28,6 +28,8 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tracing_subscriber::EnvFilter;
 
+const DEFAULT_K8S_IMAGE: &str = concat!("defnex:", env!("CARGO_PKG_VERSION"));
+
 #[derive(Debug, Parser)]
 #[command(
     name = "defnex",
@@ -132,7 +134,7 @@ struct UiArgs {
     #[arg(long, default_value = "defnex")]
     k8s_namespace: String,
     /// Container image used in exported per-job Kubernetes Deployments.
-    #[arg(long, default_value = "defnex:0.1.0")]
+    #[arg(long, default_value = DEFAULT_K8S_IMAGE)]
     k8s_image: String,
     /// Prometheus metrics port for exported worker pods.
     #[arg(long, default_value_t = 9090)]
@@ -175,7 +177,7 @@ struct ExportK8sArgs {
     #[arg(long, default_value = "defnex")]
     name: String,
     /// Container image for multi-pod workspace export.
-    #[arg(long, default_value = "defnex:0.1.0")]
+    #[arg(long, default_value = DEFAULT_K8S_IMAGE)]
     image: String,
     /// Prometheus metrics port for multi-pod workspace export.
     #[arg(long, default_value_t = 9090)]
