@@ -22,7 +22,7 @@ axum.workspace = true
 chrono.workspace = true
 clap.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
-getrandom = "0.3"
+getrandom = "0.4"
 hex.workspace = true
 hmac.workspace = true
 ipnet = "2"
