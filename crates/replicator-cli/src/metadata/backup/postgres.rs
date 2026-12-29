@@ -152,7 +152,7 @@ pub(super) async fn restore(
             include_str!("../006.sql"),
             "\nINSERT INTO defnex.schema_migrations(version) VALUES (6);"
         ),
-        6..=10 => "",
+        6..=11 => "",
         v if v == i64::from(VERSION) => "",
         _ => return Err(ReplicatorError::config("Incompatible backup schema")),
     };
@@ -196,6 +196,14 @@ pub(super) async fn restore(
     } else {
         ""
     };
+    let governance = if schema < 12 {
+        concat!(
+            include_str!("../012.sql"),
+            "\nINSERT INTO defnex.schema_migrations(version) VALUES (12);"
+        )
+    } else {
+        "TRUNCATE defnex.pending_approvals;"
+    };
     let pause = format!("DO $$ BEGIN
         IF (SELECT max(version) FROM defnex.schema_migrations) IS DISTINCT FROM {schema}
            OR NOT EXISTS (SELECT FROM defnex.retention_policy WHERE singleton)
@@ -208,6 +216,7 @@ pub(super) async fn restore(
         {operations}
         {reports}
         {guards}
+        {governance}
         UPDATE defnex.backup_agent SET version=version+1,last_seen=NULL,destination=NULL,recovery_db=NULL;
         UPDATE defnex.backup_jobs SET state='interrupted',finished_at=clock_timestamp() WHERE state IN ('running','queued');
         UPDATE defnex.retention_policy SET enabled=false,next_run_at=NULL,version=version+1,

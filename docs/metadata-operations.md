@@ -4,12 +4,12 @@ If your managed console is already running, go to [Versions](#save-or-restore-a-
 
 Use the [deployment guide](metadata-deployment.md) to configure one management database per installation. The UI and every worker need the same management settings and a session that stays on one PostgreSQL backend. Leave all `DEFNEX_METADATA_*` settings unset for file mode.
 
-The managed console requires authentication before it can migrate the database or start a job. Set `DEFNEX_AUTH_ENABLED=true` or pass `--auth-enabled`. Configure a local account using `DEFNEX_UI_USER` and `DEFNEX_UI_PASSWORD`, or supply `DEFNEX_LDAP_URL` and `DEFNEX_LDAP_BIND_DN_TEMPLATE`. The CLI worker only needs database and connector credentials.
+The managed console requires authentication before it can migrate the database or start a job. Set `DEFNEX_AUTH_ENABLED=true` or pass `--auth-enabled`. Configure a local account using `DEFNEX_UI_USER` and `DEFNEX_UI_PASSWORD`, or supply `DEFNEX_LDAP_URL` and `DEFNEX_LDAP_BIND_DN_TEMPLATE`. Assign [roles or LDAP group permissions](permissions.md) before starting the UI. The CLI worker only needs database and connector credentials.
 
 ## Upgrade or initialize
 
 1. Stop workers and consoles, including automatic restarts. Back up the management database, workspace, secret bindings, local checkpoints, audit files and DLQs together. Check that the source can still serve the saved positions.
-2. Use the existing schema owner to run `defnex metadata init`. It needs database CONNECT and CREATE privileges and ownership of the existing objects. Initialization creates schema version 11 or migrates versions 1 through 10 in a transaction. The [session registry](console-security.md) requires a fresh sign-in for upgrades from version 6 or earlier. [SIEM capture](siem.md) is optional. Allow time and disk space to build the retention indexes. Existing checkpoints and runs remain available. Historical runs can lack version or event details. Avoid mixed versions during the rollout.
+2. Use the existing schema owner to run `defnex metadata init`. It needs database CONNECT and CREATE privileges and ownership of the existing objects. Initialization creates schema version 12 or migrates versions 1 through 11 in a transaction. The [session registry](console-security.md) requires a fresh sign-in for upgrades from version 6 or earlier. [SIEM capture](siem.md) is optional. Allow time and disk space to build the retention indexes. Existing checkpoints and runs remain available. Historical runs can lack version or event details. Avoid mixed versions during the rollout.
 3. For a file installation, [import the verified checkpoints](management.md#migrate-file-checkpoints) before starting any worker. A workspace import alone does not copy checkpoints.
 4. Seed the workspace once from the machine with the complete configuration and access to the credentials. The following example assumes the database has no published workspace.
 

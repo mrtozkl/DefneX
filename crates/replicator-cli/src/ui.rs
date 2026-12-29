@@ -16,6 +16,7 @@ use crate::audit::Context as AuditContext;
 use crate::auth::{
     login_handler, logout_handler, require_auth_middleware, session_handler, AuthConfig,
 };
+use crate::metadata::governance::{Decision, Pending};
 use crate::metadata::workspace::Change;
 use crate::metadata::{MetadataConfig, Run};
 use axum::extract::{Path as AxumPath, Query, State};
@@ -209,6 +210,7 @@ pub fn build_router(state: Arc<UiState>) -> Router {
     let auth = Arc::clone(&state.auth);
     Router::new()
         .route("/", get(index_handler))
+        .route("/login", get(login_page).with_state(auth.clone()))
         .route("/healthz", get(healthz_handler))
         .route("/readyz", get(readyz_handler))
         .route("/metrics", get(metrics_handler))
@@ -359,6 +361,7 @@ pub async fn serve_ui(
     auto_start: bool,
     require_existing: bool,
 ) -> Result<()> {
+    state.auth.require_login()?;
     if let Some(db) = &state.metadata {
         let snapshot = db
             .bootstrap(&state.config_path, &state.secrets_path)
@@ -449,6 +452,13 @@ pub async fn serve_ui(
         tracing::warn!("timed out waiting for workers to stop");
     }
     Ok(())
+}
+
+async fn login_page(State(auth): State<Arc<AuthConfig>>) -> Html<String> {
+    Html(include_str!("login.html").replace(
+        "/* sso */false",
+        if auth.oidc.is_some() { "true" } else { "false" },
+    ))
 }
 
 async fn index_handler() -> Html<&'static str> {
@@ -1120,6 +1130,21 @@ struct Restore {
     version: i64,
 }
 
+fn pending_response(pending: Pending, audit: &AuditContext) -> Response {
+    audit.target("approval_requested", &pending.id);
+    (
+        StatusCode::ACCEPTED,
+        Json(json!({"pending_approval":pending})),
+    )
+        .into_response()
+}
+
+fn approval_id<'a>(headers: &'a HeaderMap, audit: &AuditContext) -> Option<&'a str> {
+    let id = headers.get("x-defnex-approval")?.to_str().unwrap_or("");
+    audit.target("approval_id", id);
+    Some(id)
+}
+
 async fn rollback_handler(
     State(state): State<Arc<UiState>>,
     axum::Extension(audit): axum::Extension<AuditContext>,
@@ -1157,10 +1182,17 @@ async fn publish_workspace(
         Err(e) => return api_error(StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
     };
     let saved = match db
-        .publish(expected, change, &state.secrets_path, &audit.actor())
+        .publish_reviewed(
+            expected,
+            change,
+            &state.secrets_path,
+            &audit.actor(),
+            approval_id(&headers, &audit),
+        )
         .await
     {
-        Ok(snapshot) => snapshot,
+        Ok(Decision::Pending(pending)) => return pending_response(pending, &audit),
+        Ok(Decision::Applied(snapshot)) => snapshot,
         Err(e) => {
             let code = match e.kind() {
                 replicator_core::ErrorKind::Checkpoint => StatusCode::CONFLICT,
@@ -1299,6 +1331,8 @@ async fn job_checkpoint_inspect_handler(
 async fn job_checkpoint_reset_handler(
     State(state): State<Arc<UiState>>,
     AxumPath(job_id): AxumPath<String>,
+    axum::Extension(audit): axum::Extension<AuditContext>,
+    headers: HeaderMap,
 ) -> Response {
     let _guard = state.config_lock.write().await;
     if state
@@ -1321,8 +1355,14 @@ async fn job_checkpoint_reset_handler(
         return api_error(StatusCode::NOT_FOUND, format!("unknown job '{job_id}'"));
     };
     if let Some(cfg) = &state.metadata {
-        return match cfg.reset(&job_id).await {
-            Ok(()) => Json(json!({ "reset": true, "path": "DefneX PostgreSQL" })).into_response(),
+        return match cfg
+            .reset_reviewed(&job_id, &audit.actor(), approval_id(&headers, &audit))
+            .await
+        {
+            Ok(Decision::Pending(pending)) => pending_response(pending, &audit),
+            Ok(Decision::Applied(())) => {
+                Json(json!({ "reset": true, "path": "DefneX PostgreSQL" })).into_response()
+            }
             Err(e) => api_error(StatusCode::CONFLICT, e.to_string()),
         };
     }
@@ -1724,9 +1764,14 @@ mod tests {
             .message
             .contains("already running"));
         assert_eq!(
-            job_checkpoint_reset_handler(State(state.clone()), AxumPath(id.into()))
-                .await
-                .status(),
+            job_checkpoint_reset_handler(
+                State(state.clone()),
+                AxumPath(id.into()),
+                axum::Extension(AuditContext::default()),
+                HeaderMap::new()
+            )
+            .await
+            .status(),
             StatusCode::CONFLICT
         );
         let mut ws = default_workspace_config();
@@ -1837,6 +1882,19 @@ mod tests {
         assert!(yaml.contains("name: defnex-db-secrets"));
         assert!(yaml.contains("name: defnex-job-orders-sync"));
         assert!(yaml.contains("name: defnex-job-pg-to-mongo"));
+        assert!(!yaml.contains("envFrom:"));
+        let pods: Vec<_> = yaml
+            .split("---")
+            .filter(|doc| doc.contains("kind: Deployment"))
+            .collect();
+        assert_eq!(pods.len(), 2);
+        for pod in pods {
+            assert!(pod.contains("automountServiceAccountToken: false"));
+            assert_eq!(
+                pod.contains("key: DEFNEX_DB_ORACLE_PROD_PASSWORD"),
+                pod.contains("name: defnex-job-orders-sync")
+            );
+        }
         assert!(yaml.contains("prometheus.io/scrape: \"true\""));
 
         // GET /metrics renders Prometheus exposition format

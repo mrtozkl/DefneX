@@ -16,12 +16,15 @@ For Linux AMD64, download the [signed release](https://github.com/mrtozkl/DefneX
 
 For a local console, use stable Rust and a native build toolchain. Run these commands from the repository root.
 
-```sh
+```bash
 cargo build --release --locked --bin defnex
-./target/release/defnex ui --config defnex.toml --secrets secrets.env --bind 127.0.0.1:8080
+read -rsp 'Console password: ' DEFNEX_UI_PASSWORD && printf '\n'
+export DEFNEX_UI_PASSWORD DEFNEX_UI_USER=admin
+export DEFNEX_UI_ROLES='{"local:admin":"admin"}'
+./target/release/defnex ui --auth-enabled --config defnex.toml --secrets secrets.env --bind 127.0.0.1:8080
 ```
 
-Open [localhost:8080](http://127.0.0.1:8080). Keep the unauthenticated console local. [Configure access controls](docs/console-security.md) before sharing it.
+Open [localhost:8080](http://127.0.0.1:8080). Choose **Local account** and sign in as **admin** with the password you just entered. Current source requires both a login and an explicit [role assignment](docs/permissions.md), including on loopback. On v0.1.0 keep the explicit `--auth-enabled` flag and restrict network access until you upgrade.
 
 For a terminal walkthrough of the same order and restart, use the [Docker and CLI tutorial](docs/quickstart.md) and [CLI reference](docs/cli.md).
 

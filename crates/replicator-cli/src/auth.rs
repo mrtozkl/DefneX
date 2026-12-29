@@ -52,11 +52,7 @@ pub(crate) struct Identity {
 
 impl Identity {
     pub fn role(&self) -> &'static str {
-        if self.provider == "none" {
-            "admin"
-        } else {
-            self.permissions.label()
-        }
+        self.permissions.label()
     }
 }
 
@@ -81,14 +77,23 @@ fn now_secs() -> u64 {
 }
 
 impl AuthConfig {
-    pub(crate) fn require_managed_login(&self) -> replicator_core::Result<()> {
+    pub(crate) fn require_login(&self) -> replicator_core::Result<()> {
         let present =
             |value: &Option<String>| value.as_deref().is_some_and(|s| !s.trim().is_empty());
         let local = present(&self.local_user) && present(&self.local_password);
-        let ldap = present(&self.ldap_url) && present(&self.ldap_bind_dn_template);
+        let ldap = present(&self.ldap_url)
+            && self
+                .ldap_bind_dn_template
+                .as_deref()
+                .is_some_and(|s| s.contains("{username}"));
         if !self.enabled || !(local || ldap || self.oidc.is_some()) {
             return Err(replicator_core::ReplicatorError::config(
-                "Management PostgreSQL requires UI authentication. Enable --auth-enabled and configure DEFNEX_UI_PASSWORD, LDAP or OIDC.",
+                "The console requires UI authentication. Configure DEFNEX_UI_PASSWORD, LDAP or OIDC.",
+            ));
+        }
+        if !self.access.has_roles() {
+            return Err(replicator_core::ReplicatorError::config(
+                "Console authorization requires DEFNEX_UI_ROLES or DEFNEX_LDAP_GROUP_PERMISSIONS",
             ));
         }
         Ok(())
@@ -117,7 +122,11 @@ impl AuthConfig {
         else {
             return false;
         };
-        if username != expected_user || expected_pw.is_empty() {
+        if username != expected_user
+            || username.trim().is_empty()
+            || password.trim().is_empty()
+            || expected_pw.trim().is_empty()
+        {
             return false;
         }
         if let Some(hex_hash) = expected_pw.strip_prefix("sha256:") {
@@ -132,11 +141,7 @@ impl AuthConfig {
         Identity {
             user: user.into(),
             provider: provider.into(),
-            permissions: if provider == "none" {
-                Permissions::anonymous()
-            } else {
-                Permissions::for_role(self.access.role(provider, user))
-            },
+            permissions: self.access.grants(provider, user),
             groups: BTreeSet::new(),
         }
     }
@@ -152,7 +157,7 @@ impl AuthConfig {
             .as_deref()
             .filter(|s| s.contains("{username}"))
             .ok_or(LoginError::Directory)?;
-        if user.trim().is_empty() || password.is_empty() {
+        if user.trim().is_empty() || password.trim().is_empty() {
             return Err(LoginError::Invalid);
         }
         let url = if url.contains("://") {
@@ -221,6 +226,12 @@ impl AuthConfig {
     }
 
     fn visibility(&self, user: &mut Identity) -> Option<Visibility> {
+        if !user
+            .permissions
+            .allows(crate::access::Permission::ConsoleRead)
+        {
+            return None;
+        }
         let scope = self.access.scopes.resolve(&user.provider, &user.user)?;
         scope.limit(&mut user.permissions);
         Some(scope)
@@ -280,7 +291,7 @@ impl AuthConfig {
 
     async fn session(&self, token: Option<String>) -> replicator_core::Result<Option<Identity>> {
         if !self.enabled {
-            return Ok(Some(self.identity("anonymous", "none")));
+            return Ok(None);
         }
         let Some(token) = token else { return Ok(None) };
         let Some(user) = self.verify_token(&token) else {
@@ -292,7 +303,7 @@ impl AuthConfig {
                     && self
                         .local_password
                         .as_ref()
-                        .is_some_and(|pw| !pw.is_empty())
+                        .is_some_and(|pw| !pw.trim().is_empty())
             }
             "ldap" => self.ldap_url.is_some() && self.ldap_bind_dn_template.is_some(),
             "oidc" => self.oidc.is_some(),
@@ -367,22 +378,17 @@ pub async fn require_auth_middleware(
         return next.run(req).await;
     }
     let peer = auth.network.peer(&req);
-    if peer.is_some() && route == "/" {
-        return next.run(req).await;
+    if !auth.enabled {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     let login = matches!(
         route.as_str(),
         "/api/auth/login" | "/api/auth/oidc/callback"
     );
-    let public = (route == "/metrics" && !auth.access.scopes.enabled())
-        || matches!(
-            route.as_str(),
-            "/api/auth/login"
-                | "/api/auth/session"
-                | "/api/auth/logout"
-                | "/api/auth/oidc/start"
-                | "/api/auth/oidc/callback"
-        );
+    let public = matches!(
+        route.as_str(),
+        "/login" | "/api/auth/login" | "/api/auth/oidc/start" | "/api/auth/oidc/callback"
+    );
     let mut blocked = if peer.is_none() {
         Some(StatusCode::FORBIDDEN.into_response())
     } else {
@@ -452,8 +458,14 @@ pub async fn require_auth_middleware(
         }
         next.run(req).await
     } else if let Some(user) = &identity {
-        if in_scope && required.is_some_and(|p| user.permissions.allows(p)) {
+        if in_scope
+            && user
+                .permissions
+                .allows(crate::access::Permission::ConsoleRead)
+            && required.is_some_and(|p| user.permissions.allows(p))
+        {
             context.set_actor(user);
+            req.extensions_mut().insert(user.clone());
             req.extensions_mut().insert(user.permissions.clone());
             next.run(req).await
         } else {
@@ -463,6 +475,8 @@ pub async fn require_auth_middleware(
             )
                 .into_response()
         }
+    } else if route == "/" && (method == "GET" || method == "HEAD") {
+        axum::response::Redirect::to("/login").into_response()
     } else {
         (
             StatusCode::UNAUTHORIZED,
@@ -474,12 +488,19 @@ pub async fn require_auth_middleware(
         // Only a successful login handler can supply a verified principal.
         identity = response.extensions_mut().remove::<Identity>();
     }
-    if route.starts_with("/api/auth/") {
-        response.headers_mut().insert(
-            header::CACHE_CONTROL,
-            axum::http::HeaderValue::from_static("no-store"),
-        );
-    }
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
+    headers.insert(
+        header::X_FRAME_OPTIONS,
+        axum::http::HeaderValue::from_static("DENY"),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        axum::http::HeaderValue::from_static("nosniff"),
+    );
     let event = Event {
         method: method.as_str(),
         route: &route,
@@ -525,7 +546,7 @@ pub async fn login_handler(
     Json(body): Json<LoginRequest>,
 ) -> Response {
     if !auth.enabled {
-        return Json(json!({ "authenticated": true, "provider": "none" })).into_response();
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
 
     if auth.oidc.is_some() {
@@ -583,7 +604,11 @@ pub async fn login_handler(
         }
     };
     let mut identity = identity;
-    if auth.visibility(&mut identity).is_none() {
+    if auth.visibility(&mut identity).is_none()
+        || !identity
+            .permissions
+            .allows(crate::access::Permission::ConsoleRead)
+    {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error":"no console scope assigned"})),
@@ -663,19 +688,23 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     #[test]
-    fn managed_console_requires_an_enabled_login_provider() {
+    fn every_console_requires_an_enabled_login_provider() {
         let mut cfg = AuthConfig::disabled();
         cfg.local_user = Some("admin".into());
         cfg.local_password = Some("fixture".into());
-        assert!(cfg.require_managed_login().is_err());
+        assert!(cfg.require_login().is_err());
         cfg.enabled = true;
-        assert!(cfg.require_managed_login().is_ok());
+        assert!(cfg.require_login().is_err());
+        cfg.access = Access::test_roles(r#"{"local:admin":"admin","ldap:ada":"viewer"}"#);
+        assert!(cfg.require_login().is_ok());
         cfg.local_password = Some("  ".into());
-        assert!(cfg.require_managed_login().is_err());
+        assert!(cfg.require_login().is_err());
         cfg.ldap_url = Some("ldaps://directory.example".into());
-        assert!(cfg.require_managed_login().is_err());
+        assert!(cfg.require_login().is_err());
+        cfg.ldap_bind_dn_template = Some("uid=static,dc=example".into());
+        assert!(cfg.require_login().is_err());
         cfg.ldap_bind_dn_template = Some("uid={username},dc=example".into());
-        assert!(cfg.require_managed_login().is_ok());
+        assert!(cfg.require_login().is_ok());
     }
 
     #[test]

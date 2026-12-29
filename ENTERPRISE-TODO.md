@@ -2,6 +2,14 @@
 
 Öncelik sırası yukarıdan aşağıya ilerler. İşaretli maddelerde uygulama ve ilgili doğrulama tamamlanmıştır. P0 maddeleri kritik üretim öncesindeki önceliklerdir. P1 operasyonel olgunluğu, P2 ek kullanım senaryolarını kapsar.
 
+## Kalan çalışmaların sırası
+
+1. **P0 erişim ve süreklilik.** Önce [panel girişini ve yetkileri](docs/console-security.md) doğrula. Kurumsal hazırlık ortamında UI ve worker sürümlerini birlikte yükselt. Gerçek CA, ağ sınırları, depolama ve iş başına Secret erişimini kontrol et.
+2. **P0 kurtarma ve veri bütünlüğü.** Kurumun S3 veya MinIO hedefinde yetki, saklama, kilitleme ve tesis dışı kurtarma ölçümlerini yap. Bağlayıcıların kısmi yazma ve yeniden başlatma davranışlarını doğrula.
+3. **P1 işletim.** Yedi günlük testi kesintisiz tamamlayıp son yeniden başlatmayı doğrula. Kurumsal SSO, Vault, SIEM, alarm kanalları ve üretim bağlantı çiftleri için gerçek ortam sonuçlarını kaydet.
+
+Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da başlayan uzun testin başlangıç sürümü `40eb559`. Yeni panel kontrolleri ayrı test edilir.
+
 ## P0.1 • DefneX yönetim PostgreSQL'i
 
 - [x] Kaynak ve hedeflerden bağımsız PostgreSQL için [Compose ve Helm tanımlarını](docs/metadata-deployment.md) hazırla. Kalıcı disk ve uygulamaya özel rol kullan.
@@ -59,8 +67,9 @@
 - [x] Kafka kaynak ve hedefte TLS, özel CA ve istemci sertifikası ayarlarını uygula. TLS olmadan SASL/PLAIN kullanımını reddet.
 - [x] Yerel Kafka 3.9.1 üzerinde TLS, mTLS ve SASL/PLAIN ile yazmayı, sertifikasız ve hatalı parolalı bağlantıların reddini ve istemci sertifikası değişiminden sonra yeniden başlatmayı [temiz kurulumda doğrula](docs/clean-install.md).
 - [ ] Kurumun çok broker'lı Kafka kümesinde yetkileri ve sunucu sertifikası değişimi sırasında yeniden bağlantıyı doğrula.
-- [x] Yönetim PostgreSQL'i kullanan panelde yerel kullanıcı, LDAP veya OIDC ile kimlik doğrulamayı zorunlu kıl.
-- [ ] Üretimde dosya modunun dış erişimini sınırla. Her worker'a yalnızca gereken sırları ver.
+- [x] Dosya ve yönetim PostgreSQL modlarında panel için kimlik doğrulamayı ve açık yetki atamasını zorunlu kıl. Oturumsuz erişimi, yetkisiz hesapları ve iptal edilen oturumları test et.
+- [x] Varsayılan panel adresini 127.0.0.1 ile sınırla. Helm ve Kubernetes dışa aktarımında worker sırlarını bağlantı bazında seç.
+- [ ] Kurumun dağıtımında panel için ağ sınırlarını ve her worker'ın yalnızca gerekli sırlara eriştiğini doğrula.
 - [x] Worker readiness kontrolünü açık kaynak akışına, UI readiness kontrolünü yapılandırılmış yönetim veritabanına bağla.
 - [x] [Linux üzerinde yük altında SIGTERM](docs/clean-install.md) gönder. Açık hedef işleminin atomik kaldığını, düzgün kapanışı ve yeniden başlatmayı doğrula.
 - [x] Worker heartbeat kaydı tut. Her hedef yazma denemesinden önce PostgreSQL oturum kilidini doğrula.
@@ -106,5 +115,5 @@
 
 ## P2 • Genişletmeler
 
-- [ ] Uyarlanabilir batch boyutu, çift yönlü aktarım, çakışma çözümü ve döngü önlemeyi değerlendir.
-- [ ] Veri soy ağacı, hassas alan keşfi, merkezi maskeleme politikaları ve kritik işlemler için çift onay ekle.
+- [x] [Uyarlanabilir batch boyutu, çift yönlü aktarım, çakışma çözümü ve döngü önlemeyi değerlendir](docs/pipeline-operations.md#batch-sizing-and-bidirectional-replication).
+- [x] [Kayıtlı eşlemelerin veri soy ağacını, ada göre hassas alan keşfini, merkezi maskeleme kurallarını ve sürüm geri alma ile checkpoint sıfırlamada çift onayı ekle](docs/enterprise-controls.md#central-masking-and-dual-approval).

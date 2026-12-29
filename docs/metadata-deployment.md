@@ -14,7 +14,8 @@ Set three different passwords in the environment using your secret manager. Alte
 | --- | --- |
 | `DEFNEX_POSTGRES_PASSWORD` | PostgreSQL bootstrap administrator only |
 | `DEFNEX_METADATA_PASSWORD` | Application login, also used to create the login on first startup |
-| `DEFNEX_UI_PASSWORD` | Local console administrator |
+| `DEFNEX_UI_PASSWORD` | Local console password |
+| `DEFNEX_UI_ROLES` | Required JSON map, for example `{"local:admin":"admin"}` for the default username. Use single quotes around JSON in an env file. |
 
 Run from the repository root.
 
@@ -31,7 +32,9 @@ Open [the local console](http://127.0.0.1:8080) and sign in as `admin`. Override
 
 Deploy an image built with metadata support. Use release values to specify the image, initial workspace, persistence and credentials. Replace the sample jobs with your own or set `workspace.jobs: []` for a new installation with no workers. Helm determines which worker deployments exist. In managed mode the ConfigMap seeds the first workspace only. Subsequent changes to the ConfigMap do not publish a new version. Use the console or `metadata workspace-import` to publish revisions. Each pod must have the relevant secret bindings. A credential written on the UI volume alone is unavailable to separate worker pods.
 
-Both metadata modes require authentication when the UI is enabled. For the examples below, create a separate Secret named `defnex-console` with a `DEFNEX_UI_PASSWORD` key. The UI alone receives that password. You can also use the existing LDAP configuration instead of `passwordSecret`.
+Every UI installation requires a login and an explicit role policy. Create a dedicated Secret named `defnex-console` with `DEFNEX_UI_PASSWORD` and `DEFNEX_UI_ROLES` for the local examples below. Use the JSON map above. Without a password Secret name local mode looks for `<fullname>-ui-login`. You can supply the role key separately through `controlPlane.auth.rolesSecret`. For LDAP-only deployments configure that Secret or [LDAP group assignments](permissions.md#ldap-group-permissions). OIDC reads roles from its [own Secret](enterprise-controls.md#oidc-sign-in-with-mandatory-mfa).
+
+Keep passwords and credential-bearing URIs out of workspace ConfigMaps. Use connection placeholders backed by Secret keys. Helm and the console export give each worker individual Secret key references. With `workspace.rawToml`, set `secretKeys` on each job, including an empty list when none are needed. Use separate per-job `credentialSecret`, `snapshotKeySecret` and `dlqKeySecret` values where required. Restrict access to the UI service, which can manage all connections. Recreate existing pods and inspect the rendered environment before enabling traffic.
 
 ### Bundled instance
 

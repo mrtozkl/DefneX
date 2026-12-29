@@ -96,6 +96,7 @@ jobs:
           python3 -B scripts/check-metadata-tls.py target/debug/defnex
           python3 -B scripts/check-pg-transactions.py "$pg" target/debug/defnex
           python3 -B scripts/check-snapshot-copy.py "$pg" target/debug/defnex
+          python3 -B scripts/check-console-governance.py "$pg" target/debug/defnex
           python3 -B scripts/check-secret-providers.py "$pg" target/debug/defnex
           python3 -B scripts/check-siem.py "$pg" target/debug/defnex
           python3 -B scripts/check-external-retry.py "$pg" target/debug/defnex

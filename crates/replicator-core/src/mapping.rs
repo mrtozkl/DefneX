@@ -937,8 +937,10 @@ fn apply_masking_to_map(map: &mut BTreeMap<String, CanonicalValue>, rules: &[Mas
     for rule in rules {
         // A SQL column or flattened field may contain a literal dot.
         if rule.column.contains('.') {
-            if let Some(value) = map.get_mut(&rule.column) {
-                *value = mask_value(value, rule);
+            for (name, value) in map.iter_mut() {
+                if name.eq_ignore_ascii_case(&rule.column) {
+                    *value = mask_value(value, rule);
+                }
             }
         }
         let segments: Vec<&str> = rule
@@ -958,25 +960,16 @@ fn mask_at_path(
     segments: &[&str],
     rule: &MaskingRuleConfig,
 ) {
-    let target_seg = segments[0];
-    let key_match = if map.contains_key(target_seg) {
-        Some(target_seg.to_string())
-    } else {
-        map.keys()
-            .find(|k| k.eq_ignore_ascii_case(target_seg))
-            .cloned()
-    };
-
-    let Some(actual_key) = key_match else {
-        return;
-    };
-
-    if segments.len() == 1 {
-        if let Some(val) = map.get_mut(&actual_key) {
-            *val = mask_value(val, rule);
+    // A record can contain several keys differing only by case. Apply the
+    // case-insensitive rule to every matching key, including nested documents.
+    for (name, value) in map.iter_mut() {
+        if name.eq_ignore_ascii_case(segments[0]) {
+            if segments.len() == 1 {
+                *value = mask_value(value, rule);
+            } else if let CanonicalValue::Document(nested) = value {
+                mask_at_path(nested, &segments[1..], rule);
+            }
         }
-    } else if let Some(CanonicalValue::Document(nested)) = map.get_mut(&actual_key) {
-        mask_at_path(nested, &segments[1..], rule);
     }
 }
 
@@ -1067,9 +1060,22 @@ mod masking_tests {
             "user.email".to_owned(),
             CanonicalValue::String("a@b".to_owned()),
         )]);
+        row.insert("USER.Email".into(), CanonicalValue::String("b@c".into()));
+        row.insert(
+            "user".into(),
+            CanonicalValue::Document(BTreeMap::from([
+                ("EMAIL".into(), CanonicalValue::String("d@e".into())),
+                ("email".into(), CanonicalValue::String("e@f".into())),
+            ])),
+        );
         let rule = serde_json::from_str(r#"{"column":"user.email","strategy":"null"}"#).unwrap();
         apply_masking_to_map(&mut row, &[rule]);
         assert_eq!(row["user.email"], CanonicalValue::Null);
+        assert_eq!(row["USER.Email"], CanonicalValue::Null);
+        let CanonicalValue::Document(nested) = &row["user"] else {
+            panic!()
+        };
+        assert!(nested.values().all(|v| *v == CanonicalValue::Null));
     }
 
     #[test]

@@ -168,7 +168,7 @@ key_columns = ["id"]
     env.update(DEFNEX_METADATA_HOST="127.0.0.1", DEFNEX_METADATA_PORT=endpoint.split(":")[1],
                DEFNEX_METADATA_DATABASE=metadata_db, DEFNEX_METADATA_TLS="false",
                DEFNEX_METADATA_PASSWORD=os.environ["DEFNEX_METADATA_PASSWORD"],
-               DEFNEX_UI_USER="admin", DEFNEX_UI_PASSWORD=secrets.token_hex(24))
+               DEFNEX_UI_USER="admin", DEFNEX_UI_ROLES='{"local:admin":"admin"}', DEFNEX_UI_PASSWORD=secrets.token_hex(24))
     (tmp / "workspace.toml").write_text(workspace.replace("${COPY_PASSWORD}", password))
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

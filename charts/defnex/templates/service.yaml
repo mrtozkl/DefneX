@@ -6,10 +6,6 @@ metadata:
   labels:
     {{- include "defnex.labels" . | nindent 4 }}
     app.kubernetes.io/component: control-plane
-  annotations:
-    prometheus.io/scrape: "true"
-    prometheus.io/port: {{ .Values.controlPlane.service.port | quote }}
-    prometheus.io/path: "/metrics"
 spec:
   type: {{ .Values.controlPlane.service.type }}
   ports:

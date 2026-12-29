@@ -4,7 +4,7 @@ All four controls are opt-in. Use an isolated staging environment with the same 
 
 ## Find delivery controls in the console
 
-Open **Pipelines → Edit pipeline → Replication settings** on a stopped job. Select the source, target and start mode first. These choices determine which controls are available. Check the linked prerequisites before enabling each option.
+Open **Pipelines â†’ Edit pipeline â†’ Replication settings** on a stopped job. Select the source, target and start mode first. These choices determine which controls are available. Check the linked prerequisites before enabling each option.
 
 | Control in the editor | Use it for |
 | --- | --- |
@@ -14,7 +14,7 @@ Open **Pipelines → Edit pipeline → Replication settings** on a stopped job. 
 | **Verify both catalogs before each CDC batch** | [Schema checks](#guard-schema-changes) for fixed relational tables |
 | **Fence stale workers** | [Write fencing](#fence-worker-writes) during a takeover |
 
-Choose **Apply changes → Validate → Save changes**. Test a known change and inspect the checkpoint. **Schema changes → Compare** reviews table definitions on demand. Use the CLI procedures below for content reconciliation and resolution of uncertain deliveries.
+Choose **Apply changes â†’ Validate â†’ Save changes**. Test a known change and inspect the checkpoint. **Schema changes â†’ Compare** reviews table definitions on demand. Use the CLI procedures below for content reconciliation and resolution of uncertain deliveries.
 
 ## Relational transactions
 
@@ -85,7 +85,7 @@ A worker must acquire a strictly newer ownership epoch. Each write checks that e
 
 ## Guard CDC deliveries
 
-Upgrade management PostgreSQL to schema 11 first. Use these options in the managed job configuration. Each option defaults to false.
+Upgrade management PostgreSQL to schema 12 first. Use these options in the managed job configuration. Each option defaults to false.
 
 ```toml
 [jobs.engine]
@@ -154,3 +154,31 @@ For Helm, use `controlPlane.auth.enabled=true`, `controlPlane.auth.oidcSecret=<d
 The UI verifies discovery at startup and retrieves signing keys from the discovered HTTPS JWKS endpoint during login. Discovery and endpoint URLs must have no query, fragment or embedded credentials. Configure the ingress to omit callback query parameters from access logs. Single-use sign-in state is bound to the browser by a secure cookie, held in memory for five minutes and limited to 1,024 outstanding requests. Restarting the UI clears pending logins.
 
 In OIDC mode local and LDAP logins and earlier password sessions are rejected. Only explicitly assigned subjects can sign in. Sessions expire after at most 15 minutes or at ID token expiry, whichever comes first. Sign-out revokes the console session and clears the cookie. [Administrators can also revoke active sessions](console-security.md#session-revocation). The provider session may remain active. MFA enrollment and challenges are handled by the identity provider.
+
+## Central masking and dual approval
+
+### Review a mapping
+
+Open **Pipelines → Edit pipeline → Data lineage**. Follow the saved job to each downstream destination. The view matches exact connection IDs, namespaces and table names. It includes disabled jobs in the visible workspace. Aliases, implicit default schemas, dynamic table selection and external consumers can hide additional paths. Review any return path before starting workers.
+
+Under **Column mapping**, choose **Sensitive candidates** or **Candidates without a mask**. The filters use field names such as email, phone, IBAN, TCKN and account number, including renamed fields. They inspect no row values. Review false positives and missed fields with the data owner. Select a strategy for each field or use **Bulk mask**, then apply and save.
+
+### Require masking
+
+Stop writers and take a backup before upgrading management PostgreSQL to schema 12. The database owner can set the installation policy using a SQL editor. Both controls are opt-in. Keep policy write access away from console operators. The example assumes separate authorized accounts and explicit mappings for every job.
+
+```sql
+UPDATE defnex.governance_policy
+SET required_masks = ARRAY['email'], dual_approval = true
+WHERE singleton;
+```
+
+Managed workspace saves, rollbacks and new managed runs validate the policy. The check covers explicit mapped field names and their renamed destinations, ignoring ASCII case. Exclude unneeded fields with **Only copy listed columns** and a nonempty list. Otherwise include a mask for each required name that could pass through. Use one **Redact**, **Set null** or **SHA-256** rule per protected target. Keys and unfiltered overflow columns cannot carry protected data. Use explicit paths for nested fields. This validation cannot discover arbitrary fields inside opaque payloads. Test the actual destination before resuming jobs. Restart running jobs after a policy change. File-only workers do not consult the database policy.
+
+### Approve a restore or checkpoint reset
+
+1. Sign in with workspace save or checkpoint reset permission for the action. Stop affected jobs. From **Versions** choose **Restore** on the intended revision, or open the pipeline details and choose **Reset checkpoint**. Confirm. A pending request leaves the original state intact.
+2. Within ten minutes, a different authorized account opens the same action on the same resource. Check the requested version or checkpoint and the requester's identity before choosing **Approve**. Approval applies the change immediately. Use individual identities and avoid shared accounts.
+3. Verify the new workspace version or empty checkpoint, then review the audit log. After expiry or a state change recheck the resource and request a fresh review.
+
+The first API call returns HTTP 202 with a pending request ID. A second account repeats the request with `X-DefneX-Approval` and that ID. The server checks permissions again and consumes the matching request in the write transaction. A CLI rollback cannot approve a pending review. Logical recovery clears pending requests. Clear them explicitly during an isolated physical recovery before allowing access. This policy covers managed version rollback and checkpoint reset. Ordinary edits, operator SQL and file-mode operations remain separate privileges.

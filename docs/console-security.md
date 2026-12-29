@@ -1,8 +1,16 @@
 # Console access and managed credentials
 
+## Mandatory sign-in
+
+Both local and network installations check credentials, [role assignments](permissions.md) and applicable resource scopes. A password alone grants no permissions. Set the policy before startup. `DEFNEX_AUTH_ENABLED=false` is rejected. The [local launch example](console.md#start-the-console) sets up one administrator. Version 0.1.0 predates the mandatory checks. Keep `--auth-enabled` on that binary and avoid exposing existing installations until upgraded.
+
+Open the console address in a private browser window. You should see **Sign in** only. Choose **Local account**, **LDAP / Active Directory** or **Sign in with SSO** as configured. Check your identity in the sidebar. Select **Sign out** and use the browser Back button to check that access requires a new login. For a denied login ask the administrator to check the exact provider, username and group or scope assignment.
+
+The server redirects anonymous requests for `/` to a separate `/login` document. The login form, password exchange, OIDC start and callback, and minimal health and readiness probes are public. Panel assets, session details, workspace APIs and console metrics require a valid session and permissions. Protected APIs return 401 for missing or revoked sessions and 403 for insufficient privileges. Revocation takes effect on the next request. Keep proxies from caching either the login response or panel content.
+
 ## Rollout
 
-1. Take a verified backup of the management database. Stop older console processes and workers before migrating. Run `defnex metadata init` as the schema owner to upgrade versions 1 through 10 to version 11.
+1. Take a verified backup of the management database. Stop older console processes and workers before migrating. Run `defnex metadata init` as the schema owner to upgrade versions 1 through 11 to version 12.
 2. Use HTTPS at the ingress. Configure authentication and a private, randomly generated `DEFNEX_SESSION_SECRET` of at least 32 bytes. All replicas that serve the same console must use the same key, identity providers, roles, scope map and management database. [OIDC mode](enterprise-controls.md#oidc-sign-in-with-mandatory-mfa) currently uses one UI replica for the browser sign-in exchange.
 3. Start the console with `defnex ui --auth-enabled`. All users must sign in again when upgrading from schema 6 or earlier. Test the allowlist, sign-in and permissions with one administrator and one restricted account before moving traffic.
 4. Rotate the signing key if you restore a physical backup or change the identity provider. Update all replicas together. Keep administrative access to the deployment separate from the console in case a policy change locks out all users.

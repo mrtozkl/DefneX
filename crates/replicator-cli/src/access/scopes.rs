@@ -112,10 +112,6 @@ impl Policy {
         Ok(Self(Some(Arc::new(entries))))
     }
 
-    pub fn enabled(&self) -> bool {
-        self.0.is_some()
-    }
-
     pub fn resolve(&self, provider: &str, user: &str) -> Option<Visibility> {
         match &self.0 {
             None => Some(Visibility::All),

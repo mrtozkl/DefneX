@@ -74,7 +74,7 @@ controlPlane:
   autoStart: false
   credentialSecret: ""  # Managed workspace bindings for this UI only
   auth:
-    enabled: false
+    enabled: true
     localUser: "admin"
     scopesSecret: ""  # DEFNEX_UI_SCOPES JSON
     sessionSecret: ""  # DEFNEX_SESSION_SECRET
@@ -83,7 +83,8 @@ controlPlane:
     allowedNetworks: []
     deniedNetworks: []
     trustedProxies: []
-    passwordSecret: ""  # optional UI-only Secret with key DEFNEX_UI_PASSWORD
+    rolesSecret: ""  # DEFNEX_UI_ROLES. Defaults to passwordSecret for local login
+    passwordSecret: ""  # defaults to <release fullname>-ui-login for local auth
     oidcSecret: ""  # UI-only OIDC settings and subject roles, see docs/enterprise-controls.md
     ldapUrl: ""
     ldapBindDnTemplate: ""
@@ -116,7 +117,7 @@ ingress:
           pathType: Prefix
   tls: []
 
-# Prometheus metrics collection (shared across Control Plane and all independent Job Pods)
+# Prometheus collection for independent workers. UI metrics require a session.
 prometheus:
   metricsPort: 9090
   alerts:

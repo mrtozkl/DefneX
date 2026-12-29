@@ -2,6 +2,8 @@
 
 Use the [local Compose stack](../deployment/observability/compose.yaml) for a single continuous worker, or use the [Helm options](#kubernetes) with an existing monitoring installation. The two paths share the same Grafana dashboards. Nothing sends notifications outside the local stack by default.
 
+The console's `/metrics` endpoint requires a valid session with unrestricted console read access. Use a private worker metrics listener for automatic scraping. Keep liveness and readiness checks on `/healthz` and `/readyz`.
+
 ## Read the Metrics screen
 
 1. Open **Overview** and select a pipeline on the **Replication map**. Confirm the expected source, destination and status. Open **Metrics** in the sidebar.

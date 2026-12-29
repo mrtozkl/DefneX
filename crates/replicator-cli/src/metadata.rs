@@ -6,6 +6,7 @@ pub(crate) mod backup;
 mod catalog_guard;
 mod config;
 mod delivery;
+pub(crate) mod governance;
 pub(crate) mod logs;
 pub(crate) mod operations;
 pub(crate) mod pool;
@@ -30,7 +31,7 @@ use tokio_postgres::{Client, Error};
 pub(crate) use config::MetadataConfig;
 pub(crate) use run::Run;
 
-const VERSION: i32 = 11;
+const VERSION: i32 = 12;
 const TIMEOUT: Duration = Duration::from_secs(10);
 
 // Never expose PostgreSQL detail strings, which can include the failed row.
@@ -186,6 +187,14 @@ impl MetadataConfig {
             ))
             .await?;
         }
+        if version < 12 {
+            sql(tx.batch_execute(include_str!("metadata/012.sql"))).await?;
+            sql(tx.execute(
+                "INSERT INTO defnex.schema_migrations (version) VALUES (12)",
+                &[],
+            ))
+            .await?;
+        }
         sql(tx.commit()).await?;
         self.check().await
     }
@@ -194,6 +203,8 @@ impl MetadataConfig {
         let client = self.connect().await?;
         let ready: bool = sql(client.query_one(
             "SELECT max(version) = $1 AND NOT pg_is_in_recovery()
+             AND to_regclass('defnex.governance_policy') IS NOT NULL
+             AND to_regclass('defnex.pending_approvals') IS NOT NULL
              AND to_regclass('defnex.pending_deliveries') IS NOT NULL
              AND to_regclass('defnex.catalog_contracts') IS NOT NULL
              AND to_regclass('defnex.reconcile_reports') IS NOT NULL
@@ -238,9 +249,38 @@ impl MetadataConfig {
         read_cursor(&self.connect().await?, job).await
     }
 
+    #[cfg(test)]
     pub(crate) async fn reset(&self, job: &str) -> Result<()> {
-        let store = PgStore::acquire(self, job).await?;
-        store.reset().await
+        self.reset_reviewed(job, "cli", None).await.map(|_| ())
+    }
+
+    pub(crate) async fn reset_reviewed(
+        &self,
+        job: &str,
+        actor: &str,
+        id: Option<&str>,
+    ) -> Result<governance::Decision<()>> {
+        let mut store = PgStore::acquire(self, job).await?;
+        store.ensure_resolved().await?;
+        store.load().await?;
+        let tx = sql(store.client.transaction()).await?;
+        // Bind a review to the exact cursor, owner and configuration.
+        let revision:String=sql(tx.query_one(
+            "SELECT jsonb_build_array((SELECT max(version) FROM defnex.workspace_versions),
+              (SELECT max(run_id) FROM defnex.pipeline_runs WHERE pipeline_id=$1),
+              (SELECT encode(sha256(convert_to(payload,'UTF8')),'hex') FROM defnex.checkpoints WHERE pipeline_id=$1))::text",
+            &[&job])).await?.get(0);
+        if let Some(pending) = governance::review(&tx, "reset", job, &revision, actor, id).await? {
+            sql(tx.commit()).await?;
+            return Ok(governance::Decision::Pending(pending));
+        }
+        sql(tx.execute(
+            "DELETE FROM defnex.checkpoints WHERE pipeline_id=$1",
+            &[&job],
+        ))
+        .await?;
+        sql(tx.commit()).await?;
+        Ok(governance::Decision::Applied(()))
     }
 
     async fn import(&self, job: &str, bytes: &[u8]) -> Result<()> {
@@ -406,14 +446,9 @@ impl CheckpointStore for PgStore {
     }
 
     async fn reset(&self) -> Result<()> {
-        self.ensure_resolved().await?;
-        self.load().await?;
-        sql(self.client.execute(
-            "DELETE FROM defnex.checkpoints WHERE pipeline_id=$1",
-            &[&self.job],
+        Err(ReplicatorError::config(
+            "Reset managed checkpoints through the authorized console",
         ))
-        .await?;
-        Ok(())
     }
 }
 

@@ -99,7 +99,7 @@ def check_compose():
     config.write_text("PGBACKREST_REPO1_S3_KEY_SECRET=fixture\n", encoding="ascii")
     env = {k: v for k, v in os.environ.items() if not k.startswith("DEFNEX_")}
     env.update(DEFNEX_POSTGRES_PASSWORD="fixture", DEFNEX_METADATA_PASSWORD="metadata",
-               DEFNEX_UI_PASSWORD="ui", DEFNEX_RECOVERY_PASSWORD="recovery",
+               DEFNEX_UI_PASSWORD="ui", DEFNEX_UI_ROLES='{"local:admin":"admin"}', DEFNEX_RECOVERY_PASSWORD="recovery",
                DEFNEX_BACKUP_S3_BUCKET="logical", DEFNEX_PITR_ENV_FILE=str(config))
     raw = subprocess.check_output(["docker", "compose", "--env-file", str(config), "-f", "compose.metadata.yaml",
                                    "-f", "compose.pitr.yaml", "--profile", "backup", "config", "--format", "json"],

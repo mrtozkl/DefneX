@@ -467,15 +467,12 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
 }));
 (async () => {
   let browser;
-  const { app, root, work } = await server();
+  const { app, root, work } = await server('admin');
   try {
     for (let i = 0; i < 50; i++) {
       if (app.exitCode !== null) throw Error('UI server exited during startup');
-      const response = await fetch(root + '/api/workspace').catch(() => null);
-      if (response?.ok) {
-        assert.equal((await response.json()).config_path, work + '/cfg.toml');
-        break;
-      }
+      const response = await fetch(root + '/healthz').catch(() => null);
+      if (response?.ok) break;
       if (i === 49) throw Error('Timed out waiting for UI');
       await delay(100);
     }
@@ -490,13 +487,26 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     page.on('console', (m) => {
       if (m.type() === 'error') console.error(m.text(), m.location().url.split('?')[0]);
     });
+    for (const path of ['/api/workspace','/api/auth/session','/metrics','/api/status','/api/export/k8s']) {
+      assert.equal((await page.request.get(root + path)).status(), 401, path);
+    }
+    const shell = await page.request.get(root, {maxRedirects:0});
+    assert.equal(shell.status(), 303);
+    assert.equal(shell.headers().location, '/login');
     await page.goto(root);
+    assert.equal(await page.locator('#app').count(), 0);
+    assert(!((await page.content()).includes('/api/workspace')));
+    await page.fill('[name=username]', 'tester');
+    await page.fill('[name=password]', 'fixture-only');
+    await page.locator('#loginForm button').click();
     await page.locator('#app').waitFor();
+    assert.match((await page.request.get(root)).headers()['cache-control'], /no-store/);
+    assert.equal((await (await page.request.get(root + '/api/workspace')).json()).config_path, work + '/cfg.toml');
     const click = async (s) => page.locator(s).first().click();
     const shot = async (n) => page.screenshot({ path: 'target/ui-check/' + n + '.png', fullPage: true });
     const { permissions } = await (await page.request.get(root + '/api/auth/session')).json();
-    assert.equal((await page.request.get(root + '/api/audit')).status(), 403);
-    assert(!permissions.includes('audit.read'));
+    assert.equal((await page.request.get(root + '/api/audit')).status(), 200);
+    assert(permissions.includes('audit.read'));
     await shot('default');
     await click('#actions button');
     await page.locator('[name=identifier]').fill('test-stream');
@@ -738,6 +748,7 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     );
     assert(await page.locator('[name=key]').first().isChecked());
     await page.locator('[name=target_column]').nth(1).click();
+    assert.match(await page.locator('[data-filter="unprotected"]').textContent(), /2$/);
     await click('#catalog-choices [data-value="contact"]');
     await page.locator('[name=mask]').nth(1).selectOption('email');
     await page.locator('[name=mask]').nth(2).selectOption('partial');
@@ -760,6 +771,8 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.locator('#drawer').waitFor({ state: 'hidden' });
     await click('[data-action=edit]:enabled');
     await page.waitForFunction(() => document.querySelectorAll('.column-row').length === 5);
+    assert.match(await page.locator('.lineage').textContent(), /EMAIL → contact \[email\]/);
+    assert.match(await page.locator('[data-filter="unprotected"]').textContent(), /0$/);
     const email = page
       .locator('.column-row')
       .filter({ has: page.locator('[name=source_column][value=EMAIL]') });
@@ -806,7 +819,9 @@ const statuses = pipelines.map(([job_id, , , events_applied, batches_committed, 
     await page.setViewportSize({ width: 1270, height: 760 });
     login = true;
     await page.reload();
+    await page.waitForURL(root + '/login');
     await page.locator('#login').waitFor();
+    assert.equal(await page.locator('#app').count(), 0);
     await shot('login');
     for (const role of ['viewer', 'operator', 'admin']) await testAccess(browser, role);
     await testScope(browser);
