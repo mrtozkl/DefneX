@@ -27,7 +27,7 @@
 - [x] [Sürekli WAL arşivleme ve PITR](docs/metadata-resilience.md) için pgBackRest ekle. PostgreSQL 16 üzerinde yerel depodan ve TLS ile S3 uyumlu SeaweedFS üzerinden hedef zamanın iki tarafındaki kayıtları doğrula.
 - [ ] Kurumun tesis dışı S3 veya MinIO deposunda üretim hacmiyle tatbikat yap. Kurtarılabilen son işlemi ve servisin tekrar yazmaya başladığı süreyi ölç (RPO/RTO).
 - [x] [Üç düğümlü CloudNativePG yapılandırması](charts/defnex-postgres) ile otomatik devralmayı tanımla. Barman arşiv ayarlarını ve kaynak şemalarını denetle. Üç PostgreSQL sürecinde senkron yazımı ve betikle devralmayı test et.
-- [ ] Canlı Kubernetes test kümesinde operatörün otomatik seçimini, eski birincilin izole edilmesini ve worker bağlantılarının yenilenmesini doğrula.
+- [x] [Yerel Kubernetes tatbikatında](docs/metadata-resilience.md#losing-a-database-and-worker-together) CloudNativePG'nin yeni birincili seçtiğini, durdurulan eski düğümün yazamadığını, son onaylı kaydı ve senkron yazımı doğrula. Üç PostgreSQL 16 örneği aynı Docker sunucusundaydı.
 - [x] [Yedekleme ve kurtarma ekranı](docs/metadata-backup.md#backups-in-the-console) ekle. Yetki, doğrulama, ayrı boş hedef, kesintiye uğrayan istekler ve v5 yedeğinin v6 olarak açılmasını kontrol et.
 
 ## P0.2 • Veri bütünlüğü
@@ -69,7 +69,7 @@
 - [x] [Yönetim bağlantısı kesildiğinde](scripts/check-clean-install.py) bekleyen yazım çözülene kadar devralmayı engelle. Eski worker çalışırken ikinci worker’ın reddini ve altı tekil yazımı doğrula.
 - [x] [Geçici Kubernetes kümesinde](scripts/check-metadata-kind.py) birincil worker'ı SIGKILL ile sonlandır. Yedek Pod'un yeni sahiplik numarası ve mevcut checkpoint ile devralmasını, iki kaydın birer kez yazılmasını doğrula.
 - [x] MongoDB, SQL Server ve Oracle hedeflerinde yeni sahiplik numarasına geçildikten sonra önceki worker'ın yazımını reddet.
-- [ ] Çok düğümlü Kubernetes ortamında düğüm kaybını ve yönetim PostgreSQL'inin otomatik devralması ile eşzamanlı worker kaybını sına.
+- [x] Dört düğümlü kind kümesinde aktif worker ile yönetim PostgreSQL birincilinin aynı anda kaybını sına. 0.1.0'da yedek yeniden başlatıldı. Düzeltmeyle yedek Pod yeniden başlamadan devraldı, iki kayıt birer kez yazıldı. Kopma sırasında istenen durdurma da uygulandı.
 - [ ] Kontrollü geri yükleme ve felaket kurtarma prosedürlerini canlı veritabanlarında doğrula.
 
 ## P1 • Operasyon ve yönetişim
@@ -102,7 +102,7 @@
 - [ ] [Kesintisiz 7 günlük testi](docs/clean-install.md#extended-postgresql-run) ve son yeniden başlatma kontrolünü tamamla. İlk denemenin son ilerleme kaydı 6.783.100 güncellemeydi. Docker Desktop kapanınca test kesildi. Önceki süreyi yeni denemeye ekleme.
 - [ ] Üretimde kullanılan diğer kaynak ve hedef çiftlerinin canlı test matrisini tamamla.
 - [x] [Bağımlılık ve imaj taraması, CycloneDX SBOM ve Cosign ile imzalı sürüm paketlerini](docs/release-security.md) CI'a ekle.
-- [ ] İlk yetkilendirilmiş sürüm etiketinde GitHub OIDC kimliğini ve imzalanmış paketlerin bağımsız doğrulamasını kontrol et.
+- [x] [v0.1.0](https://github.com/mrtozkl/DefneX/releases/tag/v0.1.0) için [GitHub OIDC imzasını](https://github.com/mrtozkl/DefneX/actions/runs/52576596764) bağımsız Cosign doğrulamasıyla kontrol et. İmzalı dört özeti, yayımlanan altı dosyayı ve Docker imajının sürümünü doğrula.
 
 ## P2 • Genişletmeler
 
