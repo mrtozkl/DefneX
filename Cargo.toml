@@ -27,7 +27,7 @@ bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 ring = "0.17"
-toml = "0.8"
+toml = "1.2"
 clap = { version = "4", features = ["derive"] }
 thiserror = "2"
 tracing = "0.1"
