@@ -186,6 +186,28 @@ key_columns=["id"]
 
     def start(pod, standby=False):
         args = ["run", "--job", "kind_job"] + (["--standby"] if standby else [])
+        # Port forwarding reaches the deployment directly. After a rollback the
+        # Service can still route to the terminating PostgreSQL pod. Probe it
+        # from the worker's network namespace before starting the worker once.
+        readiness = {
+            "name": "wait-for-metadata",
+            "image": "postgres:16-alpine",
+            "imagePullPolicy": "Never",
+            "securityContext": {
+                "allowPrivilegeEscalation": False,
+                "capabilities": {"drop": ["ALL"]},
+                "runAsNonRoot": True,
+                "runAsUser": 70,
+            },
+            "command": ["sh", "-ec"],
+            "args": [
+                'for i in $(seq 1 12); do '
+                'pg_isready -h "$1" -U defnex -d defnex -t 2 && exit 0; '
+                'sleep 1; done; exit 1',
+                "wait-for-metadata",
+                resource,
+            ],
+        }
         container = {
             "name": "worker",
             "image": worker_image,
@@ -228,6 +250,7 @@ key_columns=["id"]
                         "automountServiceAccountToken": False,
                         "enableServiceLinks": False,
                         "restartPolicy": "Never",
+                        "initContainers": [readiness],
                         "containers": [container],
                     },
                 }
@@ -251,7 +274,10 @@ key_columns=["id"]
         )
 
     def disconnect_watch(pod):
-        wait_until(lambda: "standby waiting" in kubectl("logs", pod), "standby registration")
+        wait_until(
+            lambda: "standby waiting" in kubectl("logs", pod, "-c", "worker"),
+            "standby registration",
+        )
         wait_until(lambda: watcher().isdigit(), "idle watch session")
         pid = watcher()
         assert pid.isdigit()
@@ -322,7 +348,7 @@ key_columns=["id"]
             "WHERE pipeline_id='kind_job' AND finished_at IS NULL RETURNING run_id"
         ).isdigit()
         wait_until(
-            lambda: "standby disarmed" in kubectl("logs", replacement),
+            lambda: "standby disarmed" in kubectl("logs", replacement, "-c", "worker"),
             "standby respecting the stop after reconnect",
         )
         assert sql("SELECT count(*) FROM defnex.pipeline_runs WHERE pipeline_id='kind_job'") == "2"
@@ -334,7 +360,8 @@ key_columns=["id"]
     except Exception:
         for pod in (primary, fallback, replacement):
             try:
-                print(kubectl("logs", pod, "--tail=10").replace(db_password, "***"))
+                print(kubectl("logs", pod, "-c", "wait-for-metadata", "--tail=12"))
+                print(kubectl("logs", pod, "-c", "worker", "--tail=10").replace(db_password, "***"))
             except subprocess.SubprocessError:
                 pass
         raise
