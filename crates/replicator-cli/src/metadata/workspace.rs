@@ -4,6 +4,7 @@ use std::path::Path;
 use replicator_core::{PipelineConfig, WorkspaceConfig};
 use tokio_postgres::GenericClient;
 
+use super::governance::{self, Decision};
 use super::{lock_job, sql, Client, MetadataConfig, ReplicatorError, Result};
 use crate::settings;
 
@@ -172,13 +173,30 @@ impl MetadataConfig {
         secrets: &Path,
         actor: &str,
     ) -> Result<Snapshot> {
+        match self
+            .publish_reviewed(expected, change, secrets, actor, None)
+            .await?
+        {
+            Decision::Applied(s) => Ok(s),
+            Decision::Pending(_) => Err(ReplicatorError::config("Second approval required")),
+        }
+    }
+
+    pub(crate) async fn publish_reviewed(
+        &self,
+        expected: i64,
+        change: Change,
+        secrets: &Path,
+        actor: &str,
+        id: Option<&str>,
+    ) -> Result<Decision<Snapshot>> {
         let mut client = self.connect().await?;
         let tx = sql(client.transaction()).await?;
         sql(tx.batch_execute("SELECT pg_advisory_xact_lock(160370002::bigint)")).await?;
         let before = fetch(&tx, None).await?;
         if before.version != expected {
             if actor == "bootstrap" && expected == 0 {
-                return Ok(before);
+                return Ok(Decision::Applied(before));
             }
             return Err(stale());
         }
@@ -200,6 +218,25 @@ impl MetadataConfig {
             }
         };
         incoming.validate()?;
+        let fields = governance::required_masks(&tx).await?;
+        for job in &incoming.jobs {
+            governance::enforce(&job.mappings, &fields)?;
+        }
+        if let Some(version) = from {
+            if let Some(pending) = governance::review(
+                &tx,
+                "rollback",
+                &version.to_string(),
+                &expected.to_string(),
+                actor,
+                id,
+            )
+            .await?
+            {
+                sql(tx.commit()).await?;
+                return Ok(Decision::Pending(pending));
+            }
+        }
         for id in changed_jobs(&before.raw, &incoming)? {
             lock_job(tx.client(), id).await?;
         }
@@ -222,6 +259,6 @@ impl MetadataConfig {
         ))
         .await?;
         sql(tx.commit()).await?;
-        Ok(Snapshot { version, raw })
+        Ok(Decision::Applied(Snapshot { version, raw }))
     }
 }

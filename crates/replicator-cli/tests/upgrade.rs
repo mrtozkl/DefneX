@@ -176,11 +176,44 @@ fn reject_wrong_document_and_unknown_options_before_backup() {
     }
 }
 #[test]
+fn ui_cannot_start_anonymous_even_on_loopback() {
+    let temp = tempfile::tempdir().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    for disabled in [None, Some("false"), Some("0"), Some("true")] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_defnex"));
+        for (key, _) in std::env::vars_os() {
+            if key.to_string_lossy().starts_with("DEFNEX_") {
+                cmd.env_remove(key);
+            }
+        }
+        if let Some(value) = disabled {
+            cmd.env("DEFNEX_AUTH_ENABLED", value)
+                .env("DEFNEX_UI_PASSWORD", "test-only");
+        }
+        let output = cmd
+            .current_dir(temp.path())
+            .args(["ui", "--bind", &listener.local_addr().unwrap().to_string()])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let reason = if disabled == Some("true") {
+            "DEFNEX_UI_ROLES"
+        } else {
+            "authentication"
+        };
+        assert!(String::from_utf8_lossy(&output.stderr).contains(reason));
+        assert!(!temp.path().join("defnex.toml").exists());
+    }
+}
+
+#[test]
 fn strict_ui_startup_never_seeds_a_missing_workspace() {
     let temp = tempfile::tempdir().unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_defnex"))
         .current_dir(temp.path())
+        .env("DEFNEX_UI_PASSWORD", "only-for-this-test")
+        .env("DEFNEX_UI_ROLES", r#"{"local:admin":"admin"}"#)
         .args([
             "ui",
             "--require-existing",

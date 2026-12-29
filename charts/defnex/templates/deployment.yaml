@@ -21,7 +21,7 @@
 {{- end }}
 {{- if not .Values.existingSecret }}
 {{- range $key, $_ := .Values.secrets }}
-{{- if or (hasPrefix "DEFNEX_VAULT_" $key) (hasPrefix "DEFNEX_AWS_AGENT_" $key) (has $key (list "DEFNEX_SECRET_BINDINGS" "DEFNEX_SESSION_SECRET" "DEFNEX_UI_SCOPES")) }}
+{{- if or (hasPrefix "DEFNEX_UI_" $key) (hasPrefix "DEFNEX_LDAP_" $key) (eq $key "DEFNEX_AUTH_ENABLED") (hasPrefix "DEFNEX_VAULT_" $key) (hasPrefix "DEFNEX_AWS_AGENT_" $key) (has $key (list "DEFNEX_SECRET_BINDINGS" "DEFNEX_SESSION_SECRET" "DEFNEX_UI_SCOPES")) }}
 {{- fail "Keep access policy, session keys and external bindings outside workspace secrets" }}
 {{- end }}
 {{- if hasPrefix "DEFNEX_SIEM_" $key }}
@@ -50,6 +50,23 @@
 {{- end }}
 {{- end }}
 {{- if .Values.controlPlane.enabled }}
+{{- if not $auth.enabled }}
+{{- fail "The network UI requires controlPlane.auth.enabled=true" }}
+{{- end }}
+{{- $login := $auth.passwordSecret }}
+{{- if and (not $login) (not $auth.ldapUrl) (not $oidc) }}
+{{- $login = printf "%s-ui-login" (include "defnex.fullname" .) }}
+{{- end }}
+{{- if and $login (eq $login (include "defnex.secretName" .)) }}
+{{- fail "Use a dedicated passwordSecret separate from workspace credentials" }}
+{{- end }}
+{{- $roles := default $login $auth.rolesSecret }}
+{{- if and (not $oidc) (not $roles) (not $auth.ldapGroupPermissions) }}
+{{- fail "LDAP requires rolesSecret or ldapGroupPermissions" }}
+{{- end }}
+{{- if and $roles (eq $roles (include "defnex.secretName" .)) }}
+{{- fail "Use a dedicated rolesSecret separate from workspace credentials" }}
+{{- end }}
 {{- $metadataEnv := include "defnex.metadataEnv" . }}
 {{- $metadataCA := and (eq $pg.mode "external") $pg.external.caSecret }}
 apiVersion: apps/v1
@@ -72,13 +89,11 @@ spec:
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         checksum/secret: {{ include (print $.Template.BasePath "/secret.yaml") . | sha256sum }}
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "8080"
-        prometheus.io/path: "/metrics"
       labels:
         {{- include "defnex.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: control-plane
     spec:
+      automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
         fsGroup: 10001
@@ -163,7 +178,14 @@ spec:
                   key: {{ $key }}
             {{- end }}
             {{- end }}
-            {{- with .Values.controlPlane.auth.passwordSecret }}
+            {{- if and (not $oidc) $roles }}
+            - name: DEFNEX_UI_ROLES
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $roles | quote }}
+                  key: DEFNEX_UI_ROLES
+            {{- end }}
+            {{- with $login }}
             - name: DEFNEX_UI_PASSWORD
               valueFrom:
                 secretKeyRef:

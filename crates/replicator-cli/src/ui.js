@@ -156,7 +156,21 @@ function toast(message, error = false) {
   $('toast').hidden = false;
   toastTimer = setTimeout(() => ($('toast').hidden = true), 4500);
 }
-async function request(path, method = 'GET', body, raw = false) {
+async function reviewedAction(path, body, description) {
+  const first = await request(path, 'POST', body);
+  const review = first.pending_approval;
+  if (!review) return first;
+  if (!review.can_approve) {
+    toast('Request saved. A different authorized account must review this action within ten minutes.');
+    return null;
+  }
+  if (!await confirmAction('Approve ' + description + '?',
+    'Requested by ' + review.requested_by + '. This will perform the action immediately.', 'Approve')) return null;
+  const result = await request(path, 'POST', body, false, review.id);
+  if (result.pending_approval) throw Error('Approval is still pending.');
+  return result;
+}
+async function request(path, method = 'GET', body, raw = false, approval = null) {
   const versioned = (method === 'PUT' && path === '/api/workspace') ||
     (method === 'POST' && path === '/api/workspace/rollback');
   const res = await fetch(path, {
@@ -164,29 +178,16 @@ async function request(path, method = 'GET', body, raw = false) {
     cache: 'no-store',
     headers: {
       ...(body ? { 'Content-Type': 'application/json' } : {}),
+      ...(approval ? { 'X-DefneX-Approval': approval } : {}),
       ...(versioned && managed() ? { 'If-Match': '"' + workspaceVersion + '"' } : {}),
       ...(raw === 'dataset' ? { Accept: 'application/x-ndjson' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
   });
-  if (res.status === 401 && !['/api/auth/login','/api/auth/session'].includes(path)) {
-    $('sessionDialog').close();
-    $('sessionList').replaceChildren();
-    clearInterval(timer);
-    auditEvents = [];
-    auditRevision++;
-    records = [];
-    recordsRevision++;
-    clearRetention();
-    if (page === 'audit' || recordPage()) {
-      $('rows').replaceChildren();
-      $('fields').replaceChildren();
-    }
-    $('drawer').close();
-    $('confirm').close();
-    $('app').hidden = true;
-    $('login').hidden = false;
-    $('loginError').textContent = 'Session expired. Sign in again.';
+  if (res.status === 401 || (res.status === 403 &&
+      ['/api/auth/session', '/api/status', '/api/workspace'].includes(path) && !body)) {
+    leaveConsole();
+    throw Error('Sign in again.');
   }
   if (raw === 'dataset' && res.ok) {
     const size = Number(res.headers.get('x-preview-bytes'));
@@ -1574,6 +1575,7 @@ function openJob(i) {
       '<p>Enable the dead letter queue only after setting DEFNEX_DLQ_KEY on the worker.</p>' +
       '</div><div class="bar"><h3>Mappings</h3><div class="grow"></div><button type="button" data-action="addMap">+ Add mapping</button></div>' +
       '<p>Select a table to match columns by name. Edit targets, keys and masking below.</p>' +
+      savedLineage(workspace.jobs, job.job_id) +
       '<div id="mappings">' +
       job.mappings.map(mappingFields).join('') +
       '</div>',
@@ -1958,7 +1960,8 @@ async function restoreWorkspace(version) {
   $('app').inert = true;
   try {
     const data = reload ? await request('/api/workspace')
-      : await request('/api/workspace/rollback', 'POST', {version});
+      : await reviewedAction('/api/workspace/rollback', {version}, 'restore of version ' + num(version));
+    if (!data) return;
     replaceWorkspace(data);
     navigate(page);
     toast(reload ? 'Workspace reloaded.' : 'Restored as version ' + num(workspaceVersion) + '.');
@@ -2087,7 +2090,7 @@ async function handleAction(action, i, button) {
         ))
       )
         return;
-      await request(jobUrl(id, 'checkpoint/reset'), 'POST');
+      if (!await reviewedAction(jobUrl(id, 'checkpoint/reset'), undefined, 'checkpoint reset for ' + id)) return;
       $('drawer').close();
       toast('Checkpoint reset.');
       return;
@@ -2278,9 +2281,8 @@ function initControls() {
       return;
     try {
       await request('/api/auth/logout', 'POST');
-      dirty = false;
-      clearRetention();
-      location.reload();
+      signOutChannel?.postMessage('logout');
+      leaveConsole();
     } catch (err) {
       toast(err.message, true);
     }
@@ -2291,66 +2293,66 @@ function initControls() {
       e.returnValue = true;
     }
   });
-  $('oidcLogin').onclick = () => location.assign('/api/auth/oidc/start');
-  $('loginForm').onsubmit = async (e) => {
-    e.preventDefault();
-    $('loginError').textContent = '';
-    try {
-      await request('/api/auth/login', 'POST', Object.fromEntries(new FormData(e.target)));
-      e.target.reset();
-      if (session?.authenticated) {
-        dirty = false;
-        clearRetention();
-        location.reload();
-      } else await init();
-    } catch (err) {
-      $('loginError').textContent = err.message;
-    }
-  };
 }
+const signOutChannel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('defnex-session') : null;
+let leaving = false;
+function leaveConsole() {
+  if (leaving) return;
+  leaving = true;
+  clearInterval(timer);
+  dirty = false;
+  clearRetention();
+  document.body.replaceChildren();
+  location.replace('/login');
+}
+if (signOutChannel) signOutChannel.onmessage = leaveConsole;
+function permitted(current) {
+  return current.auth_enabled && current.authenticated && current.permissions?.includes('console.read');
+}
+async function recheckSession() {
+  if (!session || leaving || document.hidden) return;
+  try {
+    const current = await request('/api/auth/session');
+    if (!permitted(current) || current.username !== session.username || current.provider !== session.provider ||
+        JSON.stringify(current.permissions) !== JSON.stringify(session.permissions)) return leaveConsole();
+    if (!document.hidden && !leaving) document.body.style.visibility = '';
+  } catch {
+    leaveConsole();
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) document.body.style.visibility = 'hidden';
+  else recheckSession();
+});
 async function init() {
   try {
-    const previous = session;
     session = await request('/api/auth/session');
-    const sso = Boolean(session.oidc_enabled);
-    $('oidcLogin').hidden = !sso;
-    for (const item of $('loginForm').querySelectorAll('label, button:not(#oidcLogin)')) item.hidden = sso;
-    for (const field of $('loginForm').querySelectorAll('select, input')) field.disabled = sso;
-    if (session.auth_enabled && !session.authenticated) {
-      $('login').hidden = false;
-      return;
-    }
-    if (
-      !workspace ||
-      !dirty ||
-      previous?.username !== session.username ||
-      JSON.stringify(previous?.permissions) !== JSON.stringify(session.permissions) ||
-      previous?.provider !== session.provider
-    ) {
-      replaceWorkspace(await request('/api/workspace'));
-    }
-    $('login').hidden = true;
+    if (!permitted(session)) return leaveConsole();
+    replaceWorkspace(await request('/api/workspace'));
+    if (leaving) return;
+    if (!document.hidden) document.body.style.visibility = '';
     $('app').hidden = false;
-    $('user').textContent = session.auth_enabled ? session.username : 'Local workspace';
+    $('user').textContent = session.username;
     $('avatar').innerHTML = icon('user');
-    $('provider').textContent = session.auth_enabled
-      ? session.provider.toUpperCase() + ' · ' + session.role
-      : 'Authentication off';
+    $('provider').textContent = session.provider.toUpperCase() + ' · ' + session.role;
     $('provider').title = session.permissions.join(', ');
     $('manageSessions').hidden = !can('session.manage');
-    $('logout').hidden = !session.auth_enabled;
+    $('logout').hidden = false;
     online = true;
     navigate('home');
     await refreshStatus();
     clearInterval(timer);
     timer = setInterval(() => {
-      if (!paused && !document.hidden) refreshStatus();
+      if (paused) recheckSession();
+      else if (!document.hidden) refreshStatus();
     }, 4000);
   } catch (err) {
+    if (leaving) return;
     $('app').hidden = true;
-    $('login').hidden = false;
-    $('loginError').textContent = err.message + ' · Reload to retry.';
+    $('startupError').hidden = false;
+    $('startupError').textContent = err.message + ' · Reload to retry.';
   }
 }
+window.addEventListener('pageshow', e => { if (e.persisted) location.reload(); });
 initControls();
 init();

@@ -120,7 +120,7 @@ struct UiArgs {
     #[arg(long, value_name = "PATH", default_value = "secrets.env")]
     secrets: PathBuf,
     /// Socket address to bind the Control UI, Prometheus /metrics, & health probes.
-    #[arg(long, value_name = "ADDR", default_value = "0.0.0.0:8080")]
+    #[arg(long, value_name = "ADDR", default_value = "127.0.0.1:8080")]
     bind: SocketAddr,
     /// Require a saved, valid workspace and resolvable credentials before serving.
     #[arg(long)]
@@ -137,10 +137,10 @@ struct UiArgs {
     /// Prometheus metrics port for exported worker pods.
     #[arg(long, default_value_t = 9090)]
     metrics_port: u16,
-    /// Enable UI authentication (local user/pass and/or LDAP). Required with management PostgreSQL.
+    /// Compatibility flag. Authentication is mandatory for every UI listener.
     #[arg(long)]
     auth_enabled: bool,
-    /// Local UI username (when --auth-enabled or DEFNEX_AUTH_ENABLED=true is set).
+    /// Local UI username.
     #[arg(long)]
     auth_user: Option<String>,
     /// Local UI password or `sha256:<hex>` hash (or env DEFNEX_UI_PASSWORD).
@@ -352,9 +352,17 @@ async fn dispatch(cli: Cli) -> Result<()> {
         }
         Commands::Ui(args) => {
             init_tracing();
-            let auth_enabled = args.auth_enabled
-                || std::env::var("DEFNEX_AUTH_ENABLED")
-                    .is_ok_and(|v| v.eq_ignore_ascii_case("true") || v == "1");
+            if let Some(value) = std::env::var_os("DEFNEX_AUTH_ENABLED") {
+                if !value
+                    .to_str()
+                    .is_some_and(|s| s == "1" || s.eq_ignore_ascii_case("true"))
+                {
+                    return Err(ReplicatorError::config(
+                        "UI authentication cannot be disabled",
+                    ));
+                }
+            }
+            let auth_enabled = true;
             let session_secret = match args
                 .session_secret
                 .or_else(|| std::env::var("DEFNEX_SESSION_SECRET").ok())
@@ -380,8 +388,8 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 ldap_bind_dn_template.as_deref(),
             )?;
             let oidc = auth::oidc::Provider::from_env(auth_enabled, &access).await?;
-            if oidc.is_some() && session_secret.len() < 32 {
-                return Err(ReplicatorError::config("OIDC requires at least 32 bytes in DEFNEX_SESSION_SECRET or an automatically generated key"));
+            if session_secret.len() < 32 {
+                return Err(ReplicatorError::config("The console requires at least 32 bytes in DEFNEX_SESSION_SECRET or an automatically generated key"));
             }
             let metadata = metadata::MetadataConfig::from_env()?;
             let mut auth_cfg = auth::AuthConfig {
@@ -403,8 +411,8 @@ async fn dispatch(cli: Cli) -> Result<()> {
                 session_secret,
                 session_ttl_secs: 86_400,
             };
+            auth_cfg.require_login()?;
             if let Some(cfg) = &metadata {
-                auth_cfg.require_managed_login()?;
                 cfg.migrate().await?;
                 auth_cfg.access.set_metadata(cfg.clone());
             }
@@ -514,8 +522,8 @@ async fn execute_run(args: RunArgs) -> Result<()> {
         let job_id = args.job.as_deref().ok_or_else(|| {
             ReplicatorError::config("--job is required when --workspace is specified")
         })?;
-        let ws = WorkspaceConfig::from_toml_file_with_lookup(ws_path, &lookup)?;
-        ws.build_pipeline_config(job_id)?
+        let ws = WorkspaceConfig::from_toml_str_unresolved(&std::fs::read_to_string(ws_path)?)?;
+        ws.pipeline_with_lookup(job_id, &lookup)?
     } else {
         let cfg_path = args.config.as_ref().ok_or_else(|| {
             ReplicatorError::config("either --config or --workspace + --job must be provided")

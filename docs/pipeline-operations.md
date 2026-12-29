@@ -2,10 +2,10 @@
 
 ## Scheduled starts
 
-Use the authenticated console connected to [management PostgreSQL](metadata-deployment.md). Upgrade the schema to v11 with `defnex metadata init` after stopping older workers and consoles and taking a verified backup. Schedules and schema baselines remain in the database across console restarts. File-only installations keep manual starts.
+Use the authenticated console connected to [management PostgreSQL](metadata-deployment.md). Upgrade the schema to v12 with `defnex metadata init` after stopping older workers and consoles and taking a verified backup. Schedules and schema baselines remain in the database across console restarts. File-only installations keep manual starts.
 
-1. Under **Pipelines → Edit pipeline**, check **Enable for automatic start** and save the workspace. Open **Schedules** with unscoped `workspace.save` and `job.start` access.
-2. Select **Pipeline** and set **Next start** to a future local date and time. In **Repeat every (min)** enter `0` for a single start or a fixed interval of 1–525600 minutes. Use `30` for the example below. A 1440-minute interval can change local time across daylight saving transitions.
+1. Under **Pipelines â†’ Edit pipeline**, check **Enable for automatic start** and save the workspace. Open **Schedules** with unscoped `workspace.save` and `job.start` access.
+2. Select **Pipeline** and set **Next start** to a future local date and time. In **Repeat every (min)** enter `0` for a single start or a fixed interval of 1â€“525600 minutes. Use `30` for the example below. A 1440-minute interval can change local time across daylight saving transitions.
 3. Choose **Save schedule**, review the time and confirm **Schedule**. Check **Next start** and **Status** in the saved schedules table. After the due time, compare **Last attempt** with **Run history**.
 4. Use **Pause** to prevent future starts. To stop the current run, use [Workers](metadata-operations.md#operate-a-worker). A workspace change suspends the schedule. If you see **Review required**, review and save it for the new version.
 
@@ -33,7 +33,7 @@ ON defnex_control.snapshot_plans, defnex_control.snapshot_parts TO orders_worker
 
 Supply a dedicated, random 32-byte key as 64 hexadecimal characters in the process environment variable `DEFNEX_SNAPSHOT_KEY`. Helm accepts the Secret name in `snapshotKeySecret` with a key of the same name as the environment variable. The console needs the key for scheduled and manual starts. Protect and back up this key separately. Retain it until the copy finishes.
 
-In **Pipelines → Edit pipeline → Replication settings**, select **Initial copy + CDC** for a supported source and PostgreSQL target. Enter `5000` in **Rows per resumable part** to enable **Parallel writers** and **Staging limit (bytes)**. In this example choose `3` writers and `8589934592` bytes. Use one writer for Kafka or Couchbase. Set **Events per second** to `20000`. Check the mappings and target prerequisites before **Apply changes → Validate → Save changes**.
+In **Pipelines â†’ Edit pipeline â†’ Replication settings**, select **Initial copy + CDC** for a supported source and PostgreSQL target. Enter `5000` in **Rows per resumable part** to enable **Parallel writers** and **Staging limit (bytes)**. In this example choose `3` writers and `8589934592` bytes. Use one writer for Kafka or Couchbase. Set **Events per second** to `20000`. Check the mappings and target prerequisites before **Apply changes â†’ Validate â†’ Save changes**.
 
 For a workspace file, the equivalent settings follow. Use `[engine]` for an individual pipeline file.
 
@@ -47,7 +47,7 @@ max_batch_bytes = 8388608
 max_events_per_second = 20000
 ```
 
-Use `initial_only` to stop after the copy. Configure explicit keyed mappings, disable schema evolution and the DLQ and keep source, mapping and target identities stable. Set parallelism to 1–16. Parallel parts can commit out of order, so use independent rows with distinct target keys and no cross-part ordering requirements. Plan for one extra target connection per writer. Use one writer when dependencies require order.
+Use `initial_only` to stop after the copy. Configure explicit keyed mappings, disable schema evolution and the DLQ and keep source, mapping and target identities stable. Set parallelism to 1â€“16. Parallel parts can commit out of order, so use independent rows with distinct target keys and no cross-part ordering requirements. Plan for one extra target connection per writer. Use one writer when dependencies require order.
 
 Use the [source-specific initial copy prerequisites](recovery.md#initial-copy-and-recovery). SQL Server uses a snapshot transaction and a CDC floor that can overlap the snapshot. Oracle uses a shared flashback SCN. MongoDB uses a replica set and a shared oplog timestamp. Keep source history available through the entire apply. Couchbase captures a separate boundary per vBucket in the default collection. Kafka captures the end of each explicit partition. Neither stream supplies a global transaction boundary. Set `snapshot_parallelism = 1` for Couchbase and Kafka to preserve the order of repeated keys. Ensure all records for a Kafka key go to one partition.
 
@@ -121,3 +121,13 @@ Supply the reviewed report ID. Approval requires operator access to the CLI, the
 Set `max_events_per_second` under the job's engine or **Events per second** in the editor. Zero disables pacing. The worker charges one budget per delivery before a target write, shared across its parallel snapshot writers. A batch or atomic source transaction stays intact, so short windows can see bursts. Time spent capturing a snapshot and individual byte sizes are outside the event limit. Independent Kafka jobs have independent budgets. Allow for larger delays when the batch size exceeds the per-second limit.
 
 The [PostgreSQL integration check](../scripts/check-snapshot-copy.py) covers a failed part, restart, parallel sessions, rate limiting, CDC handoff and a scheduled start through the console API. The [Kafka live test](../crates/replicator-connectors/src/kafka/source.rs) verifies independent partition assignments and resume.
+
+## Batch sizing and bidirectional replication
+
+| Decision | Reason | Verification before changing the design |
+| --- | --- | --- |
+| Keep explicit batch limits | Larger batches can improve throughput while increasing memory and commit latency. A controller must respect transaction boundaries and the last durable checkpoint. | Compare fixed limits with a bounded controller under rising lag and destination throttling. Track memory, commit latency, lag and replay counts. Reject any run that splits an atomic transaction or acknowledges an uncommitted write. |
+| Keep one writable owner per key | Independent jobs can feed each other's changes back to the source. Mapping names alone cannot identify an event's origin. | Trace [downstream mappings](enterprise-controls.md#review-a-mapping). Before enabling a reverse path, prove that origin and event IDs survive updates, deletes, retries and restart on both connectors. |
+| Escalate conflicting changes to the owner | Clocks can disagree. Last-write-wins can lose updates or resurrect deleted rows. | Define per-key ownership, a monotonic version and deletion markers. Replay simultaneous edits, a delete racing an insert and an offline writer returning. Both sides must converge without extra emissions. |
+
+Active-active conflict resolution and automatic loop suppression are unsupported. Keep reverse workers stopped on overlapping datasets. Review outstanding destination writes before changing direction.

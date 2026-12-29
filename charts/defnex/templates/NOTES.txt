@@ -12,5 +12,9 @@ Defnex CDC has been deployed!
 
 To access the Defnex Control UI locally:
   kubectl port-forward --namespace {{ .Release.Namespace }} svc/{{ include "defnex.fullname" . }}-ui 8080:{{ .Values.controlPlane.service.port }}
-  Then open http://127.0.0.1:8080
+  Then open http://127.0.0.1:8080 and sign in with an assigned role.
+  {{- if and (not .Values.controlPlane.auth.oidcSecret) (not .Values.controlPlane.auth.ldapUrl) }}
+  Local login requires DEFNEX_UI_PASSWORD in Secret {{ default (printf "%s-ui-login" (include "defnex.fullname" .)) .Values.controlPlane.auth.passwordSecret }}.
+  Supply DEFNEX_UI_ROLES in that Secret or set controlPlane.auth.rolesSecret.
+  {{- end }}
 {{- end }}

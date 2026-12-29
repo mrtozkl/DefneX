@@ -201,6 +201,24 @@ impl WorkspaceConfig {
         Ok(())
     }
 
+    /// Check global ownership before resolving only the two connections used by this job.
+    pub fn pipeline_with_lookup(
+        mut self,
+        job_id: &str,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<PipelineConfig> {
+        self.validate()?;
+        self.jobs.retain(|j| j.job_id == job_id);
+        let job = self
+            .jobs
+            .first()
+            .ok_or_else(|| ReplicatorError::config("unknown workspace job"))?;
+        self.databases
+            .retain(|id, _| id == &job.source_db_id || id == &job.target_db_id);
+        self.resolve_secrets_with(lookup)?;
+        self.build_pipeline_config(job_id)
+    }
+
     pub fn build_pipeline_config(&self, job_id: &str) -> Result<PipelineConfig> {
         let job = self
             .jobs
@@ -342,7 +360,11 @@ impl WorkspaceConfig {
                 db.uri = Some(format!("${{{key}}}"));
             }
             if let Some(cs) = db.connection_string.take().filter(|c| !c.is_empty()) {
-                if cs.contains("password=") || cs.contains('@') {
+                if cs.to_ascii_lowercase().contains("password=")
+                    || cs.to_ascii_lowercase().contains("pwd=")
+                    || cs.contains('@')
+                    || is_placeholder(&cs)
+                {
                     let key = format!("DEFNEX_DB_{env_id}_CONN");
                     if !is_placeholder(&cs) {
                         secrets.insert(key.clone(), cs);
@@ -387,6 +409,14 @@ impl WorkspaceConfig {
         image: &str,
         metrics_port: u16,
     ) -> Result<String> {
+        let mut names = std::collections::BTreeSet::new();
+        for id in self.databases.keys() {
+            if !names.insert(sanitize_env_key(id)) {
+                return Err(ReplicatorError::config(
+                    "database IDs collide in Kubernetes secret keys",
+                ));
+            }
+        }
         let (sanitized, secrets) = self.split_secrets();
         let mut out = String::new();
 
@@ -408,6 +438,41 @@ impl WorkspaceConfig {
             let job_slug = sanitize_k8s_name(&job.job_id);
             let res_name = format!("defnex-job-{job_slug}");
             let pipeline_cfg = sanitized.build_pipeline_config(&job.job_id)?;
+            let mut keys = std::collections::BTreeSet::new();
+            for id in [&job.source_db_id, &job.target_db_id] {
+                let db = &sanitized.databases[id];
+                for value in [
+                    &db.password,
+                    &db.uri,
+                    &db.connection_string,
+                    &db.access_key_id,
+                    &db.secret_access_key,
+                    &db.polaris_client_secret,
+                    &db.polaris_client_id,
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    for part in value.split("${").skip(1) {
+                        let key = part.split('}').next().unwrap_or_default();
+                        if !key.starts_with("DEFNEX_DB_")
+                            || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                        {
+                            return Err(ReplicatorError::config(
+                                "Kubernetes exports require DEFNEX_DB_ credential references",
+                            ));
+                        }
+                        keys.insert(key);
+                    }
+                }
+            }
+            let mut env = String::new();
+            if !keys.is_empty() {
+                env.push_str("          env:\n");
+                for key in keys {
+                    env.push_str(&format!("            - name: {key}\n              valueFrom:\n                secretKeyRef:\n                  name: defnex-db-secrets\n                  key: {key}\n"));
+                }
+            }
             let toml_body = toml::to_string_pretty(&pipeline_cfg).map_err(|e| {
                 ReplicatorError::config(format!(
                     "failed to serialize job '{}' to TOML: {e}",
@@ -432,7 +497,7 @@ impl WorkspaceConfig {
 
             out.push_str("---\n");
             out.push_str(&format!(
-                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {res_name}\n  namespace: {namespace}\n  labels:\n    app.kubernetes.io/name: defnex\n    defnex.io/job: {job_slug}\nspec:\n  replicas: 1\n  strategy:\n    type: Recreate\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: defnex\n      defnex.io/job: {job_slug}\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/name: defnex\n        defnex.io/job: {job_slug}\n      annotations:\n        prometheus.io/scrape: \"true\"\n        prometheus.io/port: \"{metrics_port}\"\n        prometheus.io/path: \"/metrics\"\n    spec:\n      containers:\n        - name: defnex-worker\n          image: {image}\n          args:\n            - \"run\"\n            - \"--config\"\n            - \"/etc/defnex/pipeline.toml\"\n            - \"--metrics-bind\"\n            - \"0.0.0.0:{metrics_port}\"\n          envFrom:\n            - secretRef:\n                name: defnex-db-secrets\n          ports:\n            - name: metrics\n              containerPort: {metrics_port}\n          livenessProbe:\n            httpGet:\n              path: /healthz\n              port: metrics\n          readinessProbe:\n            httpGet:\n              path: /readyz\n              port: metrics\n          volumeMounts:\n            - name: config\n              mountPath: /etc/defnex/pipeline.toml\n              subPath: pipeline.toml\n              readOnly: true\n            - name: checkpoints\n              mountPath: /var/lib/defnex\n      volumes:\n        - name: config\n          configMap:\n            name: {res_name}-config\n        - name: checkpoints\n          persistentVolumeClaim:\n            claimName: {res_name}-cp\n"
+                "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: {res_name}\n  namespace: {namespace}\n  labels:\n    app.kubernetes.io/name: defnex\n    defnex.io/job: {job_slug}\nspec:\n  replicas: 1\n  strategy:\n    type: Recreate\n  selector:\n    matchLabels:\n      app.kubernetes.io/name: defnex\n      defnex.io/job: {job_slug}\n  template:\n    metadata:\n      labels:\n        app.kubernetes.io/name: defnex\n        defnex.io/job: {job_slug}\n      annotations:\n        prometheus.io/scrape: \"true\"\n        prometheus.io/port: \"{metrics_port}\"\n        prometheus.io/path: \"/metrics\"\n    spec:\n      automountServiceAccountToken: false\n      enableServiceLinks: false\n      containers:\n        - name: defnex-worker\n          image: {image}\n          args:\n            - \"run\"\n            - \"--config\"\n            - \"/etc/defnex/pipeline.toml\"\n            - \"--metrics-bind\"\n            - \"0.0.0.0:{metrics_port}\"\n{env}          ports:\n            - name: metrics\n              containerPort: {metrics_port}\n          livenessProbe:\n            httpGet:\n              path: /healthz\n              port: metrics\n          readinessProbe:\n            httpGet:\n              path: /readyz\n              port: metrics\n          volumeMounts:\n            - name: config\n              mountPath: /etc/defnex/pipeline.toml\n              subPath: pipeline.toml\n              readOnly: true\n            - name: checkpoints\n              mountPath: /var/lib/defnex\n      volumes:\n        - name: config\n          configMap:\n            name: {res_name}-config\n        - name: checkpoints\n          persistentVolumeClaim:\n            claimName: {res_name}-cp\n"
             ));
 
             out.push_str("---\n");

@@ -273,6 +273,53 @@ function initCatalogPicker() {
   );
 }
 
+// Use saved metadata only. No sample values or credentials enter this view.
+function sensitiveName(name) {
+  const normalized = name.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase();
+  return /(^|[^a-z0-9])(e_?mail|phone|mobile|telephone|telefon|iban|ssn|tckn|tc_?kimlik|password|passwd|parola|token|api_?key|credit_?card|card_?(no|number)|account_?(no|number)|passport|birth_?date|dob)([^a-z0-9]|$)/.test(normalized);
+}
+
+function savedLineage(jobs, jobId) {
+  const edges = new Map();
+  const node = (db, schema, name) => JSON.stringify([db, schema || '', name]);
+  const label = (key) => JSON.parse(key).filter(Boolean).join('.');
+  const roots = [];
+  for (const job of jobs) {
+    for (const map of job.mappings || []) {
+      const source = node(job.source_db_id, map.source_namespace, map.source_name);
+      const target = node(job.target_db_id, map.target_namespace, map.target_name);
+      const edge = { job, map, source, target };
+      if (!edges.has(source)) edges.set(source, []);
+      edges.get(source).push(edge);
+      if (job.job_id === jobId) roots.push(edge);
+    }
+  }
+  if (!roots.length) return '';
+  const seen = new Set(), queue = roots.slice(), lines = [];
+  for (const edge of queue) {
+    if (seen.has(edge)) continue;
+    seen.add(edge);
+    const { job, map, source, target } = edge;
+    const masks = new Map((map.masking_rules || []).map(rule => [rule.column, rule.strategy]));
+    const renames = Object.entries(map.column_renames || {});
+    const columns = new Set([...(map.mapped_columns || []), ...renames.map(pair => pair[1]), ...masks.keys()]);
+    const fields = Array.from(columns, column => {
+      const from = renames.find(pair => pair[1] === column)?.[0] || column;
+      return from + ' → ' + column + (masks.has(column) ? ' [' + masks.get(column) + ']' : '');
+    });
+    if (!map.drop_unmapped_columns || !map.mapped_columns?.length) fields.push('Other fields may pass through');
+    const next = edges.get(target) || [];
+    const loop = next.some(candidate => roots.includes(candidate));
+    lines.push('<li><strong>' + safe(job.job_id) + '</strong> · ' + safe(label(source)) + ' → ' +
+      safe(label(target)) + (loop ? ' · Possible return path' : '') +
+      '<p>' + safe(fields.join(' · ')) + '</p></li>');
+    for (const candidate of next) if (!seen.has(candidate)) queue.push(candidate);
+  }
+  return '<details class="lineage"><summary>Data lineage · ' + lines.length +
+    ' saved mappings</summary><p>Downstream paths use exact database, schema and table names in the visible workspace. Includes disabled pipelines.</p><ol>' +
+    lines.join('') + '</ol></details>';
+}
+
 function mappingFields(m = {}) {
   const uid = 'map-' + ++mappingIndex;
   const selector = (side) => {
@@ -356,11 +403,13 @@ function initMapping(el, old = {}) {
     warning: 'Type warnings',
     edited: 'Edited',
     masked: 'Masked',
+    sensitive: 'Sensitive candidates',
+    unprotected: 'Candidates without a mask',
     key: 'Primary keys',
   };
   for (const [id, label] of Object.entries(labels)) filter.add(new Option(label, id));
   const stats = find('.map-stats');
-  for (const id of ['unmatched', 'warning', 'masked', 'key', 'edited']) {
+  for (const id of ['unprotected', 'sensitive', 'unmatched', 'warning', 'masked', 'key', 'edited']) {
     const button = document.createElement('button');
     button.type = 'button';
     button.dataset.filter = id;
@@ -387,6 +436,8 @@ function initMapping(el, old = {}) {
       b = typeFamily(item.right);
     item.warning = !!(a && b && a !== b);
     item.masked = !!item.mask;
+    item.sensitive = sensitiveName(item.from) || sensitiveName(item.to);
+    item.unprotected = item.sensitive && !item.masked;
   }
   function updateSelection() {
     const count = selected.size;
@@ -411,9 +462,10 @@ function initMapping(el, old = {}) {
     for (const option of filter.options)
       option.textContent = labels[option.value] + ' (' + counts[option.value] + ')';
     const count = records.length;
-    stats.hidden = count < 20;
+    stats.hidden = count < 20 && !counts.sensitive && filter.value === 'all';
     for (const button of stats.children) {
       const id = button.dataset.filter;
+      button.hidden = count < 20 && id !== 'unprotected' && id !== 'sensitive';
       button.textContent = labels[id] + ' · ' + counts[id];
       button.setAttribute('aria-pressed', filter.value === id);
       button.disabled = !counts[id] && filter.value !== id;

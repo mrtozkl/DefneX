@@ -12,11 +12,9 @@ spec:
   selector:
     matchLabels:
       {{- include "defnex.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: worker
   endpoints:
     - port: metrics
-      path: /metrics
-      interval: {{ .Values.prometheus.serviceMonitor.interval }}
-    - port: http
       path: /metrics
       interval: {{ .Values.prometheus.serviceMonitor.interval }}
 {{- end }}

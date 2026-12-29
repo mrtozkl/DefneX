@@ -112,7 +112,7 @@ def console_test():
     recovery = "console_" + uuid.uuid4().hex
     docker("createdb", "-U", "postgres", "-O", "defnex", recovery)
     auth = {k: v for k, v in settings(source).items() if not k.startswith("DEFNEX_BACKUP_")}
-    auth.update(DEFNEX_UI_USER="admin", DEFNEX_UI_PASSWORD=uuid.uuid4().hex)
+    auth.update(DEFNEX_UI_USER="admin", DEFNEX_UI_ROLES='{"local:admin":"admin"}', DEFNEX_UI_PASSWORD=uuid.uuid4().hex)
     worker = settings(source)
     worker.update({k.replace("DEFNEX_METADATA_", "DEFNEX_RECOVERY_"): v for k, v in settings(recovery).items()
                    if k.startswith("DEFNEX_METADATA_")})
@@ -209,8 +209,11 @@ capture = cli(source, "siem", "enable")
 assert not capture["paused"] and capture["pending"] > 0
 fingerprint = "SELECT count(*),md5(string_agg(payload, '' ORDER BY event_id)) FROM defnex.audit_events"
 expected_events = sql(source, fingerprint)
+sql(source, """UPDATE defnex.governance_policy SET dual_approval=true,required_masks=ARRAY['email'];
+               INSERT INTO defnex.pending_approvals(operation,resource,revision,requested_by)
+               VALUES ('rollback','fixture','test','local:operator');""")
 receipt = cli(source, "backup", "run")
-assert receipt["verified"] and receipt["parts"] > 1 and receipt["schema_version"] == 11
+assert receipt["verified"] and receipt["parts"] > 1 and receipt["schema_version"] == 12
 identifier = receipt["id"]
 assert re.fullmatch("[0-9a-f]{64}", identifier)
 verify = ("backup", "verify", "--id", identifier)
@@ -238,6 +241,8 @@ assert result["restored"] and not result["schedules_enabled"]
 assert sql(target, fingerprint) == expected_events
 assert sql(target, "SELECT state FROM defnex.reconcile_reports WHERE pipeline_id='orders'") == "expired"
 restored = cli(target, "siem", "status")
+assert sql(target, "SELECT dual_approval,required_masks[1] FROM defnex.governance_policy") == "t|email"
+assert sql(target, "SELECT count(*) FROM defnex.pending_approvals") == "0"
 assert restored["paused"] and restored["pending"] == capture["pending"]
 assert restored["stream_id"] == capture["stream_id"] and cli(target, "siem", "verify")["verified"]
 cli(target, *restore, target, fail=True)
@@ -252,12 +257,14 @@ assert cli(target, "retention", "tick") == {"skipped": True}
 assert cli(source, "siem", "status")["paused"] is False
 
 # Restore each supported earlier schema using a custom-format dump.
-for version in (5, 6, 7, 8, 9, 10):
+for version in (5, 6, 7, 8, 9, 10, 11):
     legacy, upgraded = ("db_" + uuid.uuid4().hex for _ in range(2))
     for db in (legacy, upgraded):
         docker("createdb", "-U", "postgres", "-O", "defnex", db)
     cli(legacy, "init")
-    sql(legacy, "DROP TABLE defnex.pending_deliveries, defnex.catalog_contracts; DELETE FROM defnex.schema_migrations WHERE version=11;")
+    sql(legacy, "DROP TABLE defnex.governance_policy, defnex.pending_approvals; DELETE FROM defnex.schema_migrations WHERE version=12;")
+    if version < 11:
+        sql(legacy, "DROP TABLE defnex.pending_deliveries, defnex.catalog_contracts; DELETE FROM defnex.schema_migrations WHERE version=11;")
     if version < 10:
         sql(legacy, "DROP TABLE defnex.reconcile_reports; DELETE FROM defnex.schema_migrations WHERE version=10;")
     if version < 9:
@@ -280,7 +287,7 @@ for version in (5, 6, 7, 8, 9, 10):
     legacy_id = hashlib.sha256(legacy_manifest).hexdigest()
     request("PUT", "/defnex/backups/manifests/" + legacy_id + ".json", legacy_manifest)
     cli(upgraded, "backup", "restore", "--id", legacy_id, "--confirm-empty-database", upgraded)
-    assert sql(upgraded, "SELECT max(version) FROM defnex.schema_migrations") == "11"
+    assert sql(upgraded, "SELECT max(version) FROM defnex.schema_migrations") == "12"
     assert sql(upgraded, "SELECT last_seen IS NULL FROM defnex.backup_agent") == "t"
 
 # Simulate a missing dependency outside the managed schema. The SQL restore

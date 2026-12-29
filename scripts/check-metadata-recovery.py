@@ -122,7 +122,7 @@ metadata(source, "retention", "cleanup", "hold", "--expected-version", "1",
 backup = docker("pg_dump", "-U", "defnex", "-Fc", "-n", "defnex", "-d", source)
 docker("pg_restore", "-U", "defnex", "-d", restored, "--exit-on-error", "--single-transaction",
        "--no-owner", "--no-privileges", data=backup)
-for table in ("schema_migrations", "retention_policy", "audit_events", "audit_events_archive",
+for table in ("governance_policy", "pending_approvals", "schema_migrations", "retention_policy", "audit_events", "audit_events_archive",
               "pipeline_runs", "pipeline_runs_archive", "checkpoints", "worker_logs_archive",
               "s3_archive_batches", "s3_archive_items", "s3_archive_schedule",
               "cleanup_policy", "archive_holds", "cleanup_candidates"):

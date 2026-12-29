@@ -22,7 +22,7 @@ Set `DEFNEX_UI_ROLES` to a JSON object keyed by the exact provider and login nam
 | operator | Viewer permissions plus start and stop |
 | admin | Operator permissions plus configuration, validation, synthetic data generation, checkpoint reset, Kubernetes export and audit review |
 
-The configured local account remains an administrator by default. **LDAP users default to viewer when group mapping is unset.** Assign any LDAP operators and administrators before rolling out the upgrade. In file mode, disabling authentication retains anonymous administrator access for local use except for the audit viewer. The managed console requires authentication. Role mappings require authentication. With no `DEFNEX_SESSION_SECRET`, the UI generates a temporary key at startup, so restarting requires signing in again. A stable private key and PostgreSQL session registry allow sessions to survive a UI restart. File mode clears its sessions on restart.
+Every user needs an explicit assignment. Unlisted local and LDAP accounts receive no access. A missing or empty role map prevents startup unless LDAP group permissions are configured. The same checks apply on loopback, in file mode and with management PostgreSQL. For local sign-in assign the exact configured username, for example `{"local:admin":"admin"}`. A generated signing key expires on restart. A stable private `DEFNEX_SESSION_SECRET` of at least 32 bytes and the PostgreSQL session registry allow sessions to survive a UI restart. File mode clears its sessions on restart.
 
 [Operator view](ui-operator.png)
 

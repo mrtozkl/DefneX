@@ -186,6 +186,8 @@ impl Run {
         takeover: Option<i64>,
     ) -> Result<Self> {
         let job = &cfg.pipeline_id;
+        let fields = super::governance::required_masks(&store.client).await?;
+        super::governance::enforce(&cfg.mappings, &fields)?;
         store.ensure_resolved().await?;
         store.guarded = cfg.engine.delivery_guard;
         if cfg.engine.catalog_guard {

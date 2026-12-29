@@ -2,13 +2,18 @@
 {{- $pg := .Values.metadataPostgres | default dict -}}
 {{- $metadataEnv := include "defnex.metadataEnv" . -}}
 {{- $metadataCA := and (eq $pg.mode "external") $pg.external.caSecret -}}
+{{- $providers := dict -}}
 {{- range $job := .Values.workspace.jobs }}
 {{- $creds := $job.credentialSecret -}}
+{{- if and $creds (hasKey $providers $creds) }}
+{{- fail "Each worker needs a dedicated credentialSecret" }}
+{{- end }}
+{{- if $creds }}{{- $_ := set $providers $creds true }}{{- end }}
 {{- if and $creds (eq $creds $root.Values.controlPlane.credentialSecret) }}
 {{- fail "Separate worker and UI credentialSecret values" }}
 {{- end }}
 {{- $jobSlug := $job.job_id | lower | replace "_" "-" | trunc 48 | trimSuffix "-" -}}
-{{- $resName := printf "%s-job-%s" (include "defnex.fullname" $root) $jobSlug -}}
+{{- $resName := printf "%s-job-%s" (include "defnex.fullname" $root) $jobSlug }}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -60,6 +65,7 @@ spec:
         app.kubernetes.io/component: worker
         defnex.io/job: {{ $jobSlug | quote }}
     spec:
+      automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext:
         fsGroup: 10001
@@ -78,6 +84,34 @@ spec:
             - "--metrics-bind"
             - "0.0.0.0:{{ $root.Values.prometheus.metricsPort }}"
           env:
+            {{- $keys := dict }}
+            {{- if $root.Values.workspace.rawToml }}
+            {{- if not (hasKey $job "secretKeys") }}
+            {{- fail "workspace.rawToml requires an explicit secretKeys list per worker (use [] if none)" }}
+            {{- end }}
+            {{- else }}
+            {{- range $id := list $job.source_db_id $job.target_db_id }}
+            {{- $db := get $root.Values.workspace.databases ($id | default "") | default dict }}
+            {{- range $field := list "password" "uri" "connection_string" "access_key_id" "secret_access_key" "polaris_client_id" "polaris_client_secret" }}
+            {{- range $ref := regexFindAll `\$\{[a-zA-Z_][a-zA-Z0-9_]*\}` (get $db $field | default "") -1 }}
+            {{- $_ := set $keys (trimSuffix "}" (trimPrefix "${" $ref)) true }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- range $key := $job.secretKeys }}
+            {{- $_ := set $keys $key true }}
+            {{- end }}
+            {{- range $key := keys $keys | sortAlpha }}
+            {{- if or (not (regexMatch "^[A-Za-z_][A-Za-z0-9_]*$" $key)) (and (hasPrefix "DEFNEX_" $key) (not (hasPrefix "DEFNEX_DB_" $key))) }}
+            {{- fail "Worker secretKeys must be connection credentials, not control plane settings" }}
+            {{- end }}
+            - name: {{ $key | quote }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "defnex.secretName" $root | quote }}
+                  key: {{ $key | quote }}
+            {{- end }}
             {{- include "defnex.pgRefreshEnv" $root | nindent 12 }}
             {{- if $creds }}
             {{- include "defnex.credentialEnv" (dict "root" $root "name" $creds) | nindent 12 }}
@@ -85,23 +119,21 @@ spec:
             {{- with $metadataEnv }}
             {{- . | nindent 12 }}
             {{- end }}
-            {{- with $root.Values.snapshotKeySecret }}
+            {{- $single := eq (len $root.Values.workspace.jobs) 1 }}
+            {{- with default (ternary $root.Values.snapshotKeySecret "" $single) $job.snapshotKeySecret }}
             - name: DEFNEX_SNAPSHOT_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ . | quote }}
                   key: DEFNEX_SNAPSHOT_KEY
             {{- end }}
-            {{- with $root.Values.dlqKeySecret }}
+            {{- with default (ternary $root.Values.dlqKeySecret "" $single) $job.dlqKeySecret }}
             - name: DEFNEX_DLQ_KEY
               valueFrom:
                 secretKeyRef:
                   name: {{ . | quote }}
                   key: DEFNEX_DLQ_KEY
             {{- end }}
-          envFrom:
-            - secretRef:
-                name: {{ include "defnex.secretName" $root }}
           ports:
             - name: metrics
               containerPort: {{ $root.Values.prometheus.metricsPort }}

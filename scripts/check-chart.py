@@ -58,6 +58,19 @@ assert 'key: "password"' in render("metadataPostgres.mode=external", "metadataPo
                                    "metadataPostgres.external.passwordKey=password",
                                    "metadataPostgres.existingSecret=cluster-app", "controlPlane.enabled=false")
 assert "kind: PrometheusRule" not in installed
+assert installed.count('name: "defnex-ui-login"') == 2 and 'key: DEFNEX_UI_ROLES' in installed
+isolated = render("workspace.jobs[0].job_id=first", "workspace.jobs[0].source_db_id=oracle-prod",
+                  "workspace.jobs[0].target_db_id=pg-analytics","workspace.jobs[0].checkpoint_path=first.json",
+                  "workspace.jobs[1].job_id=second", "workspace.jobs[1].source_db_id=other",
+                  "workspace.jobs[1].target_db_id=pg-analytics","workspace.jobs[1].checkpoint_path=second.json",
+                  "workspace.databases.other.engine=postgres","workspace.databases.other.password=${OTHER_PASSWORD}",
+                  "workspace.jobs[0].dlqKeySecret=only-first")
+for job, own, excluded in [("first", "DEFNEX_DB_ORACLE_PROD_PASSWORD", "OTHER_PASSWORD"),
+                           ("second","OTHER_PASSWORD","DEFNEX_DB_ORACLE_PROD_PASSWORD")]:
+    pod = next(doc for doc in isolated.split("---") if "kind: Deployment" in doc and f"name: defnex-job-{job}\n" in doc)
+    assert "envFrom:" not in pod and "automountServiceAccountToken: false" in pod
+    assert own in pod and excluded not in pod and "DEFNEX_DB_PG_ANALYTICS_PASSWORD" in pod
+    assert ("only-first" in pod) == (job == "first")
 assert "DEFNEX_METADATA_" not in installed
 assert "DEFNEX_ARCHIVE_S3_" not in installed
 assert "defnex-metadata-pg" not in installed
@@ -190,7 +203,7 @@ for values, reason in [
     ([alerts, sla, "prometheus.alerts.sla.window=0d"], "SLA window must be"),
     ([alerts, sla, "prometheus.alerts.sla.freshSeconds=-3"], "SLA durations require"),
     ([alerts, sla, "prometheus.alerts.sla.lagSeconds=1.5"], "SLA durations require"),
-    (["controlPlane.auth.scopesSecret=operators"], "scopesSecret requires authentication"),
+    (["controlPlane.auth.enabled=false","controlPlane.auth.scopesSecret=operators"], "scopesSecret requires authentication"),
     (["controlPlane.credentialSecret=vault"], "credentialSecret requires managed"),
     (siem, "siem.existingSecret requires managed"),
     ([*managed, "siem.existingSecret=metadata-credentials"], "dedicated siem.existingSecret"),
@@ -200,6 +213,9 @@ for values, reason in [
     ([*managed, "pgPasswordRefreshSeconds=86401"], "pgPasswordRefreshSeconds must be"),
     ([*managed, "pgPasswordRefreshSeconds=-1"], "pgPasswordRefreshSeconds must be"),
     ([*managed, "controlPlane.credentialSecret=metadata-credentials"], "dedicated credentialSecret"),
+    ([*managed, "secrets.DEFNEX_UI_PASSWORD=misplaced"], "outside workspace secrets"),
+    ([*managed, "secrets.DEFNEX_UI_ROLES=misplaced"], "outside workspace secrets"),
+    ([*managed, "secrets.DEFNEX_LDAP_URL=misplaced"], "outside workspace secrets"),
     ([*managed, "secrets.DEFNEX_SESSION_SECRET=misplaced"], "outside workspace secrets"),
     (backups, "metadataPostgres.mode"),
     ([*agent, "metadataBackup.agent.recoverySecret=metadata-credentials"], "dedicated metadataBackup.agent.recoverySecret"),
@@ -208,7 +224,7 @@ for values, reason in [
     ([*managed, *backups, "metadataBackup.image="], "metadataBackup.image"),
     ([*managed, *backups, "archiveS3.existingSecret=backup-credentials"], "dedicated metadataBackup.existingSecret"),
     (["secrets.DEFNEX_BACKUP_S3_BUCKET=misplaced"], "metadataBackup.existingSecret"),
-    (["metadataPostgres.mode=bundled", secret], "controlPlane.auth.enabled"),
+    (["metadataPostgres.mode=bundled", secret,"controlPlane.auth.enabled=false"], "controlPlane.auth.enabled"),
     (["metadataPostgres.mode=bundled", *auth], "metadataPostgres.existingSecret"),
     (["metadataPostgres.mode=external", secret, *auth], "metadataPostgres.external.host"),
     (["metadataPostgres.mode=invalid"], "metadataPostgres.mode"),
@@ -288,6 +304,8 @@ assert "DefnexBatchErrors" in once
 assert "DefnexLogStorageHigh" not in render(alerts)
 assert "DefnexLogExportFailed" not in render(alerts, *managed)
 manifest = render(alerts, sla, "prometheus.serviceMonitor.enabled=true", *managed, archive, *siem)
+monitor = manifest.split("kind: ServiceMonitor", 1)[1].split("---", 1)[0]
+assert "component: worker" in monitor and "port: metrics" in monitor and "port: http" not in monitor
 rule = next(doc for doc in manifest.split("\n---") if "kind: PrometheusRule" in doc)
 assert "DefnexWorkerUnavailable" in rule
 assert "defnex:availability_ratio" in rule and "DefnexAvailabilityBelowSLA" in rule

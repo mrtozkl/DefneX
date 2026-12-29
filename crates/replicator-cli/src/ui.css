@@ -1320,31 +1320,13 @@ label.check input {
 #confirm .actions {
   justify-content: flex-end;
 }
-#login {
-  display: grid;
-  place-items: center;
-  min-height: 100dvh;
-  background:
-    radial-gradient(#2a4154 1px, transparent 1px) 0 0/18px 18px,
-    #101f32;
-  padding: 16px;
+.lineage {
+  margin: 12px 0;
+  overflow-wrap: anywhere;
 }
-#loginForm {
-  width: min(390px, 100%);
-  background: var(--surface);
-  border-radius: 18px;
-  padding: 34px;
-}
-#loginForm label,
-#loginForm button {
-  margin-top: 17px;
-  width: 100%;
-}
-#loginForm h1 {
-  margin: 24px 0 3px;
-}
-#loginError {
-  margin-top: 12px;
+.lineage summary {
+  cursor: pointer;
+  font-weight: 600;
 }
 @media (max-width: 1130px) {
   :root {

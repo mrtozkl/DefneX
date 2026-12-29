@@ -31,10 +31,11 @@ async function main() {
   const root = 'http://' + addr;
   const app = spawn('target/debug/defnex' + (process.platform==='win32'?'.exe':''),
     ['ui','--bind',addr,'--config',config,'--secrets',env],
-    {windowsHide:true,stdio:'inherit',env:{...process.env,DEFNEX_AUTH_ENABLED:'false',DEFNEX_AUDIT_PATH:dir+'/audit.jsonl'}});
+    {windowsHide:true,stdio:'inherit',env:{...process.env,DEFNEX_AUTH_ENABLED:'true',DEFNEX_UI_USER:'fixture',DEFNEX_UI_ROLES:'{"local:fixture":"admin"}',DEFNEX_UI_PASSWORD:'test-only',DEFNEX_AUDIT_PATH:dir+'/audit.jsonl'}});
+  let token;
   async function api(path,body) {
-    const response = await fetch(root+'/api/synthetic/'+path,body===undefined?{}:{
-      method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    const response = await fetch(root+'/api/synthetic/'+path,body===undefined?{headers:{Authorization:'Bearer '+token}}:{
+      method:'POST',headers:{'Content-Type':'application/json',Authorization:'Bearer '+token},body:JSON.stringify(body)
     });
     const data = await response.json();
     assert(response.ok,data.error || String(response.status));
@@ -45,6 +46,10 @@ async function main() {
       if ((await fetch(root+'/healthz').catch(()=>null))?.ok) break;
       await delay(80);
     }
+    const login=await fetch(root+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({username:'fixture',password:'test-only'})});
+    assert.equal(login.status,200);
+    token=(await login.json()).token;
     const provider={name:'integration',protocol:'vllm',base_url:'http://127.0.0.1:'+llm.address().port+'/v1',
       token:'fixture-token',model:'fixture-model'};
     await api('providers/test',provider);

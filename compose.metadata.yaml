@@ -63,6 +63,7 @@ services:
       DEFNEX_METADATA_PASSWORD: ${DEFNEX_METADATA_PASSWORD:?Set a separate metadata password}
       DEFNEX_DLQ_KEY:
       DEFNEX_UI_USER: ${DEFNEX_UI_USER:-admin}
+      DEFNEX_UI_ROLES: ${DEFNEX_UI_ROLES:?Set explicit console role assignments}
       DEFNEX_UI_PASSWORD: ${DEFNEX_UI_PASSWORD:?Set a private UI password}
       # Optional. Compose omits these variables when unset.
       DEFNEX_ARCHIVE_S3_BUCKET:

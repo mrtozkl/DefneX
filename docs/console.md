@@ -78,10 +78,13 @@ If your team already runs a console, use its URL and [sign in](permissions.md). 
 cargo build --release --locked --bin defnex
 binary="$PWD/target/release/defnex"
 cd "$(mktemp -d)"
-"$binary" ui --config defnex.toml --secrets secrets.env --bind 127.0.0.1:8080
+read -rsp 'Console password: ' DEFNEX_UI_PASSWORD && printf '\n'
+export DEFNEX_UI_PASSWORD DEFNEX_UI_USER=admin
+export DEFNEX_UI_ROLES='{"local:admin":"admin"}'
+"$binary" ui --auth-enabled --config defnex.toml --secrets secrets.env --bind 127.0.0.1:8080
 ```
 
-Open [127.0.0.1:8080](http://127.0.0.1:8080) and follow the [web console quickstart](console-quickstart.md). Keep the process running during the exercise. Protect the workspace, secrets and checkpoints. Configure [authentication and access](console-security.md) before sharing the console.
+Open [127.0.0.1:8080](http://127.0.0.1:8080) and select **Local account**. Enter **admin** and the password from the prompt. Follow the [web console quickstart](console-quickstart.md). Keep the process running during the exercise. Protect the workspace, secrets and checkpoints. Close the shell or unset `DEFNEX_UI_PASSWORD` after stopping the server. Configure [network restrictions and HTTPS](console-security.md) before sharing the console.
 
 ## Separate workers and Helm
 

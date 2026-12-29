@@ -587,7 +587,8 @@ async function test(page) {
     await sso.route('https://defnex.test/**', route => {
       const path = new URL(route.request().url()).pathname;
       if (path === '/') return route.fulfill({contentType:'text/html', body:html});
-      if (path === '/api/auth/session') return route.fulfill({json:{auth_enabled:true, authenticated:false, oidc_enabled:true}});
+      if (path === '/api/auth/session') return route.fulfill({status:401,json:{error:'authentication required'}});
+      if (path === '/login') return route.fulfill({contentType:'text/html',body:read('login.html').replace('/* sso */false','true')});
       return route.fulfill({status:200,body:'redirect fixture'});
     });
     await sso.goto('https://defnex.test/');

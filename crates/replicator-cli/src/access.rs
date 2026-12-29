@@ -112,17 +112,9 @@ impl Permissions {
         Self(set)
     }
 
+    #[cfg(test)]
     pub fn anonymous() -> Self {
-        let mut permissions = Self::for_role(Role::Admin);
-        permissions.0.remove(&Permission::AuditRead);
-        permissions.0.remove(&Permission::SessionManage);
-        permissions.0.remove(&Permission::RetentionManage);
-        permissions.0.remove(&Permission::RetentionPurge);
-        permissions.0.remove(&Permission::RetentionHold);
-        permissions.0.remove(&Permission::BackupRead);
-        permissions.0.remove(&Permission::BackupManage);
-        permissions.0.remove(&Permission::BackupRestore);
-        permissions
+        Self::default()
     }
 
     pub fn allows(&self, permission: Permission) -> bool {
@@ -349,6 +341,10 @@ impl Access {
         }
     }
 
+    pub fn has_roles(&self) -> bool {
+        !self.roles.is_empty() || self.groups.is_some()
+    }
+
     pub fn has_oidc_roles(&self) -> bool {
         self.roles.keys().any(|key| key.starts_with("oidc:"))
     }
@@ -357,14 +353,12 @@ impl Access {
         self.roles.get(&format!("oidc:{user}")).copied()
     }
 
-    pub fn role(&self, provider: &str, user: &str) -> Role {
+    pub fn grants(&self, provider: &str, user: &str) -> Permissions {
         self.roles
             .get(&format!("{provider}:{user}"))
             .copied()
-            .unwrap_or(match provider {
-                "local" | "none" => Role::Admin,
-                _ => Role::Viewer,
-            })
+            .map(Permissions::for_role)
+            .unwrap_or_default()
     }
 
     pub(crate) fn set_metadata(&mut self, cfg: MetadataConfig) {
@@ -409,12 +403,15 @@ pub fn policy(method: &str, route: &str) -> Option<Permission> {
     Some(match (method, route) {
         (
             "GET" | "HEAD",
-            "/api/status"
+            "/"
+            | "/api/auth/session"
+            | "/api/status"
             | "/api/workspace"
             | "/api/jobs/{id}/history"
             | "/api/workers"
             | "/metrics",
         ) => ConsoleRead,
+        ("POST", "/api/auth/logout") => ConsoleRead,
         ("GET" | "HEAD", "/api/auth/sessions") | ("POST", "/api/auth/sessions/revoke") => {
             SessionManage
         }
@@ -462,11 +459,23 @@ mod tests {
     #[test]
     fn roles_are_provider_scoped_and_permissions_are_ordered() {
         let mut access = Access::default();
-        assert_eq!(access.role("local", "m"), Role::Admin);
-        assert_eq!(access.role("ldap", "m"), Role::Viewer);
+        assert!(!access.grants("local", "m").allows(Permission::ConsoleRead));
+        assert!(!Access::test_roles("{}")
+            .grants("local", "m")
+            .allows(Permission::ConsoleRead));
+        assert!(!access.grants("ldap", "m").allows(Permission::ConsoleRead));
         access.roles = Access::parse(r#"{"local:m":"viewer","ldap:m":"operator"}"#).unwrap();
-        assert_eq!(access.role("local", "m"), Role::Viewer);
-        assert_eq!(access.role("ldap", "m"), Role::Operator);
+        assert_eq!(
+            access.grants("local", "m"),
+            Permissions::for_role(Role::Viewer)
+        );
+        assert!(!access
+            .grants("local", "unknown")
+            .allows(Permission::ConsoleRead));
+        assert_eq!(
+            access.grants("ldap", "m"),
+            Permissions::for_role(Role::Operator)
+        );
         assert!(Access::parse(r#"{"m":"admin"}"#).is_err());
         assert!(Access::parse(r#"{"local:m":"unknown"}"#).is_err());
         for (method, route, level) in [
