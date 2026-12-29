@@ -18,6 +18,7 @@ parser.add_argument("--mssql", action="store_true")
 parser.add_argument("--kafka", action="store_true")
 parser.add_argument("--mongo", action="store_true")
 parser.add_argument("--couchbase", action="store_true")
+parser.add_argument("--relational-recovery", action="store_true", help="Focused SQL Server or Oracle source, catalog and delivery tests")
 parser.add_argument("--image", help="Linux runtime image for interruption tests")
 parser.add_argument("--hours", type=float, default=0)
 parser.add_argument(
@@ -43,6 +44,8 @@ if args.soak_only and any((args.oracle, args.mongo, args.kafka, args.mssql, args
     parser.error("--soak-only runs the isolated interruption and load tests only")
 if args.hours >= 1 and not args.soak_only:
     parser.error("Use --soak-only for extended runs to keep unrelated logical slots out of the fixture")
+if args.relational_recovery and (not (args.mssql or args.oracle) or args.mongo or args.kafka or args.couchbase or args.image):
+    parser.error("Run --relational-recovery with --mssql and/or --oracle only")
 if args.mssql and os.environ.get("ACCEPT_EULA") != "Y":
     parser.error("Set ACCEPT_EULA=Y only if authorized to accept the SQL Server Developer license")
 binary = str(args.binary.resolve())
@@ -332,6 +335,16 @@ key_columns=["id"]
         review = ["metadata", "catalog-review", "--job", job]
         diff = json.loads(check(*review))
         assert diff["review"]["catalog"] != diff["review"]["baseline"]
+        if args.relational_recovery:
+            # Rehearse a DBA applying DDL while the previous plan is under review.
+            command('ALTER TABLE copytest.rc_a MODIFY ("label" VARCHAR2(122));'
+                    if oracle else "USE fixture; ALTER TABLE dbo.rc_a ALTER COLUMN label nvarchar(122);")
+            check(*review, "--approve", diff["digest"], ok=False)
+            changed = json.loads(check(*review))
+            assert changed["digest"] != diff["digest"]
+            assert sql("SELECT batch_seq FROM defnex.checkpoints", database) == "1"
+            diff = changed
+            print(engine, "DDL during review invalidated stale catalog approval", flush=True)
         check(*review, "--approve", diff["digest"])
     sql(
         """CREATE FUNCTION rc_fail() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -356,7 +369,27 @@ COMMIT;"""
     check(*run)
     assert observed(1, "retained")
     assert sql("SELECT batch_seq FROM defnex.checkpoints", database) == "2"
-    sql(f"INSERT INTO {job}_a VALUES (3,'three')")
+    if args.relational_recovery:
+        running = sp.Popen([binary, *run], cwd=tmp, env=settings, stdout=sp.DEVNULL, stderr=sp.PIPE)
+        try:
+            wait(lambda: sql(f"SELECT active FROM pg_replication_slots WHERE slot_name='{job}_slot'") == "t", 30)
+            command('ALTER TABLE copytest.rc_a MODIFY ("label" VARCHAR2(148));'
+                    if oracle else "USE fixture; ALTER TABLE dbo.rc_a ALTER COLUMN label nvarchar(148);")
+            assert running.poll() is None
+            sql(f"INSERT INTO {job}_a VALUES (3,'three')")
+            _, error = running.communicate(timeout=35)
+            assert running.returncode != 0 and b"catalog drift" in error
+            assert sql("SELECT batch_seq FROM defnex.checkpoints", database) == "2"
+            changed = json.loads(check(*review))
+            assert changed["review"]["catalog"] != changed["review"]["baseline"]
+            check(*review, "--approve", changed["digest"])
+            print(engine, "live DDL blocked the next batch until review", flush=True)
+        finally:
+            if running.poll() is None:
+                running.kill()
+                running.wait(timeout=10)
+    else:
+        sql(f"INSERT INTO {job}_a VALUES (3,'three')")
     check(*run)
     assert sql("SELECT batch_seq FROM defnex.checkpoints", database) == "3"
     # Keep the old process connected to management. A newer destination epoch
@@ -419,6 +452,22 @@ def oracle():
             )
 
         wait(lambda: "DATABASE IS READY TO USE" in docker("logs", cid), 300)
+        if args.relational_recovery:
+            # Keep restart SCNs available through log switches in the new disposable CDB.
+            docker("exec", "-i", cid, "sqlplus", "-s", "/", "as", "sysdba", timeout=200,
+                   data="""WHENEVER SQLERROR EXIT FAILURE
+SHUTDOWN IMMEDIATE;
+STARTUP MOUNT;
+ALTER DATABASE ARCHIVELOG;
+ALTER DATABASE OPEN;
+BEGIN
+  FOR p IN (SELECT name FROM v$pdbs WHERE name='FREEPDB1' AND open_mode='MOUNTED') LOOP
+    EXECUTE IMMEDIATE 'ALTER PLUGGABLE DATABASE FREEPDB1 OPEN';
+  END LOOP;
+END;
+/
+EXIT;
+""")
         command(
             f"""CREATE USER copytest IDENTIFIED BY "{env['SOURCE_PASSWORD']}";
 GRANT CREATE SESSION, SELECT_CATALOG_ROLE TO copytest;
@@ -427,6 +476,9 @@ CREATE TABLE copytest.items(id NUMBER(10) PRIMARY KEY,label VARCHAR2(50));
 INSERT INTO copytest.items SELECT level,'item-'||level FROM dual CONNECT BY level<=12;
 COMMIT;"""
         )
+        if args.relational_recovery:
+            from relational_recovery import source_recovery
+            source_recovery("oracle", port, command, tmp, binary, env, pg_port, sql, wait)
         native_receipts("oracle", port, command)
         foreign_copy(
             "oracle",
@@ -519,6 +571,9 @@ INSERT INTO dbo.items SELECT value,CONCAT('item-',value) FROM GENERATE_SERIES(1,
             'database = "fixture"\ncapture_instances = ["dbo_items"]\ntrust_server_certificate = true',
             lambda: command("USE fixture; INSERT INTO dbo.items VALUES(13,'later');"),
         )
+        if args.relational_recovery:
+            from relational_recovery import source_recovery
+            source_recovery("mssql", port, command, tmp, binary, env, pg_port, sql, wait)
         native_receipts("mssql", port, command)
 
 
@@ -1715,6 +1770,13 @@ with tempfile.TemporaryDirectory() as directory, service(
     cli("metadata", "init")
     cli("metadata", "init")
     print("Empty PostgreSQL, bootstrap and repeat migration passed", flush=True)
+    if args.relational_recovery:
+        sql((root / "deployment/postgres/snapshot-parts.sql").read_text(encoding="utf-8"))
+        if args.mssql:
+            mssql()
+        if args.oracle:
+            oracle()
+        sys.exit(0)
     sp.run(
         [sys.executable, "-B", "scripts/check-snapshot-copy.py", pg, binary],
         env=env,

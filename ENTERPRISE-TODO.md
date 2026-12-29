@@ -4,11 +4,28 @@
 
 ## Kalan çalışmaların sırası
 
-1. **P0 erişim ve süreklilik.** Önce [panel girişini ve yetkileri](docs/console-security.md) doğrula. Kurumsal hazırlık ortamında UI ve worker sürümlerini birlikte yükselt. Gerçek CA, ağ sınırları, depolama ve iş başına Secret erişimini kontrol et.
-2. **P0 kurtarma ve veri bütünlüğü.** Kurumun S3 veya MinIO hedefinde yetki, saklama, kilitleme ve tesis dışı kurtarma ölçümlerini yap. Kurumun kullandığı bağlayıcılarla kısmi yazma ve yeniden başlatma testlerini tekrarla.
-3. **P1 işletim.** Yedi günlük testi kesintisiz tamamlayıp son yeniden başlatmayı doğrula. Kurumsal SSO, Vault, SIEM, alarm kanalları ve üretim bağlantı çiftleri için gerçek ortam sonuçlarını kaydet.
+29 Aralık 2026 tarihinde 14 kabul maddesinin 13'ü için [yerel testler](docs/clean-install.md#local-enterprise-acceptance-tests) geçti. Kesintisiz yedi günlük koşu sürüyor. Aşağıdaki sıra önce erişim sınırlarını, ardından veri kaybı ve devralma risklerini ele alır. Kurumsal kabul için gereken koşullar son sütunda yer alır. İlgili görevler bu koşullar karşılanana kadar açık kalır.
 
-Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da başlayan uzun testin başlangıç sürümü `40eb559`. Yeni panel kontrolleri ayrı test edilir. Yayımlanmış `v0.1.0` paketi zorunlu panel yetkilendirmesini içermez. Yeni kurulumlarda bu paketin panelini erişime açmayın.
+| Sıra | Öncelik | Yerel doğrulama ve sonuç | Kurumsal kabul için gereken |
+| --- | --- | --- | --- |
+| 1 | P0 | **Panel ve worker erişimi geçti.** Minikube ve Calico'da varsayılan bağlantı engellendi. İzinli istemci girişe yönlendirildi ve oturumsuz API isteği 401 aldı. Yanlış etiket ve namespace ayrı ayrı engellendi. İki worker'ın Secret anahtarları ayrıldı. | Kurumun CNI, ingress, RBAC ve Secret politikalarıyla tekrarla. |
+| 2 | P0 | **Yükseltme geçti.** Aynı Helm şablonuyla v0.1.0'dan `c996431` imajına geçildi. Şema 11'den 12'ye yükseldi. Özel CA ile harici PostgreSQL bağlantısı, PVC kimlikleri ve iki işin kaldığı yerden devamı doğrulandı. | Kurumun hazırlık kümesi, CA zinciri, depolama sınıfı ve sürüm paketleriyle tekrarla. |
+| 3 | P0 | **MinIO erişimi geçti.** Güvenilmeyen sertifika ve yetkisiz erişim reddedildi. Koşullu PUT tekrarı 412 verdi, veri değişmedi. Geri yükleme hesabının yazma yetkisi yoktu. | Seçilen S3 veya MinIO hizmetinin gerçek erişim politikalarını doğrula. |
+| 4 | P0 | **Nesne koruması geçti.** İki yedek nesnesi bir günlük COMPLIANCE kilidi altında silinemedi. Ayrı bir test sürümünde süre dolduktan sonra hukuki saklama kaldırılana kadar silme engellendi. | Gerçek saklama, imha ve istisna sürelerini kurumun politikasıyla eşleştir. |
+| 5 | P0 | **Kurtarma geçti.** Birincil sunucu kaldırıldı. 25.000 test kaydı ve checkpoint 17 geri geldi. Yedek sonrası eklenen tek kayıt beklendiği gibi kayboldu. Son kurtarılan kayıt en çok 1,586 saniye önce yazılmıştı. Yeni sunucuda yazma 6,684 saniyede doğrulandı. | Tesis dışı depoda üretim hacmiyle RPO ve RTO ölç. |
+| 6 | P0 | **SQL Server ve Oracle kaynakları geçti.** İki tablodaki işlem açıkken okuyucu kesildi. Hedef kısıt hatası iki yazmayı da geri aldı. Yeniden başlatınca satırlar birer kez ve aynı işlemde yazıldı. | Kuruma ait CDC ve LogMiner yetkileriyle tekrarla. Oracle redo geçmişini koru. |
+| 7 | P0 | **Canlı DDL geçti.** Her iki hedefte çalışan worker bir sonraki paketi durdurdu. Eski katalog onayı reddedildi. Güncel onayla teslimat sürdü. | Kurumun DDL takvimi, eşzamanlı iş yükü ve rollerini kullan. |
+| 8 | P0 | **Kafka geçti.** İki broker'da yalnızca Describe izniyle yazma reddedildi. Aynı okuyucu iki lider değişimi ve sunucu sertifikası yenilemesi boyunca üç kaydı aldı. | Gerçek kümede ACL, sertifika zinciri ve bağlantı devralmasını doğrula. |
+| 9 | P1 | **Keycloak geçti.** Chrome'da parola ve TOTP ile giriş, hatalı kod, viewer yetkisi, rolü olmayan kullanıcı ve çıkış denendi. | Kurumsal sağlayıcı, rol atamaları ve MFA politikalarını sına. |
+| 10 | P1 | **Vault geçti.** KV v2 politikasında kapsam dışı okuma ve yazma reddedildi. Belirteç ve parola değişiminde aynı worker 105 benzersiz kayıt yazdı. AWS ajanı yerel test servisiydi. | Gerçek Vault ve AWS IAM ile diğer bağlayıcıların canlı yenilemesini doğrula. |
+| 11 | P1 | **SIEM geçti.** HTTPS imzası ve farklı anahtarın reddi doğrulandı. PostgreSQL geri yüklemesinden sonra aynı olay yeniden geldi, bağımsız alıcıda 19 benzersiz kayıt kaldı. | Kurumsal alıcıda saklama ve kesinti sonrası mutabakatı doğrula. |
+| 12 | P1 | **Alarm akışı geçti.** Prometheus, Grafana, Alertmanager ve yerel webhook ile tetiklenme, düzelme, susturma ve tekrar teslim denendi. | SLA eşiklerini belirle, nöbetçi ekip ve yetkili bildirim kanalıyla tatbikat yap. |
+| 13 | P1 | **Polaris kısmi teslimatı geçti.** İlk snapshot kaydedildi. İkinci tabloda 503 oluştu, kaynak checkpoint'i ilerlemedi. İlk kayıt DefneX ile S3'ten geri okundu. | Kurumun kaynak ve hedef matrisini ve harici Iceberg okuyucularını doğrula. |
+| 14 | P1 | **Yedi günlük test sürüyor.** `40eb559` ile 29 Aralık 2026 saat 20.20'de başladı. Önceki denemenin süresi eklenmedi. | Yedi gün kesintisiz çalışma ve son yeniden başlatma sonucunu kaydet. |
+
+Testler Docker Desktop üzerinde yürütüldü. Minikube profilinde Docker Desktop'ın sunmadığı `/sys/kernel/security` bağlaması Calico test pod'undan çıkarıldı. Ağ politikası gerçek bağlantı denemeleriyle doğrulandı. Bu değişiklik üretim şablonlarına uygulanmadı.
+
+Yayımlanmış `v0.1.0` paketi zorunlu panel yetkilendirmesini içermez. Yeni kurulumlarda bu paketin panelini erişime açmayın.
 
 ## P0.1 • DefneX yönetim PostgreSQL'i
 
@@ -50,7 +67,7 @@ Yerel tatbikatlar kurumun kabul testlerinin yerine geçmez. 29 Aralık 2026'da b
 - [x] PostgreSQL hedefindeki işlem kaydıyla commit sonrası checkpoint hatasında tekrar yazımı engelle. Tetikleyici sayısıyla ve değişen eşlemeyle kontrol et.
 - [x] [Yazım öncesi kalıcı kayıt](docs/enterprise-controls.md#guard-cdc-deliveries) ile sonucu belirsiz CDC işlemlerinin otomatik tekrarını durdur. PostgreSQL ve MongoDB hedeflerinde checkpoint hatası, operatör kararı ve yeniden başlatmayı doğrula.
 - [x] [MongoDB, SQL Server ve Oracle hedeflerinde işlem kaydı](docs/enterprise-controls.md#native-destination-receipts) tut. Checkpoint kaybolduğunda aynı yazımı atla, hedefteki daha yeni değeri koru ve sonraki işlemden devam et.
-- [x] [Hedefe özgü tekrar ve kısmi yazım davranışlarını](docs/enterprise-controls.md#recover-a-partial-destination-write) yerel Kafka, Couchbase, S3 uyumlu SeaweedFS ve örnek Polaris yanıtlarıyla doğrula. S3 yalnızca aynı anahtar ve aynı içerikteki tekrarı kabul eder. Belirsiz yazımları otomatik onaylama.
+- [x] [Hedefe özgü tekrar ve kısmi yazım davranışlarını](docs/enterprise-controls.md#recover-a-partial-destination-write) yerel Kafka, Couchbase, S3 uyumlu SeaweedFS ve gerçek Apache Polaris ile doğrula. S3 yalnızca aynı anahtar ve aynı içerikteki tekrarı kabul eder. Belirsiz yazımları otomatik onaylama.
 - [x] PostgreSQL işlem modunda anahtar değişimi, pgoutput ilişki şeması, satır genişliği ve desteklenmeyen OID için güvenli durma kontrolleri ekle. Hedefte tutulan şema özetini yeniden başlatma sonrasında doğrula.
 - [x] [Kaynak ve hedef kataloglarını](docs/enterprise-controls.md#guard-schema-changes) PostgreSQL, SQL Server ve Oracle için CDC yazımı öncesinde karşılaştır. PostgreSQL üzerinde sütun, kısıt, tetikleyici ve eski onay reddini doğrula.
 - [x] SQL Server ve Oracle hedeflerinde sütun uzunluğu değişikliğini, durdurmayı ve incelenen katalogla yeniden başlatmayı doğrula.

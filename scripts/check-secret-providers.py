@@ -15,6 +15,8 @@ import time
 from urllib.request import urlopen
 from urllib.parse import parse_qs, urlsplit
 
+from vault_fixture import vault_server
+
 if os.getenv("DEFNEX_TEST_METADATA") != "1" or len(sys.argv) != 3 or not __debug__:
     sys.exit("Requires a disposable PostgreSQL fixture")
 container, binary = sys.argv[1:]
@@ -82,7 +84,7 @@ CREATE TRIGGER record_write BEFORE INSERT ON sales FOR EACH ROW EXECUTE FUNCTION
 sql(Path("deployment/postgres/worker-epochs.sql").read_text(encoding="utf-8"))
 sql(f"""GRANT USAGE ON SCHEMA defnex_control TO {role};
 GRANT SELECT, INSERT, UPDATE ON defnex_control.worker_epochs TO {role};""")
-with tempfile.TemporaryDirectory() as temp:
+with tempfile.TemporaryDirectory() as temp, vault_server(Path(temp).absolute()) as live:
     root = Path(temp).absolute()
     cert, key = root / "cert.pem", root / "key.pem"
     subprocess.run([os.getenv("DEFNEX_TEST_OPENSSL", "openssl"), "req", "-x509", "-newkey", "rsa:2048",
@@ -108,6 +110,14 @@ with tempfile.TemporaryDirectory() as temp:
                DEFNEX_SECRET_BINDINGS=json.dumps(bindings), DEFNEX_AWS_AGENT_PORT=str(aws.server_port),
                DEFNEX_AWS_AGENT_TOKEN_FILE=str(tok), DEFNEX_VAULT_TOKEN_FILE=str(tok),
                DEFNEX_VAULT_ADDR=f"https://127.0.0.1:{vault.server_port}", DEFNEX_VAULT_CA_FILE=str(cert))
+    vault_file = root / "source-token"
+    expected_calls = ["aws"] if live else ["vault", "aws"]
+    if live:
+        live.publish(role, password)
+        source_token = live.issue()
+        vault_file.write_text(source_token)
+        env.update(DEFNEX_VAULT_TOKEN_FILE=str(vault_file), DEFNEX_VAULT_ADDR=live.url,
+                   DEFNEX_VAULT_CA_FILE=str(live.cert))
     ws = root / "workspace.toml"
     local = root / "secrets.env"
     ws.write_text(f"""
@@ -162,12 +172,18 @@ key_columns=["id"]
     assert "external:SRC_PASS" in raw and credential not in raw and password not in raw
     check = ("reconcile", "--job", "orders", "--secrets", local, "--content")
     assert json.loads(cli(*check))["matched"]
-    assert calls == ["vault", "aws"]
+    assert calls == expected_calls
     password, credential = secrets.token_hex(24), secrets.token_hex(24)
     sql(f"ALTER ROLE {role} PASSWORD '{password}'")
     tok.write_text(credential)
+    if live:
+        live.revoke(source_token)
+        cli(*check, fail=True)
+        source_token = live.issue()
+        live.publish(role, password)
+        vault_file.write_text(source_token)
     assert json.loads(cli(*check))["matched"]
-    assert calls == ["vault", "aws"] * 2
+    assert calls == expected_calls * 2
     deny = True
     cli(*check, fail=True)
     assert not local.exists()
@@ -180,7 +196,7 @@ key_columns=["id"]
     worker = subprocess.Popen([str(Path(binary).absolute()), "run", "--job", "orders",
                                "--metrics-bind", metrics_addr, "--max-batches", "5"],
                               env=env, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    protected = [password, credential]
+    protected = [password, credential] + ([source_token] if live else [])
 
     def wait_for(predicate, label):
         deadline = time.monotonic() + 25
@@ -226,13 +242,20 @@ key_columns=["id"]
         assert first["defnex_applied_bytes_total"] > 0 and first["defnex_queue_capacity"] == 1
         assert first["defnex_replication_lag_seconds"] >= 0 and first["defnex_checkpoint_age_seconds"] >= 0
         assert first["defnex_last_write_timestamp_seconds"] > 0 and first["defnex_retries_total"] == 0
-        deny = True
+        deny = True  # Deny the independent AWS agent fixture as well.
+        if live:
+            live.revoke(source_token)
         wait_for(lambda: refreshed("failure", 1), "provider denial")
         sql("INSERT INTO orders VALUES (3, 'denied')")
         wait_for(lambda: checkpoint(2), "provider outage interrupted replication")
         password = secrets.token_hex(24)
         protected.append(password)
         deny = False
+        if live:
+            live.publish(role, password)
+            source_token = live.issue()
+            protected.append(source_token)
+            vault_file.write_text(source_token)
         wait_for(lambda: refreshed("failure", 3), "invalid password")
         assert connections().split("|") == pids
         sql("INSERT INTO orders VALUES (4, 'invalid password')")
@@ -244,6 +267,8 @@ key_columns=["id"]
         password = secrets.token_hex(24) + r" '\ host=invalid"
         protected.append(password)
         sql(f"ALTER ROLE {role} PASSWORD $pw$" + password + "$pw$")
+        if live:
+            live.publish(role, password)
         wait_for(lambda: refreshed("success", 1), "source and target handover")
         next_pids = connections().split("|")
         assert len(next_pids) == 2 and not set(pids).intersection(next_pids)
@@ -271,6 +296,8 @@ key_columns=["id"]
                   AND r.state='stopped' AND r.batches_committed=5 AND r.events_applied=105""").strip() == "1"
     assert sql("SELECT count(*) FROM defnex.pipeline_runs").strip() == "1"
     assert json.loads(cli(*check))["matched"]
+    if live:
+        print("Real Vault KV v2, HTTPS, scoped read, denial, revocation and live rotation passed")
     for server in [vault, aws]:
         server.shutdown()
         server.server_close()

@@ -111,6 +111,8 @@ def certificates(path):
 
 
 def exercise(tmp):
+    extended = os.getenv("DEFNEX_TEST_KAFKA_ACL") == "1"
+    reader = None
     certificates(tmp)
     endpoint = docker("port", pg, "5432/tcp")
     assert re.fullmatch(r"127\.0\.0\.1:[0-9]+", endpoint)
@@ -147,6 +149,10 @@ listener.name.auth.ssl.client.auth=required
 sasl.enabled.mechanisms=PLAIN
 listener.name.auth.plain.sasl.jaas.config=org.apache.kafka.common.security.plain.PlainLoginModule required user_worker="{password}";
 """
+        if extended:
+            props = props.replace('user_worker="{password}";'.format(password=password),
+                                  f'user_worker="{password}" user_reader="{password}" user_observer="{password}";')
+            props += "authorizer.class.name=org.apache.kafka.metadata.authorizer.StandardAuthorizer\nsuper.users=User:ANONYMOUS\n"
         (tmp / "fixture.properties").write_text(props)
         cid = docker("create", "--network", network, "--network-alias", f"broker-{node}",
                      "-p", address + ":9092", "-e", "KAFKA_HEAP_OPTS=-Xms192m -Xmx384m",
@@ -207,7 +213,66 @@ SELECT pg_create_logical_replication_slot('secure_slot','pgoutput');
 INSERT INTO secure_in VALUES(1);"""
         )
 
-        def deliver(name, secret, expected):
+        if extended:
+            # Only the isolated, unpublished inter-broker listener is used for administration.
+            acl = ["exec", container, "/opt/kafka/bin/kafka-acls.sh",
+                   "--bootstrap-server", "localhost:9094", "--add", "--topic", "secure"]
+            docker(*acl, "--allow-principal", "User:worker", "--operation", "Write")
+            docker(*acl, "--allow-principal", "User:reader", "--operation", "Read")
+            docker(*acl, "--allow-principal", "User:observer", "--operation", "Describe")
+            sql("CREATE TABLE secure_out(id bigint PRIMARY KEY)")
+            (tmp / "reader.toml").write_text(f"""pipeline_id="secure_reader"
+[engine]
+snapshot_mode="cdc_only"
+batch_size=1
+batch_timeout_ms=100
+[checkpoint]
+path="reader.json"
+[source]
+engine="kafka"
+brokers={json.dumps(addresses)}
+topic="secure"
+partitions=[0]
+sasl_username="reader"
+sasl_password="${{BROKER_PASSWORD}}"
+[source.tls]
+enabled=true
+ca_cert_path="ca.crt"
+client_cert_path="first.crt"
+client_key_path="first.key"
+[target]
+engine="postgres"
+host="127.0.0.1"
+port={endpoint.split(':')[1]}
+database="postgres"
+username="postgres"
+password="${{POSTGRES_PASSWORD}}"
+auto_create_target=false
+[[mappings]]
+source_name="secure"
+target_namespace="public"
+target_name="secure_out"
+key_columns=["id"]
+""")
+            reader = sp.Popen([binary, "run", "--config", "reader.toml", "--max-batches", "3"],
+                              env=dict(os.environ, BROKER_PASSWORD=password), cwd=tmp,
+                              stdout=sp.DEVNULL, stderr=sp.PIPE)
+
+        def consumed(count):
+            if not reader:
+                return
+            for _ in range(40):
+                if sql("SELECT count(*) FROM secure_out") == str(count):
+                    print("Long-lived reader observed", count, flush=True)
+                    return
+                if reader.poll() is not None:
+                    break
+                time.sleep(1)
+            if reader.poll() is not None:
+                raise AssertionError(reader.stderr.read().decode(errors="replace").replace(password, "***")[-480:])
+            raise TimeoutError("Reader did not catch up")
+
+        def deliver(name, secret, expected, user="worker"):
             identity = f'client_cert_path="{name}.crt"\nclient_key_path="{name}.key"' if name else ""
             (tmp / "secure.toml").write_text(
                 f"""pipeline_id="secure_sink"
@@ -229,7 +294,7 @@ slot_name="secure_slot"
 engine="kafka"
 brokers={json.dumps(addresses)}
 topic="secure"
-sasl_username="worker"
+sasl_username="{user}"
 sasl_password="${{BROKER_PASSWORD}}"
 [target.tls]
 enabled=true
@@ -259,12 +324,19 @@ key_columns=["id"]
             assert secret.encode() not in result.stderr + result.stdout
             if (result.returncode == 0) != expected:
                 raise AssertionError(result.stderr.decode(errors="replace")[-550:])
-            if not expected:
+            if user == "observer":
+                assert not expected and not (tmp / "secure.json").exists()
+                assert b"Kafka delivery outcome unknown" in result.stderr + result.stdout, result.stderr[-200:]
+                print("Authenticated describe-only account denied write", flush=True)
+            elif not expected:
                 assert b"Kafka connect" in result.stderr + result.stdout
                 reason = "Invalid username or password" if name else "SSL handshake failed"
                 assert any(reason in docker("logs", cid) for cid in nodes), f"Expected broker to reject login ({reason})"
 
+        if extended:
+            deliver("first", password, False, "observer")
         deliver("first", password, True)
+        consumed(1)
         sql("INSERT INTO secure_in VALUES(2)")
         deliver("", password, False)
         deliver("first", secrets.token_hex(24), False)
@@ -273,6 +345,7 @@ key_columns=["id"]
         docker("stop", "-t", "20", alternate)
         wait_leader(1, both=False)
         deliver("second", password, True)
+        consumed(2)
         docker("cp", str(tmp / "renewed.pem"), alternate + ":/tmp/server.pem")
         docker("start", alternate)
         wait_tls(1, "renewed")
@@ -283,6 +356,10 @@ key_columns=["id"]
         wait_leader(2)
         sql("INSERT INTO secure_in VALUES(3)")
         deliver("second", password, True)
+        consumed(3)
+        if reader:
+            assert reader.wait(timeout=15) == 0
+            assert sql("SELECT array_agg(id ORDER BY id) FROM secure_out") == "{1,2,3}"
         offsets = docker("exec", container, "/opt/kafka/bin/kafka-get-offsets.sh",
                          "--bootstrap-server", "localhost:9094", "--topic", "secure")
         assert "secure:0:3" in offsets.splitlines(), offsets
@@ -305,6 +382,9 @@ key_columns=["id"]
             "Two Kafka brokers, mTLS, SASL/PLAIN, failed authentication, leader change and certificate rotation passed"
         )
     finally:
+        if reader and reader.poll() is None:
+            reader.kill()
+            reader.wait(timeout=15)
         if nodes:
             docker("rm", "-fv", *reversed(nodes))
         docker("network", "rm", network)

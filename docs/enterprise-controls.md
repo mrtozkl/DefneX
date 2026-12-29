@@ -120,7 +120,7 @@ Enable `delivery_guard` before a managed CDC run to keep an unresolved delivery 
 | S3 | A create-only PUT uses `If-None-Match: *`. On HTTP 412, a full GET must match both length and SHA-256. A different payload stops delivery. HTTP 409 is transient. | Reserve the prefix for this pipeline, grant read access and verify that the service enforces conditional writes. Check every object produced by the batch. |
 | Iceberg | A lost snapshot commit response or a failure after committing an earlier table stops delivery. | Check each table's snapshot history, manifests and data files in the catalog. Tables commit independently. |
 
-The local Kafka, Couchbase and S3-compatible tests exercise live services. The Iceberg failure tests use simulated Polaris responses. Rehearse recovery against your catalog and storage policies before enabling automatic restarts.
+The local Kafka, Couchbase and S3-compatible tests exercise live services. The Iceberg tests include simulated error responses and a [live Polaris drill](clean-install.md#verify-retention-and-catalog-recovery) with a failure on the second table. On an empty table, DefneX treats the Polaris value -1 as an absent snapshot and requires the main reference to remain absent for the first commit. Rehearse recovery against your catalog and storage policies before enabling automatic restarts.
 
 ## Guard schema changes
 
