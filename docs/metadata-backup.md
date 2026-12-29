@@ -95,3 +95,9 @@ The restore checks the complete backup and decodes it before writing to PostgreS
 Compare checkpoints, workspace versions, log samples, holds and external receipts. Reapply grants and reconnect the correct secrets. Reconcile changes since the backup, including new holds and any progress in the destination. Check source log availability and replay safety before permitting worker traffic. Keep the original writers stopped during cutover. Re-enable the schedules explicitly after review. Record recovery time and the latest recoverable checkpoint.
 
 The [CI recovery exercise](../scripts/check-metadata-backup.py) covers scheduled and multi-part uploads, corrupted parts, wrong and populated targets, SQL rollback, restored holds, disabled schedules and checkpoint comparison.
+
+## Rehearse loss of the management server
+
+The [recovery drill](../scripts/check-disaster-recovery.py) writes a hold, backs up to a disposable S3-compatible bucket, confirms a later hold and removes the original PostgreSQL server. A second server verifies the receipt and restores the backup. The drill checks the checkpoint, hold and governance policy, requires empty session and approval tables and confirms a new write by reading it back.
+
+One local run restored checkpoint 17 from 75,208 bytes. The latest recovered marker was at most 2.387 seconds old at outage. The single post-backup hold was lost as expected. The first verified write on the replacement took 5.989 seconds from outage. These measurements cover a small Docker fixture. Repeat with your off-site storage, production volume and failover procedure to set RPO and RTO. Reconcile missing holds from independent records before restarting retention or workers.

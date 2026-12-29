@@ -13,7 +13,27 @@ pub(super) async fn connect(
     username: Option<&str>,
     password: Option<&str>,
 ) -> Result<Client> {
-    let client = builder(brokers, tls, username, password).await?;
+    bootstrap(builder(brokers, tls, username, password).await?).await
+}
+
+pub(super) async fn producer(
+    brokers: &[String],
+    tls: &TlsConfig,
+    username: Option<&str>,
+    password: Option<&str>,
+) -> Result<Client> {
+    // No hidden error backoff/replay for non-idempotent Produce requests.
+    // Consumer reconnects keep their normal backoff.
+    let client = builder(brokers, tls, username, password)
+        .await?
+        .backoff_config(rskafka::BackoffConfig {
+            deadline: Some(std::time::Duration::ZERO),
+            ..Default::default()
+        });
+    bootstrap(client).await
+}
+
+async fn bootstrap(client: ClientBuilder) -> Result<Client> {
     // rskafka retries the initial metadata fetch indefinitely, even on TLS rejection.
     // Bound bootstrap only so we never cancel an in-flight write here.
     tokio::time::timeout(std::time::Duration::from_secs(15), client.build())

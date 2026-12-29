@@ -40,6 +40,8 @@ impl PolarisCatalogClient {
     pub fn new(config: PolarisCatalogConfig, danger_accept_invalid_certs: bool) -> Result<Self> {
         config.validate()?;
         let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
             .danger_accept_invalid_certs(danger_accept_invalid_certs)
             .build()
             .map_err(|e| {
@@ -281,18 +283,16 @@ impl PolarisCatalogClient {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| ReplicatorError::transient(format!("Polaris commitTable failed: {e}")))?;
+            .map_err(|_| {
+                ReplicatorError::checkpoint(
+                    "Polaris commit outcome unknown. Check the catalog before resuming",
+                )
+            })?;
 
         if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp.text().await.unwrap_or_default();
-            if status.is_server_error() || status.as_u16() == 409 || status.as_u16() == 429 {
-                return Err(ReplicatorError::transient(format!(
-                    "Polaris commitTable transient HTTP {status}: {body}"
-                )));
-            }
-            return Err(ReplicatorError::fatal(format!(
-                "Polaris commitTable HTTP {status}: {body}"
+            return Err(ReplicatorError::checkpoint(format!(
+                "Polaris commit HTTP {}. Review the table snapshot before resuming",
+                resp.status()
             )));
         }
 

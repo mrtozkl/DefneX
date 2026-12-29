@@ -2,6 +2,9 @@
 {{- $archive := .Values.archiveS3 | default dict -}}
 {{- $oidc := .Values.controlPlane.auth.oidcSecret -}}
 {{- $auth := .Values.controlPlane.auth -}}
+{{- if and $auth.oidcCaSecret (not $oidc) }}
+{{- fail "oidcCaSecret requires oidcSecret" }}
+{{- end }}
 {{- $creds := .Values.controlPlane.credentialSecret -}}
 {{- if and $auth.scopesSecret (not $auth.enabled) }}
 {{- fail "scopesSecret requires authentication" }}
@@ -169,6 +172,10 @@ spec:
                   name: {{ . | quote }}
                   key: DEFNEX_DLQ_KEY
             {{- end }}
+            {{- if $auth.oidcCaSecret }}
+            - name: DEFNEX_OIDC_CA_FILE
+              value: /etc/defnex/oidc/ca.crt
+            {{- end }}
             {{- if $oidc }}
             {{- range $key := list "DEFNEX_OIDC_ISSUER" "DEFNEX_OIDC_CLIENT_ID" "DEFNEX_OIDC_CLIENT_SECRET" "DEFNEX_OIDC_REDIRECT_URI" "DEFNEX_UI_ROLES" }}
             - name: {{ $key }}
@@ -214,9 +221,7 @@ spec:
               value: /etc/defnex/archive/ca.crt
             {{- end }}
             {{- end }}
-          envFrom:
-            - secretRef:
-                name: {{ include "defnex.secretName" . }}
+            {{- include "defnex.connectionEnv" (dict "root" . "ids" (keys .Values.workspace.databases) "extra" .Values.workspace.secretKeys) | nindent 12 }}
           ports:
             - name: http
               containerPort: 8080
@@ -234,6 +239,11 @@ spec:
             initialDelaySeconds: 3
             periodSeconds: 10
           volumeMounts:
+            {{- if $auth.oidcCaSecret }}
+            - name: oidc-ca
+              mountPath: /etc/defnex/oidc
+              readOnly: true
+            {{- end }}
             {{- if $creds }}
             - name: providers
               mountPath: /etc/defnex/providers
@@ -258,6 +268,14 @@ spec:
           resources:
             {{- toYaml .Values.controlPlane.resources | nindent 12 }}
       volumes:
+        {{- if $auth.oidcCaSecret }}
+        - name: oidc-ca
+          secret:
+            secretName: {{ $auth.oidcCaSecret | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         {{- if $creds }}
         - name: providers
           secret:

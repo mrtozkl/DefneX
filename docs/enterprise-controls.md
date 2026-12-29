@@ -109,6 +109,19 @@ defnex metadata delivery --job orders --resolve "$ID" --outcome applied --confir
 
 First isolate the old worker and its connections, then inspect all effects between the last checkpoint and the proposed position. Use `applied` only after verifying the entire batch. Use `retry` only after confirming zero remaining effects. Reconcile partial effects before choosing either outcome. Both decisions require the current delivery ID and are audited. A retry releases the block without moving the checkpoint. An applied decision advances it. Restart the worker after resolution.
 
+### Recover a partial destination write
+
+Enable `delivery_guard` before a managed CDC run to keep an unresolved delivery blocked across restarts. A checkpoint error stops the worker. Without a durable guard, inspect the destination before a manual restart. Record the batch identity, keys and source positions with the decision.
+
+| Target | Failure handling | Evidence to check before resuming |
+| --- | --- | --- |
+| Kafka | The producer resolves the batch topics before sending and disables automatic error backoff. A failed send may already have appended a record. | Compare keys, source positions and records in each partition. A matching key alone does not prove deduplication. |
+| Couchbase | Previously submitted writes can complete after a failure. The writer waits for them and stops on a partial or uncertain result. | Inspect every affected document, including earlier operations on the same key. |
+| S3 | A create-only PUT uses `If-None-Match: *`. On HTTP 412, a full GET must match both length and SHA-256. A different payload stops delivery. HTTP 409 is transient. | Reserve the prefix for this pipeline, grant read access and verify that the service enforces conditional writes. Check every object produced by the batch. |
+| Iceberg | A lost snapshot commit response or a failure after committing an earlier table stops delivery. | Check each table's snapshot history, manifests and data files in the catalog. Tables commit independently. |
+
+The local Kafka, Couchbase and S3-compatible tests exercise live services. The Iceberg failure tests use simulated Polaris responses. Rehearse recovery against your catalog and storage policies before enabling automatic restarts.
+
 ## Guard schema changes
 
 Set `catalog_guard = true` for managed CDC between pre-provisioned PostgreSQL, SQL Server or Oracle tables with explicit namespaces and no schema evolution. This can be enabled independently of the delivery guard. First start records both catalogs. Matching revisions reuse that contract. A different catalog stops the worker before delivery. The check reads the mapped columns and primary key order at startup and before every batch. PostgreSQL includes defaults, generation, collation, constraints, index and trigger definitions. SQL Server and Oracle include connector-specific type and nullability information. Budget for catalog connections on both databases. Checks see changes visible to the database user at read time. Concurrent DDL can still race the write. The worker never applies DDL automatically.
@@ -150,6 +163,8 @@ Supply these five values to the UI through a private secret. Run `defnex ui --au
 | `DEFNEX_UI_ROLES` | JSON using exact case-sensitive subject identifiers, e.g. `{"oidc:123456":"operator","oidc:789012":"admin"}` |
 
 For Helm, use `controlPlane.auth.enabled=true`, `controlPlane.auth.oidcSecret=<dedicated-secret-name>` and one UI replica. The chart injects only these keys into the UI container. Keep the secret separate from worker and workspace credentials. Set a fresh session key when changing issuer or rolling back login policy. A configured `DEFNEX_SESSION_SECRET` must contain at least 32 bytes. Omitting it generates a new key on each restart.
+
+For a private issuer, set `DEFNEX_OIDC_CA_FILE` to a PEM trust bundle or set `controlPlane.auth.oidcCaSecret` to a Secret containing `ca.crt`. This replaces public roots for the OIDC client only. Include the issuing roots for all discovery, token and signing key endpoints. Restart the UI after trust changes. Verify the provider and sign in with a mapped account before granting ingress.
 
 The UI verifies discovery at startup and retrieves signing keys from the discovered HTTPS JWKS endpoint during login. Discovery and endpoint URLs must have no query, fragment or embedded credentials. Configure the ingress to omit callback query parameters from access logs. Single-use sign-in state is bound to the browser by a secure cookie, held in memory for five minutes and limited to 1,024 outstanding requests. Restarting the UI clears pending logins.
 

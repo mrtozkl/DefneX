@@ -1,0 +1,41 @@
+{{- $policy := .Values.controlPlane.networkPolicy }}
+{{- if and .Values.controlPlane.enabled $policy.enabled }}
+{{- if not (kindIs "slice" $policy.allowedClients) }}
+{{- fail "controlPlane.networkPolicy.allowedClients must be a list" }}
+{{- end }}
+{{- if and .Values.ingress.enabled (not $policy.allowedClients) }}
+{{- fail "Set controlPlane.networkPolicy.allowedClients to the ingress controller namespace and pod labels" }}
+{{- end }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "defnex.fullname" . }}-ui
+  labels:
+    {{- include "defnex.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "defnex.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: control-plane
+  policyTypes: [Ingress]
+  {{- if $policy.allowedClients }}
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8080
+      from:
+        {{- range $client := $policy.allowedClients }}
+        {{- if or (not (kindIs "map" $client.podLabels)) (empty $client.podLabels) }}
+        {{- fail "Each allowed UI client requires nonempty podLabels" }}
+        {{- end }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "Each allowed UI client requires a namespace" $client.namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- $client.podLabels | toYaml | nindent 14 }}
+        {{- end }}
+  {{- else }}
+  ingress: []
+  {{- end }}
+{{- end }}

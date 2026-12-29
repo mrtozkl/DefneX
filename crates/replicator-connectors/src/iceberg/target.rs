@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use replicator_core::{
     BatchApplyOutcome, CanonicalValue, EngineKind, IcebergTargetConfig, MappedBatch,
-    MappedChangeOp, Result, TableMappingConfig, TargetWriter,
+    MappedChangeOp, ReplicatorError, Result, TableMappingConfig, TargetWriter,
 };
 use serde_json::{json, Value};
 
@@ -153,70 +153,87 @@ impl TargetWriter for IcebergTargetWriter {
             .map(|p| p.trim_matches('/'))
             .filter(|p| !p.is_empty());
 
-        for ((ns, tbl), (fields, recs, lines)) in grouped {
-            let table_info = self
-                .catalog
-                .load_or_create_table(&ns, &tbl, &fields, self.config.auto_create_target)
-                .await?;
+        for (index, ((ns, tbl), (fields, recs, lines))) in grouped.into_iter().enumerate() {
+            let result: Result<()> = async {
+                let table_info = self
+                    .catalog
+                    .load_or_create_table(&ns, &tbl, &fields, self.config.auto_create_target)
+                    .await?;
 
-            let (data_key, data_bytes, content_type) = if is_parquet {
-                let dk = match base_prefix {
-                    Some(p) => format!("{p}/{ns}/{tbl}/data/batch_{:020}.parquet", batch.batch_seq),
-                    None => format!("{ns}/{tbl}/data/batch_{:020}.parquet", batch.batch_seq),
+                let (data_key, data_bytes, content_type) = if is_parquet {
+                    let dk = match base_prefix {
+                        Some(p) => {
+                            format!("{p}/{ns}/{tbl}/data/batch_{:020}.parquet", batch.batch_seq)
+                        }
+                        None => format!("{ns}/{tbl}/data/batch_{:020}.parquet", batch.batch_seq),
+                    };
+                    let bytes = crate::s3::parquet_codec::encode_records_to_parquet(
+                        &recs,
+                        batch.batch_seq,
+                    )?;
+                    (dk, bytes, "application/vnd.apache.parquet")
+                } else {
+                    let dk = match base_prefix {
+                        Some(p) => {
+                            format!("{p}/{ns}/{tbl}/data/batch_{:020}.jsonl", batch.batch_seq)
+                        }
+                        None => format!("{ns}/{tbl}/data/batch_{:020}.jsonl", batch.batch_seq),
+                    };
+                    (
+                        dk,
+                        format!("{}\n", lines.join("\n")).into_bytes(),
+                        "application/x-ndjson",
+                    )
                 };
-                let bytes =
-                    crate::s3::parquet_codec::encode_records_to_parquet(&recs, batch.batch_seq)?;
-                (dk, bytes, "application/vnd.apache.parquet")
-            } else {
-                let dk = match base_prefix {
-                    Some(p) => format!("{p}/{ns}/{tbl}/data/batch_{:020}.jsonl", batch.batch_seq),
-                    None => format!("{ns}/{tbl}/data/batch_{:020}.jsonl", batch.batch_seq),
+
+                let data_uri = self
+                    .s3
+                    .put_object(&data_key, data_bytes, content_type)
+                    .await?;
+
+                let now_ms = Utc::now().timestamp_millis();
+                let snapshot_id = (now_ms.max(1) as u64 ^ batch.batch_seq) as i64;
+                let manifest_key = match base_prefix {
+                    Some(p) => format!("{p}/{ns}/{tbl}/metadata/snap_{snapshot_id}.json"),
+                    None => format!("{ns}/{tbl}/metadata/snap_{snapshot_id}.json"),
                 };
-                (
-                    dk,
-                    format!("{}\n", lines.join("\n")).into_bytes(),
-                    "application/x-ndjson",
-                )
-            };
+                let manifest_doc = serde_json::to_vec(&json!({
+                    "format-version": 2,
+                    "snapshot-id": snapshot_id,
+                    "parent-snapshot-id": table_info.current_snapshot_id,
+                    "timestamp-ms": now_ms,
+                    "data_file": data_uri,
+                    "file-format": if is_parquet { "PARQUET" } else { "JSONL" },
+                    "record_count": lines.len(),
+                    "batch_seq": batch.batch_seq,
+                    "schemas": [{ "schema-id": 0, "type": "struct", "fields": fields }],
+                }))?;
+                let manifest_uri = self
+                    .s3
+                    .put_object(&manifest_key, manifest_doc, "application/json")
+                    .await?;
 
-            let data_uri = self
-                .s3
-                .put_object(&data_key, data_bytes, content_type)
-                .await?;
-
-            let now_ms = Utc::now().timestamp_millis();
-            let snapshot_id = (now_ms.max(1) as u64 ^ batch.batch_seq) as i64;
-            let manifest_key = match base_prefix {
-                Some(p) => format!("{p}/{ns}/{tbl}/metadata/snap_{snapshot_id}.json"),
-                None => format!("{ns}/{tbl}/metadata/snap_{snapshot_id}.json"),
-            };
-            let manifest_doc = serde_json::to_vec(&json!({
-                "format-version": 2,
-                "snapshot-id": snapshot_id,
-                "parent-snapshot-id": table_info.current_snapshot_id,
-                "timestamp-ms": now_ms,
-                "data_file": data_uri,
-                "file-format": if is_parquet { "PARQUET" } else { "JSONL" },
-                "record_count": lines.len(),
-                "batch_seq": batch.batch_seq,
-                "schemas": [{ "schema-id": 0, "type": "struct", "fields": fields }],
-            }))?;
-            let manifest_uri = self
-                .s3
-                .put_object(&manifest_key, manifest_doc, "application/json")
-                .await?;
-
-            self.catalog
-                .commit_snapshot(
-                    &ns,
-                    &tbl,
-                    snapshot_id,
-                    table_info.current_snapshot_id,
-                    &manifest_uri,
-                    lines.len(),
-                    now_ms,
-                )
-                .await?;
+                self.catalog
+                    .commit_snapshot(
+                        &ns,
+                        &tbl,
+                        snapshot_id,
+                        table_info.current_snapshot_id,
+                        &manifest_uri,
+                        lines.len(),
+                        now_ms,
+                    )
+                    .await
+            }
+            .await;
+            if let Err(err) = result {
+                if index != 0 {
+                    return Err(ReplicatorError::checkpoint(
+                        "Iceberg batch partially committed. Review all table snapshots before resuming",
+                    ).with_source(err));
+                }
+                return Err(err);
+            }
         }
 
         Ok(BatchApplyOutcome {
@@ -301,6 +318,14 @@ mod tests {
 
                     let (status, body) = if first_line.starts_with("POST /v1/oauth/tokens") {
                         ("200 OK", r#"{"access_token":"tok-123"}"#)
+                    } else if first_line
+                        .starts_with("POST /v1/wh/namespaces/analytics/tables/unconfirmed ")
+                    {
+                        return; // Commit request received, response lost.
+                    } else if first_line
+                        .starts_with("GET /v1/wh/namespaces/analytics/tables/unavailable ")
+                    {
+                        ("503 Service Unavailable", "{}")
                     } else if first_line.starts_with("GET /v1/wh/namespaces/analytics") {
                         ("404 Not Found", r#"{"error":{"message":"not found"}}"#)
                     } else if first_line
@@ -390,7 +415,26 @@ mod tests {
         assert_eq!(outcome.applied_events, 1);
         assert_eq!(outcome.upserts, 1);
 
+        let mut multi = batch.clone();
+        let mut second = multi.records[0].clone();
+        second.target_entity.name = "unavailable".to_string();
+        multi.records.push(second);
+        let partial = writer.apply_batch(&multi).await.unwrap_err();
+        assert_eq!(partial.kind(), replicator_core::ErrorKind::Checkpoint);
+        assert!(partial.message.contains("partially committed"));
+        let mut lost = batch.clone();
+        lost.records[0].target_entity.name = "unconfirmed".to_string();
+        let unknown = writer.apply_batch(&lost).await.unwrap_err();
+        assert_eq!(unknown.kind(), replicator_core::ErrorKind::Checkpoint);
+        assert!(unknown.message.contains("outcome unknown"));
         let recorded = requests.lock().unwrap();
+        assert_eq!(
+            recorded
+                .iter()
+                .filter(|r| r.starts_with("POST /v1/wh/namespaces/analytics/tables/unconfirmed "))
+                .count(),
+            1
+        );
         assert!(recorded
             .iter()
             .any(|r| r.starts_with("POST /v1/oauth/tokens")));

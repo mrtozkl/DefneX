@@ -419,6 +419,14 @@ async fn live_s3_parquet_roundtrip_when_configured() {
         .apply_batch(&batch)
         .await
         .expect("write live parquet batch to S3");
+    assert_eq!(
+        writer
+            .apply_batch(&batch)
+            .await
+            .expect("matching replay")
+            .applied_events,
+        2
+    );
     assert_eq!(outcome.applied_events, 2);
 
     let keys = writer

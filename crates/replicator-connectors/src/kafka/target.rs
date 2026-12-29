@@ -23,7 +23,7 @@ pub struct KafkaTargetWriter {
 impl KafkaTargetWriter {
     pub async fn connect(config: KafkaTargetConfig) -> Result<Self> {
         config.validate()?;
-        let client = super::security::connect(
+        let client = super::security::producer(
             &config.brokers,
             &config.tls,
             config.sasl_username.as_deref(),
@@ -101,10 +101,13 @@ impl TargetWriter for KafkaTargetWriter {
             Compression::Snappy
         };
 
+        // Resolve all topics before the first send. A lookup failure cannot
+        // leave an already published prefix of a multi-topic batch.
+        let mut ready = Vec::with_capacity(per_topic.len());
         for (topic, records) in per_topic {
             let part_client = self
                 .client
-                .partition_client(&topic, 0, UnknownTopicHandling::Retry)
+                .partition_client(&topic, 0, UnknownTopicHandling::Error)
                 .await
                 .map_err(|e| {
                     ReplicatorError::transient(format!(
@@ -112,12 +115,22 @@ impl TargetWriter for KafkaTargetWriter {
                     ))
                 })?;
 
-            part_client
-                .produce(records, compression)
-                .await
-                .map_err(|e| {
-                    ReplicatorError::transient(format!("Kafka produce to '{topic}' failed: {e}"))
-                })?;
+            ready.push((part_client, records));
+        }
+
+        for (partition, records) in ready {
+            let count = records.len();
+            let offsets = partition.produce(records, compression).await.map_err(|e| {
+                ReplicatorError::checkpoint(
+                    "Kafka delivery outcome unknown. Review topic offsets before resuming",
+                )
+                .with_source(e)
+            })?;
+            if offsets.len() != count {
+                return Err(ReplicatorError::checkpoint(
+                    "Kafka returned an incomplete set of offsets",
+                ));
+            }
         }
 
         Ok(BatchApplyOutcome {
@@ -125,5 +138,83 @@ impl TargetWriter for KafkaTargetWriter {
             upserts,
             deletes,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use replicator_core::{
+        CanonicalValue, EntityRef, MappedRecord, MappingDirection, RecordKey, SourcePosition,
+    };
+    use rskafka::client::partition::OffsetAt;
+
+    #[tokio::test]
+    #[ignore = "needs a disposable Kafka broker with automatic topic creation disabled"]
+    async fn kafka_live_producer_checks_topics_before_sending() {
+        let broker = std::env::var("DEFNEX_TEST_KAFKA").unwrap();
+        let topic = format!("defnex-produce-{}", Utc::now().timestamp_micros());
+        let client = rskafka::client::ClientBuilder::new(vec![broker.clone()])
+            .build()
+            .await
+            .unwrap();
+        client
+            .controller_client()
+            .unwrap()
+            .create_topic(&topic, 1, 1, 10000)
+            .await
+            .unwrap();
+        let partition = client
+            .partition_client(&topic, 0, UnknownTopicHandling::Retry)
+            .await
+            .unwrap();
+        let target = KafkaTargetWriter::connect(KafkaTargetConfig {
+            brokers: vec![broker],
+            topic: None,
+            compression: "none".into(),
+            tls: Default::default(),
+            sasl_username: None,
+            sasl_password: None,
+        })
+        .await
+        .unwrap();
+        let position = SourcePosition::PostgresLsn {
+            commit_lsn: 7,
+            op_seq_in_tx: 0,
+            slot: "orders".into(),
+        };
+        let fields = BTreeMap::from([("id".into(), CanonicalValue::Int64(7))]);
+        let row = MappedRecord {
+            direction: MappingDirection::R2D,
+            target_entity: EntityRef::new(None::<String>, topic.clone()),
+            key: RecordKey::from_fields(fields.clone()),
+            key_columns: vec!["id".into()],
+            document_id: "7".into(),
+            op: MappedChangeOp::Insert { after: fields },
+            position: position.clone(),
+            event_time_micros: None,
+        };
+        let mut missing = row.clone();
+        missing.target_entity.name = format!("{topic}-missing");
+        let mut batch = MappedBatch {
+            batch_seq: 1,
+            records: vec![row, missing],
+            high_watermark: position,
+            byte_size_estimate: 20,
+        };
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            target.apply_batch(&batch),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            result.unwrap_err().kind(),
+            replicator_core::ErrorKind::Transient
+        );
+        assert_eq!(partition.get_offset(OffsetAt::Latest).await.unwrap(), 0);
+        batch.records.pop();
+        assert_eq!(target.apply_batch(&batch).await.unwrap().applied_events, 1);
+        assert_eq!(partition.get_offset(OffsetAt::Latest).await.unwrap(), 1);
     }
 }
