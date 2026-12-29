@@ -46,3 +46,9 @@ python3 -u -B scripts/check-clean-install.py "$CARGO_TARGET_DIR/debug/defnex" \
 Use a new, absent stop path. Creating that file requests a stop at the next load cycle. The private test has no published ports. It runs one PostgreSQL instance and one active replication process, each limited to one CPU and 512 MiB. The source and target are separate tables in the same disposable instance. Keep Docker and the machine running. Terminating Python by force or losing Docker can interrupt automatic cleanup. The log identifies the private network and containers.
 
 The run starts with fault injection, then updates 100 keys every five seconds in runs of at least one hour. It verifies the destination after each transaction, logs progress every five minutes and records the 72-hour and 168-hour milestones separately. A stalled load generator or missing updates fail the run. It finishes with a SIGTERM and restart check. This is a sustained correctness test at a fixed rate. It does not measure production throughput. A short run only tests the procedure.
+
+### Check an interrupted run
+
+Record the source commit, immutable image ID, start time and test process ID. Keep separate progress and error logs for each attempt. If the progress log stops advancing for more than ten minutes, check the process and the two container IDs from the log. Compare their start and exit times with the Docker engine and host event logs in the same time zone. A container exit time can reflect the next engine startup. An empty error log alone does not establish success.
+
+Run on a host where Docker can stay available for the whole interval. An interruption over 90 seconds invalidates continuity. Preserve the previous milestones, start a fresh 168-hour attempt and require both the final milestone and the clean restart result before accepting it.

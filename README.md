@@ -64,4 +64,4 @@ Read the [contribution guide](CONTRIBUTING.md), run the [tests and benchmarks](d
 
 ## License
 
-Dual-licensed under `MIT OR Apache-2.0` as declared in [Cargo.toml](Cargo.toml).
+DefneX is available under your choice of the [MIT License](LICENSE-MIT) or the [Apache License 2.0](LICENSE-APACHE), as declared in [Cargo.toml](Cargo.toml).

@@ -19,7 +19,7 @@ The app binary and the documentation build are independent. No Node.js service i
 
 ## GitHub Pages
 
-The [Documentation workflow](../.github/workflows/docs.yml) builds and checks pull requests with read-only repository access. Publishing is opt-in. Use a reviewed revision on `main` for the ongoing publication.
+The [Documentation workflow](../.github/workflows/docs.yml) checks documentation pull requests with read-only repository access. Once publishing is enabled, every push to `main` rebuilds the site so that source links point to the merged revision. Only a successful build on `main` can deploy.
 
 1. Under **Settings → Pages**, choose **GitHub Actions** as the source. Limit the `github-pages` deployment environment to the intended branch.
 2. Set the repository Actions variable `DOCS_PUBLISH` to `true` when ready to publish.
@@ -39,6 +39,6 @@ The project name, summary, supported sources and quickstart should be visible be
 | Topics | `change-data-capture`, `cdc`, `database-replication`, `data-integration`, `rust`, `postgresql`, `oracle-database`, `sql-server`, `mongodb`, `couchbase`, `apache-kafka`, `amazon-s3`, `minio`, `apache-iceberg`, `data-masking`, `kubernetes`, `helm`, `prometheus` |
 | Social preview | [1280 × 640 preview](social-preview.png). Run `node website/smoke.cjs --social` and review `target/docs-preview/preview-social.png` before replacing it. |
 
-The workspace declares `MIT OR Apache-2.0`. GitHub did not detect a root license at review time. Confirm the rightsholder and license texts with the maintainers before adding or changing legal files. Keep unreleased development documentation separate from tagged releases. No search placement or indexing time is guaranteed.
+The workspace declares `MIT OR Apache-2.0`. Keep [LICENSE-MIT](../LICENSE-MIT) and [LICENSE-APACHE](../LICENSE-APACHE) in the repository root and release packages. Keep unreleased development documentation separate from tagged releases. No search placement or indexing time is guaranteed.
 
 References include [GitHub repository topics](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/classifying-your-repository-with-topics), [social previews](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/customizing-your-repositorys-social-media-preview) and [Pages workflows](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages).

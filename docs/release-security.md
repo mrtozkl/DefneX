@@ -10,6 +10,8 @@ To reproduce on Linux, install Docker, Bash, jq and the Trivy version specified 
 
 ## Signed artifacts
 
+Each [published release](https://github.com/mrtozkl/DefneX/releases) provides the Linux AMD64 executable archive, Docker image archive, Cargo and image inventories, `SHA256SUMS` and `SHA256SUMS.sigstore.json`. Download all six files from the same tag into an empty directory. The binary archive includes the [MIT](../LICENSE-MIT) and [Apache-2.0](../LICENSE-APACHE) license texts.
+
 Protect version tag creation and changes to the workflow. An authorized push of a release tag such as `v1.2.3` runs all checks and packages the scanned Docker archive, the Linux AMD64 executable from that same image and the two inventories. A separate job with GitHub OIDC access verifies the transferred checksums, [signs the checksum file with Cosign](https://docs.sigstore.dev/cosign/signing/signing_with_blobs/) and checks the signature against the workflow identity before uploading the versioned artifact. The signing job does not execute repository code. Its keyless signature uses public Sigstore services, so consider repository and workflow identity disclosure before using release tags in private installations.
 
 Only the **defnex-vX.Y.Z-linux-amd64** artifact contains the signed release. It is stored with the Actions run. Preserve it in the approved release repository according to local retention rules. Creating a tag does not publish an image to a registry or create a public GitHub Release.

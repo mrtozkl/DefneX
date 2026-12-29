@@ -13,6 +13,7 @@ RUN cargo build --release --locked --bin defnex
 # PostgreSQL tools out of the normal console and replication worker image.
 FROM postgres:16-bookworm AS backup
 COPY --from=builder /app/target/release/defnex /usr/local/bin/defnex
+COPY LICENSE-MIT LICENSE-APACHE /usr/share/licenses/defnex/
 RUN groupadd --gid 10001 defnex && useradd --uid 10001 --gid defnex --create-home defnex
 USER 10001:10001
 WORKDIR /tmp
@@ -27,6 +28,7 @@ FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872
 COPY --from=layout --chown=10001:10001 /layout/etc/defnex /etc/defnex
 COPY --from=layout --chown=10001:10001 /layout/var/lib/defnex /var/lib/defnex
 COPY --from=builder /app/target/release/defnex /usr/local/bin/defnex
+COPY LICENSE-MIT LICENSE-APACHE /usr/share/licenses/defnex/
 
 USER 10001:10001
 WORKDIR /var/lib/defnex

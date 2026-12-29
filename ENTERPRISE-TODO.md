@@ -98,7 +98,9 @@
 - [x] [SQL Server 2022 Developer → PostgreSQL parçalı aktarımını](scripts/check-clean-install.py) temiz kurulumda doğrula. İlk parçadan sonra kaynak değişikliğini reddet, aynı kaynaktan devam et ve sonradan eklenen satırı ilk kopyanın dışında tut.
 - [x] [Kafka işlerini çalışan süreçler arasında yeniden dağıt](docs/pipeline-operations.md#dynamic-worker-pool). Üç partition, ikinci sürecin katılımı, ani süreç kaybı ve kayıt aktarımını doğrula.
 - [x] [Temiz kurulum](docs/clean-install.md), checkpoint diskinin dolması, ağ kesintisi ve ani kapanmadan sonra veri bütünlüğünü doğrula.
-- [ ] PostgreSQL yük testinin 72 saatlik ve 7 günlük sonuçlarını doğrula. Üretimde kullanılan diğer kaynak ve hedef çiftlerinin canlı test matrisini tamamla.
+- [x] PostgreSQL yük testinin 72 saatlik eşiğini doğrula. 25 Aralık 2026'da başlayan yerel testte 72 saatte 5.184.100 güncelleme doğrulandı.
+- [ ] [Kesintisiz 7 günlük testi](docs/clean-install.md#extended-postgresql-run) ve son yeniden başlatma kontrolünü tamamla. İlk denemenin son ilerleme kaydı 6.783.100 güncellemeydi. Docker Desktop kapanınca test kesildi. Önceki süreyi yeni denemeye ekleme.
+- [ ] Üretimde kullanılan diğer kaynak ve hedef çiftlerinin canlı test matrisini tamamla.
 - [x] [Bağımlılık ve imaj taraması, CycloneDX SBOM ve Cosign ile imzalı sürüm paketlerini](docs/release-security.md) CI'a ekle.
 - [ ] İlk yetkilendirilmiş sürüm etiketinde GitHub OIDC kimliğini ve imzalanmış paketlerin bağımsız doğrulamasını kontrol et.
 

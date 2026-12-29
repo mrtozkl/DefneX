@@ -70,7 +70,7 @@ def s3_repo():
     # copy without changing the host temporary directory or key permissions.
     server = start("--network-alias", "storage.test", "-v", f"{certs}:/fixture:ro",
                    "--tmpfs", "/certs:mode=0700", "--entrypoint", "/bin/sh",
-                   "chrislusf/seaweedfs@sha256:f26673b1a6c7545d8b68f70513ebe07b71d2c5d1173357039e5b679bcb5ea168",
+                   "chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef",
                    "-ec", 'cp /fixture/cert.pem /fixture/key.pem /certs/; '
                    'chmod 600 /certs/*.pem; chown -R seaweed:seaweed /certs; '
                    'exec /entrypoint.sh "$@"', "pitr-fixture",
